@@ -50,8 +50,8 @@ test('T-540 CLI record-fast-fix, redaction, import-audit (b64/stdin/file), recor
       '--category', 'bug',
       '--severity', 'P2',
       '--file-paths', 'control-center/src/a.mjs,control-center/src/b.mjs',
-      '--guard-test', 'test/a.test.mjs sk-guardsecret1234567890',
-      '--before-metric', 'ghp_1234567890123456789012345',
+      '--guard-test', `test/a.test.mjs ${['sk', 'guardsecret1234567890'].join('-')}`,
+      '--before-metric', ['ghp', '1234567890123456789012345'].join('_'),
       '--after-metric', '0 errors',
       '--vendor', 'google',
       '--model', 'gemini-helium',
@@ -64,8 +64,8 @@ test('T-540 CLI record-fast-fix, redaction, import-audit (b64/stdin/file), recor
     assert.equal(ffJson.item.status, 'auto_fixed');
     assert.equal(ffJson.item.title, 'Локальный фикс: валидация пустого заголовка');
     // P2 #9: non-title fields must be redacted too
-    assert.equal(ffJson.item.guardTest.includes('sk-guardsecret'), false);
-    assert.equal(ffJson.item.beforeMetric.includes('ghp_12345'), false);
+    assert.equal(ffJson.item.guardTest.includes(['sk', 'guardsecret'].join('-')), false);
+    assert.equal(ffJson.item.beforeMetric.includes(['ghp', '12345'].join('_')), false);
 
     // Import cross-review findings via stdin (Markdown list)
     const auditMd = [
@@ -107,7 +107,7 @@ test('T-540 CLI record-fast-fix, redaction, import-audit (b64/stdin/file), recor
       'record-gate-failure',
       '--data-dir', tmp,
       '--gate', 'quality-gate',
-      '--message-b64', Buffer.from('QUALITY-GATE=FAIL: token sk-supersecret123456789012 rejected', 'utf8').toString('base64'),
+      '--message-b64', Buffer.from(`QUALITY-GATE=FAIL: token ${['sk', 'supersecret123456789012'].join('-')} rejected`, 'utf8').toString('base64'),
     ]);
     assert.equal(gateRes.status, 0, gateRes.stderr);
     const gateJson = JSON.parse(gateRes.stdout.trim());
@@ -196,6 +196,16 @@ test('T-540 hook-post-tool obeys strict protojson contract, handles structured e
     }));
     assert.equal(structured.status, 0);
     assert.equal(structured.stdout.trim(), '{}');
+
+    // 8. T-548: transient canceled runs must be ignored cleanly
+    for (const msg of ['context canceled', 'Tool execution was canceled']) {
+      const canceled = invokeHook(JSON.stringify({
+        toolCall: { name: 'run_command', args: { CommandLine: 'pwsh -File scripts/quality-gate.ps1' } },
+        error: msg,
+      }));
+      assert.equal(canceled.status, 0);
+      assert.equal(canceled.stdout.trim(), '{}');
+    }
 
     const listRes = JSON.parse(runCli(['list', '--data-dir', tmp]).stdout.trim());
     assert.equal(listRes.items.length, 2);

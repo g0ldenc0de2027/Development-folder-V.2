@@ -337,7 +337,7 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
       addToast(`Блокировка Approve для PR #${prId}: ${gate.reason}`, 'err');
       return true;
     }
-    addToast(`Approve PR #${prId} подтверждён (digest ${gate.expectedDigest.slice(0, 12)})`);
+    addToast(`H/B/M/S #${prId} OK (${gate.expectedDigest.slice(0, 12)}) → gh pr review`);
     render();
     return true;
   }

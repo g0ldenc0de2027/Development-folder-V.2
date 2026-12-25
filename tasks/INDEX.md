@@ -462,3 +462,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-545 | done | T-545 — Wave 2 Burn-Down: Wire Orchestrator Guards/Isolation/Wave/Vault, Live Zero-Escape & Local-CI CLI | [T-545-wave2-orch-ze-localci-wiring.md](T-545-wave2-orch-ze-localci-wiring.md) |
 | T-546 | done | T-546 — Absolute Zero Shelfware (31 -> 0) | [T-546-zero-shelfware-absolute-zero.md](T-546-zero-shelfware-absolute-zero.md) |
 | T-547 | done | T-547 — DF Studio MCP Cockpit UI (All 41 df-studio Tools) | [T-547-df-studio-mcp-cockpit-ui.md](T-547-df-studio-mcp-cockpit-ui.md) |
+| T-548 | done | T-548 — Runtime Hardening, Honest Diagnostics, Auto-Reconcile & Hook Noise Guard | [T-548-runtime-hardening-and-auto-reconcile.md](T-548-runtime-hardening-and-auto-reconcile.md) |

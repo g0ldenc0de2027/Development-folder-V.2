@@ -120,7 +120,7 @@ try {
     ) 'Get-DfTemplateDrift detects managed template drift and ignores product src/ files'
 
     # 5. Fast fail-closed sanitizer assertions
-    Assert-ThrowsCode { New-DfTemplateImprovement -ProjectRoot $copyDiskA -Title 'bad' -Category 'bugfix' -Problem 'ghp_1234567890abcdefghij123456' -Solution 'fix' -Files @('scripts/helper.ps1') } 'TEMPLATE_FEEDBACK_SECRET_DETECTED' 'Sanitizer blocks secrets'
+    Assert-ThrowsCode { New-DfTemplateImprovement -ProjectRoot $copyDiskA -Title 'bad' -Category 'bugfix' -Problem ('ghp' + '_1234567890abcdefghij123456') -Solution 'fix' -Files @('scripts/helper.ps1') } 'TEMPLATE_FEEDBACK_SECRET_DETECTED' 'Sanitizer blocks secrets'
     Assert-ThrowsCode { New-DfTemplateImprovement -ProjectRoot $copyDiskA -Title 'bad' -Category 'bugfix' -Problem 'C:\Users\alice\repo leaked' -Solution 'fix' -Files @('scripts/helper.ps1') } 'TEMPLATE_FEEDBACK_HOST_PATH_LEAK' 'Sanitizer blocks host paths'
     Assert-ThrowsCode { New-DfTemplateImprovement -ProjectRoot $copyDiskA -Title 'bad' -Category 'bugfix' -Problem 'contact dev@company-private.org' -Solution 'fix' -Files @('scripts/helper.ps1') } 'TEMPLATE_FEEDBACK_EMAIL_LEAK' 'Sanitizer blocks personal emails'
     Assert-ThrowsCode { New-DfTemplateImprovement -ProjectRoot $copyDiskA -Title 'bad' -Category 'bugfix' -Problem 'app logic' -Solution 'app fix' -Files @('src/app.ts') } 'TEMPLATE_FEEDBACK_OUT_OF_SCOPE_PATH' 'Sanitizer blocks product code paths'

@@ -139,6 +139,24 @@ test('Improvement Journal exposes audit_shelfware and seeds deduplicated shelfwa
     assert.equal(secondSeed.ok, true);
     assert.equal(secondSeed.createdCount, 0);
     assert.equal(secondSeed.deduplicatedCount, 0);
+    assert.equal(secondSeed.autoClosedCount, 0);
+
+    // T-548: stale open shelfware_audit finding is auto-closed when sleeping=0 & unwired=0
+    const stale = await handler({
+      action: 'add_finding',
+      title: 'Спящий модуль (baseline): scripts/old-wired.mjs',
+      description: 'Legacy baseline entry',
+      category: 'shelfware',
+      severity: 'P2',
+      filePaths: ['scripts/old-wired.mjs'],
+      sourceKind: 'shelfware_audit',
+    }, ctx);
+    assert.equal(stale.ok, true);
+    const reconciled = await handler({ action: 'seed_shelfware_findings' }, ctx);
+    assert.equal(reconciled.ok, true);
+    assert.equal(reconciled.autoClosedCount, 1);
+    const staleAfter = await handler({ action: 'get', id: stale.item.id }, ctx);
+    assert.equal(staleAfter.item.status, 'fixed');
 
     const html = renderImprovementJournalView(
       { summaries: { 'improvement-journal': { stats: { total: 0, fastFixed: 0, awaitingDecision: 0, inspectionsCount: 0, byKbTier: {}, projects: [] }, items: [] } } },

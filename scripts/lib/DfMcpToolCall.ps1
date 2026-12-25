@@ -1050,7 +1050,7 @@ function Invoke-McpToolCall {
         }
     } catch {
         $rawErr = [string]$_.Exception.Message
-        $errCode = if ($rawErr -match '\A[A-Z][A-Z0-9_]+(?::[A-Za-z0-9_.-]+)?\z') { $rawErr } else { 'MCP_INTERNAL_ERROR' }
+        $errCode = if ($rawErr -match '\A[A-Z][A-Z0-9_]+(?::[A-Za-z0-9_./-]+)?\z' -and $rawErr.Length -le 160 -and -not $rawErr.Contains('..')) { $rawErr } else { 'MCP_INTERNAL_ERROR' }
         if (-not [string]::IsNullOrWhiteSpace($projectRoot)) {
             try {
                 Write-McpAuditEntry -ProjectRoot $projectRoot -AuditLogPath $auditPath -Tool $Name -CallerProject $callerProject -CallerRole $callerRole -Status 'error' -ErrorCode $errCode

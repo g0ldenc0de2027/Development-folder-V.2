@@ -418,7 +418,24 @@ if ([string]::IsNullOrWhiteSpace($resolvedBackupsDir)) {
                 $resolvedBackupsDir = ([string]$wsJson['backupsDir']).Trim()
                 break
             }
+            if ($wsJson -and $wsJson.ContainsKey('devFolderRoot') -and -not [string]::IsNullOrWhiteSpace([string]$wsJson['devFolderRoot'])) {
+                $candBackups = Join-Path ([string]$wsJson['devFolderRoot']).Trim() 'Backups'
+                if ([IO.Directory]::Exists($candBackups)) {
+                    $resolvedBackupsDir = $candBackups
+                    break
+                }
+            }
         } catch {}
+    }
+}
+if ([string]::IsNullOrWhiteSpace($resolvedBackupsDir)) {
+    $wtParent = Split-Path -Parent $root
+    if ((Split-Path -Leaf $wtParent) -ieq '.worktrees') {
+        $devParent = Split-Path -Parent (Split-Path -Parent $wtParent)
+        $candSibling = Join-Path $devParent 'Backups'
+        if ([IO.Directory]::Exists($candSibling)) {
+            $resolvedBackupsDir = $candSibling
+        }
     }
 }
 
