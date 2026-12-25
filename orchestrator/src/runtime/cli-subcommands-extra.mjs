@@ -27,6 +27,7 @@ import { routeDeterministicReaction } from '../merge-train/reactions.mjs';
 import {
   MAX_PR_FILES_GITHUB_CEILING,
   MergePermitRegistry,
+  createDefaultBatchTestRunner,
   runBisectingMergeTrain,
 } from '../merge-train/refinery.mjs';
 import { buildTargetedReturnPacket } from '../review/targeted-return.mjs';
@@ -42,6 +43,7 @@ import {
   OTEL_ATTRIBUTE_ALLOWLIST,
   SEVEN_CORRELATION_FIELDS,
   buildSanitizedGenAiSpan,
+  exportOtelSpan,
 } from '../telemetry/otel-exporter.mjs';
 import { WatchdogSupervisor, resolveGovernanceRoleScope } from '../watchdog/supervisor-tiers.mjs';
 import { formatCommitTrailers, parseCommitTrailers } from './pull-git.mjs';
@@ -133,6 +135,7 @@ export function runMergeTrainCommand() {
     maxPrFilesCeiling: MAX_PR_FILES_GITHUB_CEILING,
     permitRegistryReady: typeof MergePermitRegistry === 'function',
     bisectTrainReady: typeof runBisectingMergeTrain === 'function',
+    defaultBatchRunnerReady: typeof createDefaultBatchTestRunner === 'function',
     trailerRoundtripOk,
     reactionSample,
     crClassifications: CR_CLASSIFICATIONS,
@@ -163,6 +166,7 @@ export function runTelemetryAuditCommand() {
     auditTailReady: typeof AuditTailLedger === 'function',
     correlationFieldsCount: SEVEN_CORRELATION_FIELDS.length,
     otelAllowlistCount: OTEL_ATTRIBUTE_ALLOWLIST.length,
+    otelHttpExporterReady: typeof exportOtelSpan === 'function',
     watchdogReady: typeof WatchdogSupervisor === 'function',
     governanceScopeSample: scope,
   };

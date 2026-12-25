@@ -108,6 +108,21 @@ export function assertPrRevisionMatches({ expectedHeadSha, expectedBaseSha, curr
 
 export class MergePermitRegistry {
   #consumed = new Set();
+  #db = null;
+
+  constructor({ db = null } = {}) {
+    this.#db = db;
+    if (this.#db && typeof this.#db.exec === 'function') {
+      this.#db.exec(`
+        CREATE TABLE IF NOT EXISTS merge_permits_consumed (
+          permit_id TEXT PRIMARY KEY,
+          head_sha TEXT NOT NULL,
+          base_sha TEXT NOT NULL,
+          consumed_at_utc TEXT NOT NULL
+        );
+      `);
+    }
+  }
 
   consumeOneShotPermit(permit, { currentHeadSha, currentBaseSha } = {}) {
     if (!permit || !permit.permitId || permit.oneShot !== true) {
@@ -122,9 +137,45 @@ export class MergePermitRegistry {
       currentHeadSha,
       currentBaseSha,
     });
+    if (this.#db && typeof this.#db.prepare === 'function') {
+      try {
+        this.#db.prepare(
+          'INSERT INTO merge_permits_consumed (permit_id, head_sha, base_sha, consumed_at_utc) VALUES (?, ?, ?, ?)',
+        ).run(String(permit.permitId), String(permit.headSha), String(permit.baseSha), new Date().toISOString());
+      } catch (err) {
+        const msg = String(err?.message || '');
+        if (/UNIQUE|PRIMARY KEY|constraint/i.test(msg)) {
+          throw new ArbiterError('ERR_MERGE_PERMIT_ALREADY_CONSUMED', 409, `One-Shot Permit "${permit.permitId}" was already consumed.`);
+        }
+        throw err;
+      }
+    }
     this.#consumed.add(permit.permitId);
-    return { consumed: true, permitId: permit.permitId, headSha: permit.headSha };
+    return { consumed: true, persisted: Boolean(this.#db), permitId: permit.permitId, headSha: permit.headSha };
   }
+}
+
+export function createDefaultBatchTestRunner(execFn) {
+  if (typeof execFn !== 'function') {
+    throw new ArbiterError('ERR_INVALID_BATCH_RUNNER', 400, 'execFn function is required.');
+  }
+  return async (slice) => {
+    try {
+      const outcome = await execFn(slice);
+      if (outcome === true) return { ok: true };
+      if (outcome === false) return { ok: false, reason: 'BATCH_TEST_FAILED' };
+      if (outcome && typeof outcome === 'object') {
+        if (outcome.ok === false) {
+          return { ok: false, reason: String(outcome.reason || `exit=${outcome.exitCode ?? 'failed'}`) };
+        }
+        if (outcome.ok === true || outcome.exitCode === 0) return { ok: true };
+        return { ok: false, reason: String(outcome.reason || `exit=${outcome.exitCode ?? 'failed'}`) };
+      }
+      return { ok: false, reason: 'BATCH_TEST_INVALID_RESULT' };
+    } catch (err) {
+      return { ok: false, reason: String(err?.message || 'BATCH_TEST_FAILED') };
+    }
+  };
 }
 
 /**

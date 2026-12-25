@@ -98,3 +98,90 @@ export function createVerifiableSessionReceipt({ correlation, outcome = 'complet
   const sha256 = crypto.createHash('sha256').update(JSON.stringify(body), 'utf8').digest('hex');
   return { ...body, receiptSha256: sha256 };
 }
+
+function toOtlpAttribute(key, val) {
+  const safeVal = sanitizeOtelValue(val);
+  if (typeof safeVal === 'boolean') return { key: sanitizeOtelString(key), value: { boolValue: safeVal } };
+  if (typeof safeVal === 'number' && Number.isFinite(safeVal)) {
+    return Number.isInteger(safeVal)
+      ? { key: sanitizeOtelString(key), value: { intValue: String(safeVal) } }
+      : { key: sanitizeOtelString(key), value: { doubleValue: safeVal } };
+  }
+  const str = typeof safeVal === 'string' ? safeVal : JSON.stringify(safeVal);
+  return { key: sanitizeOtelString(key), value: { stringValue: str } };
+}
+
+/**
+ * Exports a sanitized span via OTLP/HTTP JSON (`POST <endpoint>/v1/traces`).
+ */
+export async function exportOtelSpan({
+  span,
+  endpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT || '',
+  headers = {},
+  serviceName = 'df-arbiter',
+  timeoutMs = 5000,
+  fetchFn = null,
+} = {}) {
+  if (!span || !span.spanName || !span.attributes || typeof span.attributes !== 'object') {
+    throw new ArbiterError('ERR_OTEL_INVALID_SPAN', 400, 'Valid sanitized span object is required.');
+  }
+  const rawEndpoint = String(endpoint || '').trim();
+  if (!rawEndpoint) {
+    return { ok: false, exported: false, skipped: true, reason: 'OTEL_ENDPOINT_NOT_CONFIGURED' };
+  }
+  let targetUrl;
+  try {
+    const parsed = new URL(rawEndpoint);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, exported: false, skipped: false, reason: 'OTEL_INVALID_ENDPOINT' };
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    parsed.pathname = cleanPath.endsWith('/v1/traces') ? cleanPath : `${cleanPath}/v1/traces`;
+    targetUrl = parsed.toString();
+  } catch {
+    return { ok: false, exported: false, skipped: false, reason: 'OTEL_INVALID_ENDPOINT' };
+  }
+  const tsMs = Date.parse(span.emittedAtUtc || '') || Date.now();
+  const tsNano = `${BigInt(tsMs) * 1_000_000n}`;
+  const payload = {
+    resourceSpans: [{
+      resource: { attributes: [toOtlpAttribute('service.name', serviceName)] },
+      scopeSpans: [{
+        scope: { name: 'df-orchestrator' },
+        spans: [{
+          traceId: crypto.randomBytes(16).toString('hex'),
+          spanId: crypto.randomBytes(8).toString('hex'),
+          name: sanitizeOtelString(span.spanName),
+          kind: 1,
+          startTimeUnixNano: tsNano,
+          endTimeUnixNano: tsNano,
+          attributes: Object.entries(span.attributes).map(([k, v]) => toOtlpAttribute(k, v)),
+        }],
+      }],
+    }],
+  };
+  const safeHeaders = { 'content-type': 'application/json' };
+  if (headers && typeof headers === 'object') {
+    for (const [k, v] of Object.entries(headers)) {
+      const lk = String(k).toLowerCase();
+      if (lk === 'host' || lk === 'content-length') continue;
+      safeHeaders[k] = String(v);
+    }
+  }
+  const impl = typeof fetchFn === 'function' ? fetchFn : globalThis.fetch;
+  try {
+    const res = await impl(targetUrl, {
+      method: 'POST',
+      headers: safeHeaders,
+      body: JSON.stringify(payload),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res?.ok) {
+      return { ok: true, exported: true, status: res.status, endpoint: targetUrl };
+    }
+    return { ok: false, exported: false, status: res?.status || 0, error: `OTLP_HTTP_${res?.status || 'ERROR'}` };
+  } catch (err) {
+    return { ok: false, exported: false, status: 0, error: sanitizeOtelString(err?.message || 'OTLP_EXPORT_FAILED') };
+  }
+}

@@ -25,9 +25,11 @@ import {
   evaluateReviewerCalibration,
 } from '../src/review/cross-review-engine.mjs';
 import { buildTargetedReturnPacket } from '../src/review/targeted-return.mjs';
+import { DatabaseSync } from 'node:sqlite';
 import {
   MergePermitRegistry,
   assertPrRevisionMatches,
+  createDefaultBatchTestRunner,
   inspectPullRequestAntiToctou,
   runBisectingMergeTrain,
 } from '../src/merge-train/refinery.mjs';
@@ -278,4 +280,33 @@ test('T-280 #3: Refinery bisects 1 bad PR out of 4, checks H/B/M/S + Anti-TOCTOU
     localesChecked: 10
   });
   assert.equal(l2l3.releaseAllowed, true);
+});
+
+test('T-555: MergePermitRegistry persists consumed permits in SQLite across instances & createDefaultBatchTestRunner normalizes failures', async () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const r1 = new MergePermitRegistry({ db });
+    const permit = { permitId: 'MTP-persist-1', oneShot: true, headSha: 'a'.repeat(40), baseSha: 'b'.repeat(40) };
+    const first = r1.consumeOneShotPermit(permit, { currentHeadSha: permit.headSha, currentBaseSha: permit.baseSha });
+    assert.equal(first.consumed, true);
+    assert.equal(first.persisted, true);
+
+    // Simulate process restart with a brand new registry instance reading the same SQLite DB
+    const r2 = new MergePermitRegistry({ db });
+    assert.throws(
+      () => r2.consumeOneShotPermit(permit, { currentHeadSha: permit.headSha, currentBaseSha: permit.baseSha }),
+      (err) => err.code === 'ERR_MERGE_PERMIT_ALREADY_CONSUMED',
+    );
+  } finally {
+    db.close();
+  }
+
+  const okRunner = createDefaultBatchTestRunner(async () => ({ exitCode: 0 }));
+  assert.deepEqual(await okRunner([{ prNumber: 1 }]), { ok: true });
+  const failRunner = createDefaultBatchTestRunner(async () => { throw new Error('BOOM'); });
+  assert.deepEqual(await failRunner([{ prNumber: 1 }]), { ok: false, reason: 'BOOM' });
+  const boolRunner = createDefaultBatchTestRunner(async () => false);
+  assert.deepEqual(await boolRunner([{ prNumber: 1 }]), { ok: false, reason: 'BATCH_TEST_FAILED' });
+  const explicitFailRunner = createDefaultBatchTestRunner(async () => ({ ok: false, exitCode: 0, reason: 'EXPLICIT_FAIL' }));
+  assert.deepEqual(await explicitFailRunner([{ prNumber: 1 }]), { ok: false, reason: 'EXPLICIT_FAIL' });
 });
