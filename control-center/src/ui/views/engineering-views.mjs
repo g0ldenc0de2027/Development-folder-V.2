@@ -1,4 +1,5 @@
 import { esc, fmtBytes, fmtNum, renderStatusPill, renderStructuredResult } from '../components.mjs';
+import { renderDfStudioMcpPanel } from './df-studio-mcp-panel.mjs';
 import { registerView } from './registry.mjs';
 
 function renderTargetSelect(targets = [], selectedId = '', selectId = 'eng-target-select') {
@@ -191,6 +192,7 @@ registerView({
           ${renderStructuredResult(sg.lastCheck)}
         </div>
       </div>
+      ${renderDfStudioMcpPanel(state)}
     `;
   },
 });

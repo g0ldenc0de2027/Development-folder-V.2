@@ -1,10 +1,203 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { discoverWorkspaceTargets, resolveTargetPathById, runDfCli } from '../core/df-runner.mjs';
+import {
+  DF_STUDIO_MCP_CATEGORIES,
+  DF_STUDIO_MCP_TOOLS,
+  getDfStudioMcpTool,
+  sanitizeDfStudioToolArgs,
+} from '../core/df-studio-mcp-catalog.mjs';
 import { buildProjectEvidenceReadModel } from '../core/evidence-read-model.mjs';
+import { resolvePwshExecutable } from '../core/process-supervisor.mjs';
+import { redactSecrets } from '../core/redaction.mjs';
 
 const execFileAsync = promisify(execFile);
+const MCP_MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
+const MCP_SLOW_TOOLS = new Set(['doctor_report', 'gate_run', 'deps_audit', 'handover_cleanroom_verify']);
+
+function cleanChildEnv() {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) {
+    if (k.toUpperCase().startsWith('GIT_')) delete env[k];
+  }
+  env.GCM_INTERACTIVE = 'never';
+  env.NO_COLOR = '1';
+  env.TERM = 'dumb';
+  env.PYTHONDONTWRITEBYTECODE = '1';
+  return env;
+}
+
+function toSafeCallerProjectId(targetId) {
+  const raw = String(targetId || 'v2:main').replace(/[^A-Za-z0-9_.-]+/g, '-').replace(/^-+|-+$/g, '');
+  return (raw || 'v2-main').slice(0, 64);
+}
+
+function truncateText(text, maxChars = 16000) {
+  const s = String(text ?? '');
+  return s.length > maxChars ? `${s.slice(0, maxChars)}\n... [truncated ${s.length - maxChars} chars]` : s;
+}
+
+function redactDeep(value, depth = 0) {
+  if (depth > 8 || value === null || value === undefined) return value;
+  if (typeof value === 'string') return redactSecrets(value);
+  if (Array.isArray(value)) return value.map((item) => redactDeep(item, depth + 1));
+  if (typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) out[k] = redactDeep(v, depth + 1);
+    return out;
+  }
+  return value;
+}
+
+function boundMcpData(data, maxChars = 32000) {
+  if (data === null || data === undefined) return null;
+  try {
+    const redacted = redactDeep(data);
+    const serialized = JSON.stringify(redacted);
+    return serialized && serialized.length <= maxChars ? redacted : null;
+  } catch {
+    return null;
+  }
+}
+
+export function invokeDfStudioMcpBridge(roots, targetPath, targetId, toolName, cleanArgs = {}, { timeoutMs = 0 } = {}) {
+  if (!roots?.v2Root) return Promise.resolve({ ok: false, recoverable: true, tool: toolName, targetId, error: 'V2_ROOT_NOT_CONFIGURED' });
+  const mcpScript = path.join(roots.v2Root, 'scripts', 'df-mcp.ps1');
+  const pwsh = resolvePwshExecutable();
+  const effectiveTimeout = timeoutMs > 0 ? timeoutMs : (MCP_SLOW_TOOLS.has(toolName) ? 60000 : 30000);
+  const cliArgs = [
+    '-NoLogo', '-NoProfile', '-NonInteractive', '-File', mcpScript,
+    '-ProjectRoot', targetPath,
+    '-CallerProjectId', toSafeCallerProjectId(targetId),
+    '-CallerRole', 'role:lead-ai',
+  ];
+  if (roots?.backupsDir) {
+    cliArgs.push('-AllowedExternalRoots', String(roots.backupsDir));
+  }
+  const requestLine = `${JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: toolName, arguments: cleanArgs },
+  })}\n`;
+
+  const startedAt = Date.now();
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let outBytes = 0;
+    let errBytes = 0;
+    let settled = false;
+    let timedOut = false;
+
+    let child;
+    try {
+      child = spawn(pwsh, cliArgs, {
+        cwd: targetPath,
+        env: cleanChildEnv(),
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } catch (err) {
+      resolve({ ok: false, recoverable: false, tool: toolName, targetId, durationMs: Date.now() - startedAt, exitCode: 1, error: redactSecrets(err?.message || String(err)) });
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        if (process.platform === 'win32' && child.pid) {
+          spawn('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true }).on('error', () => {});
+        } else {
+          child.kill('SIGTERM');
+        }
+      } catch {}
+    }, effectiveTimeout);
+
+    const finish = (exitCode) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const durationMs = Date.now() - startedAt;
+      const rawOut = stdout.trim();
+      const cleanErr = redactSecrets(stderr.trim());
+
+      if (timedOut) {
+        resolve({ ok: false, recoverable: true, tool: toolName, targetId, durationMs, exitCode: exitCode ?? 124, error: `MCP_BRIDGE_TIMEOUT:${effectiveTimeout}ms`, stderr: truncateText(cleanErr, 2000) });
+        return;
+      }
+
+      let rpc = null;
+      for (const line of rawOut.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('{')) continue;
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (parsed && parsed.jsonrpc === '2.0' && parsed.id === 1) {
+            rpc = parsed;
+            break;
+          }
+        } catch {}
+      }
+      if (!rpc) {
+        resolve({ ok: false, recoverable: false, tool: toolName, targetId, durationMs, exitCode: exitCode ?? 1, error: cleanErr || 'MCP_BRIDGE_INVALID_OR_EMPTY_RPC', rawText: truncateText(redactSecrets(rawOut), 4000) });
+        return;
+      }
+
+      if (rpc?.error) {
+        resolve({ ok: false, recoverable: false, tool: toolName, targetId, durationMs, exitCode: exitCode ?? 1, error: redactSecrets(rpc.error.message || 'MCP_RPC_ERROR'), data: boundMcpData(rpc.error, 8000) });
+        return;
+      }
+
+      const result = rpc?.result || {};
+      const textItem = Array.isArray(result.content) ? result.content.find((c) => c?.type === 'text') : null;
+      const origText = typeof textItem?.text === 'string' ? textItem.text : '';
+      let parsedData = result.structuredContent ?? null;
+      if (parsedData === null && origText) {
+        try { parsedData = JSON.parse(origText); } catch { parsedData = null; }
+      }
+      const data = boundMcpData(parsedData);
+      const rawText = truncateText(redactSecrets(origText), 16000);
+      const isErr = Boolean(result.isError);
+      const isRecoverable = Boolean(parsedData && typeof parsedData === 'object' && parsedData.recoverable === true);
+      resolve({
+        ok: !isErr && !isRecoverable && (exitCode === 0 || exitCode === null),
+        recoverable: isRecoverable,
+        tool: toolName,
+        targetId,
+        durationMs,
+        exitCode: exitCode ?? 0,
+        data,
+        rawText,
+        error: isErr ? redactSecrets(String(parsedData?.error || parsedData?.code || truncateText(origText, 500) || 'MCP_TOOL_ERROR')) : (isRecoverable ? String(parsedData?.code || '') : ''),
+        guidance: isRecoverable ? redactSecrets(String(parsedData?.guidance || '')) : '',
+      });
+    };
+
+    child.stdout.on('data', (chunk) => {
+      if (outBytes >= MCP_MAX_OUTPUT_BYTES) return;
+      const remain = MCP_MAX_OUTPUT_BYTES - outBytes;
+      const slice = chunk.length > remain ? chunk.subarray(0, remain) : chunk;
+      stdout += slice.toString('utf8');
+      outBytes += slice.length;
+    });
+    child.stderr.on('data', (chunk) => {
+      if (errBytes >= MCP_MAX_OUTPUT_BYTES) return;
+      const remain = MCP_MAX_OUTPUT_BYTES - errBytes;
+      const slice = chunk.length > remain ? chunk.subarray(0, remain) : chunk;
+      stderr += slice.toString('utf8');
+      errBytes += slice.length;
+    });
+    child.on('error', (err) => {
+      stderr += err?.message || String(err);
+      finish(1);
+    });
+    child.on('close', (code) => finish(code));
+    child.stdin.on('error', () => {});
+    child.stdin.end(requestLine, 'utf8');
+  });
+}
 
 async function readGitHeadSha(projectRoot) {
   const env = { ...process.env };
@@ -25,8 +218,10 @@ async function readGitHeadSha(projectRoot) {
   }
 }
 
-export function createSpecGateSecurityModule() {
+export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
   let lastCheck = null;
+  let lastMcpInvocation = null;
+  const mcpHistory = [];
 
   return {
     id: 'spec-gate-security',
@@ -100,6 +295,71 @@ export function createSpecGateSecurityModule() {
           return lastCheck;
         },
       },
+      {
+        name: 'app_df_studio_mcp_action',
+        title: 'DF Studio MCP Cockpit (All 41 Tools)',
+        description: 'Lists the 41 df-studio MCP tools and invokes them safely via single-shot stdio JSON-RPC against scripts/df-mcp.ps1.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            action: { type: 'string', enum: ['list_catalog', 'invoke_tool'] },
+            tool: { type: 'string' },
+            targetId: { type: 'string' },
+            params: { type: 'object' },
+          },
+          required: ['action'],
+        },
+        visibility: ['app'],
+        async handler(args, ctx) {
+          const { roots, store } = ctx;
+          const action = String(args?.action || '');
+          if (action === 'list_catalog') {
+            return {
+              ok: true,
+              totalCount: DF_STUDIO_MCP_TOOLS.length,
+              categories: DF_STUDIO_MCP_CATEGORIES,
+              tools: DF_STUDIO_MCP_TOOLS,
+              lastInvocation: lastMcpInvocation,
+              history: [...mcpHistory],
+            };
+          }
+          if (action !== 'invoke_tool') {
+            throw new Error(`UNSUPPORTED_DF_STUDIO_MCP_ACTION:${action}`);
+          }
+          const toolName = String(args?.tool || '').trim();
+          const toolDef = getDfStudioMcpTool(toolName);
+          if (!toolDef) {
+            return { ok: false, recoverable: true, code: 'UNKNOWN_DF_STUDIO_MCP_TOOL', guidance: `Инструмент «${toolName}» не найден в каталоге df-studio (41).` };
+          }
+          let cleanArgs;
+          try {
+            cleanArgs = sanitizeDfStudioToolArgs(toolName, args?.params || {});
+          } catch (err) {
+            return { ok: false, recoverable: true, code: 'INVALID_DF_STUDIO_TOOL_ARGS', guidance: String(err?.message || 'Проверьте параметры запуска.'), tool: toolName };
+          }
+          const targets = await discoverWorkspaceTargets(roots);
+          const targetId = String(args?.targetId || 'v2:main');
+          const targetPath = resolveTargetPathById(targets, targetId, roots.v2Root);
+          const execFn = typeof mcpExecutor === 'function' ? mcpExecutor : invokeDfStudioMcpBridge;
+          const res = await execFn(roots, targetPath, targetId, toolName, cleanArgs);
+          const record = {
+            ...res,
+            timestampUtc: new Date().toISOString(),
+          };
+          lastMcpInvocation = record;
+          mcpHistory.unshift({
+            tool: toolName,
+            targetId,
+            ok: Boolean(record.ok),
+            recoverable: Boolean(record.recoverable),
+            durationMs: Number(record.durationMs) || 0,
+            timestampUtc: record.timestampUtc,
+          });
+          if (mcpHistory.length > 5) mcpHistory.length = 5;
+          await store.appendOperatorAudit(`dfmcp:${toolName}`, targetId, `ok=${record.ok}`);
+          return record;
+        },
+      },
     ],
 
     async getSummary(ctx) {
@@ -157,6 +417,13 @@ export function createSpecGateSecurityModule() {
           targets,
           lastCheck,
           evidenceReadModel,
+          dfStudioMcp: {
+            totalCount: DF_STUDIO_MCP_TOOLS.length,
+            categories: DF_STUDIO_MCP_CATEGORIES,
+            tools: DF_STUDIO_MCP_TOOLS,
+            lastInvocation: lastMcpInvocation,
+            history: [...mcpHistory],
+          },
         },
       };
     },

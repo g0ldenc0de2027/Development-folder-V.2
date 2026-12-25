@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { DF_STUDIO_READ_TOOLS, DF_STUDIO_WRITE_TOOLS } from './df-studio-mcp-catalog.mjs';
 
 /**
  * Default-Deny authorization policy for Control Center MCP tools.
@@ -205,6 +206,16 @@ export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
       return 'public-read';
     }
     if (['approve_g4', 'apply_cr'].includes(args?.action)) return 'confirmed-write';
+    return 'authenticated-write';
+  },
+  app_df_studio_mcp_action: (args) => {
+    if (args?.action === 'list_catalog') return 'public-read';
+    if (args?.action === 'invoke_tool') {
+      const tool = String(args?.tool || '').trim();
+      if (DF_STUDIO_WRITE_TOOLS.has(tool)) return 'confirmed-write';
+      if (DF_STUDIO_READ_TOOLS.has(tool)) return 'public-read';
+      return 'authenticated-write';
+    }
     return 'authenticated-write';
   },
   app_fleet_mcp_installer: (args) => {

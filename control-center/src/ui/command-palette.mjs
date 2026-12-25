@@ -42,6 +42,7 @@ export function buildCommandPaletteItems(dashboard, rawQuery = '') {
     { id: 'act:commercial-ideas', label: 'Коммерческие идеи ↔ Radar Scout Pro (GO / WATCH / NO-GO)...', meta: 'Идеи', kind: 'open-commercial-ideas' },
     { id: 'act:code-graph', label: 'Локальный граф кода (DF Code Graph · Blast Radius)', meta: 'Граф', kind: 'open-code-graph' },
     { id: 'act:mcp-installer', label: 'Автоподключение DF MCP во все IDE и CLI', meta: 'ИИ-Флот', kind: 'open-mcp-installer' },
+    { id: 'act:df-studio-mcp', label: 'DF Studio MCP Cockpit (все 41 инструмент df-studio)...', meta: 'MCP · 41', kind: 'open-df-studio-mcp' },
     { id: 'act:improvement-journal', label: 'Журнал улучшений (IMP-NNNN, трибунал ИИ, БЗ)', meta: 'Качество', kind: 'open-improvement-journal' },
     { id: 'act:nightly-audit', label: 'Запустить Ночной аудит (Free · WorkBuddy + MiMo)', meta: 'Аудит', kind: 'run-nightly-audit' },
     { id: 'act:shelfware-audit', label: 'Проверить спящие модули (No-Shelfware Audit)', meta: 'Аудит', kind: 'run-shelfware-audit' },
