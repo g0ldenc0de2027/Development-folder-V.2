@@ -11,9 +11,16 @@ import {
 import { importLegacyScoreboard } from './ledger/telemetry-store.mjs';
 import { runArbiterDiagnostics } from './ledger/diagnostics.mjs';
 import { validateControlPlanePipePolicy } from './runtime/malfex-guard.mjs';
+import {
+  runGuardsCommand,
+  runIsolationCommand,
+  runIsolationCommandSync,
+  runPlanWaveCommand,
+  runVerifyVaultCommand,
+} from './runtime/cli-subcommands.mjs';
 
-const KNOWN_COMMANDS = new Set(['init', 'status', 'events', 'verify-chain', 'stats', 'reconcile', 'lease-info', 'doctor']);
-const READ_ONLY_COMMANDS = new Set(['status', 'events', 'verify-chain', 'stats', 'lease-info', 'doctor']);
+const KNOWN_COMMANDS = new Set(['init', 'status', 'events', 'verify-chain', 'stats', 'reconcile', 'lease-info', 'doctor', 'guards', 'isolation', 'plan-wave', 'verify-vault']);
+const READ_ONLY_COMMANDS = new Set(['status', 'events', 'verify-chain', 'stats', 'lease-info', 'doctor', 'guards', 'isolation', 'plan-wave', 'verify-vault']);
 
 function uninitializedPayload(command, safeDbPath) {
   switch (command) {
@@ -98,6 +105,16 @@ export function runCli(argv = process.argv.slice(2)) {
   const dbPath = resolveDbPath(flags);
   const isReadOnly = READ_ONLY_COMMANDS.has(command);
 
+  const projectRoot = flags['project-root'] ? path.resolve(flags['project-root']) : process.cwd();
+  if (command === 'isolation') {
+    const data = runIsolationCommandSync({ projectRoot, flags });
+    return { exitCode: data.ok ? 0 : 2, data };
+  }
+  if (command === 'verify-vault') {
+    const data = runVerifyVaultCommand({ projectRoot });
+    return { exitCode: data.ok ? 0 : 2, data };
+  }
+
   if (command === 'doctor') {
     const report = runArbiterDiagnostics(dbPath, {
       verifyChain: !Boolean(flags.fast || flags['no-verify-chain']),
@@ -111,6 +128,14 @@ export function runCli(argv = process.argv.slice(2)) {
   if (isReadOnly) {
     const safeDbPath = assertSafeLedgerPath(dbPath);
     if (safeDbPath !== ':memory:' && !fs.existsSync(safeDbPath)) {
+      if (command === 'guards') {
+        const data = runGuardsCommand({ dbPath: safeDbPath, ledgerStatus: null, flags });
+        return { exitCode: data.ok ? 0 : 2, data };
+      }
+      if (command === 'plan-wave') {
+        const data = runPlanWaveCommand({ dbPath: safeDbPath, ledgerStatus: null, flags });
+        return { exitCode: 0, data };
+      }
       return {
         exitCode: 0,
         data: uninitializedPayload(command, safeDbPath)
@@ -220,6 +245,22 @@ export function runCli(argv = process.argv.slice(2)) {
           }
         };
       }
+      case 'guards': {
+        const data = runGuardsCommand({
+          dbPath: ledger.dbPath,
+          ledgerStatus: ledger.getStatus({ verifyChain: false }),
+          flags,
+        });
+        return { exitCode: data.ok ? 0 : 2, data };
+      }
+      case 'plan-wave': {
+        const data = runPlanWaveCommand({
+          dbPath: ledger.dbPath,
+          ledgerStatus: ledger.getStatus({ verifyChain: false }),
+          flags,
+        });
+        return { exitCode: 0, data };
+      }
       default:
         throw new ArbiterError('ERR_UNKNOWN_CLI_COMMAND', 400, `Unknown df orch command "${command}".`);
     }
@@ -235,7 +276,14 @@ function isMainModule() {
 
 if (isMainModule()) {
   try {
-    const res = runCli(process.argv.slice(2));
+    const argv = process.argv.slice(2);
+    const { command, flags } = parseArgs(argv);
+    const res = command === 'isolation'
+      ? await runIsolationCommand({
+        projectRoot: flags['project-root'] ? path.resolve(flags['project-root']) : process.cwd(),
+        flags,
+      }).then((data) => ({ exitCode: data.ok ? 0 : 2, data }))
+      : runCli(argv);
     process.stdout.write(`${JSON.stringify(res.data, null, 2)}\n`);
     process.exit(res.exitCode);
   } catch (err) {

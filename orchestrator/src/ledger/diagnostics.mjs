@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import { assertSafeLedgerPath } from './db.mjs';
 import { SCHEMA_VERSION } from './schema.mjs';
 import { ArbiterLedger } from './state-machine.mjs';
+import { evaluateTwelveSreStopRules } from '../guards/stop-rules.mjs';
+import { evaluateWasteSignals } from '../guards/waste-monitor.mjs';
 
 const REQUIRED_ARBITER_TABLES = Object.freeze([
   'coordinator_leases',
@@ -201,6 +203,17 @@ export function runArbiterDiagnostics(dbPath, { verifyChain = true, checkIntegri
     const hasWarn = findings.some((f) => f.severity === 'WARN');
     const status = hasError ? 'corrupt' : (hasWarn ? 'degraded' : 'healthy');
 
+    const guards = evaluateTwelveSreStopRules({
+      errorFingerprintCount: findings.filter((f) => f.severity === 'ERROR').length,
+      budgetPressure: 0,
+      acCompletedRatio: 1,
+      stepsSinceProgress: 0,
+      silentMinutes: 0,
+      unverifiedExternalEffect: (activeRunsCount ?? 0) > 0 && leaseExpired,
+    });
+    const waste = evaluateWasteSignals({
+      silentMinutes: leaseExpired ? 15 : 0,
+    });
     return {
       schemaVersion,
       expectedSchemaVersion: SCHEMA_VERSION,
@@ -215,6 +228,7 @@ export function runArbiterDiagnostics(dbPath, { verifyChain = true, checkIntegri
       sqliteIntegrityOk,
       foreignKeyErrors,
       hashChain,
+      guards: { ...guards, wasteHealthy: waste.healthy },
       metrics: {
         tasksCount: tasksCount ?? 0,
         activeRunsCount: activeRunsCount ?? 0,

@@ -90,8 +90,18 @@ test('real repo passes No-Shelfware ratchet and wires evidence-read-model + cros
   assert.equal(report.totals.unwired, 0);
   assert.equal(report.totals.deadUiActions, 0);
   assert.equal(report.totals.unwiredTools, 0);
+  assert.equal(report.ratchetSuggestions.length, 0);
   assert.equal(report.bySubsystem['control-center']?.unwired ?? 0, 0);
   assert.equal(report.bySubsystem['control-center-tools']?.unwired ?? 0, 0);
+
+  // T-545 ratchet regression lock: baseline ceiling may only decrease from 31
+  const baselineJson = JSON.parse(await fs.readFile(path.join(REPO_ROOT, 'config', 'shelfware-baseline.json'), 'utf8'));
+  assert.ok(baselineJson.maxAllowedUnwired <= 31, `Expected maxAllowedUnwired <= 31, got ${baselineJson.maxAllowedUnwired}`);
+
+  // T-545 arbiter-bridge guardsSummary degrades safely without orchestrator/
+  const { readArbiterLedgerSnapshot } = await import('../src/core/arbiter-bridge.mjs');
+  const missingSnap = await readArbiterLedgerSnapshot(path.join(CC_ROOT, 'nonexistent-root-t545'));
+  assert.deepEqual(missingSnap.guardsSummary, { available: false });
 
   const specMod = createSpecGateSecurityModule();
   const specSum = await specMod.getSummary({ roots: { v2Root: REPO_ROOT } });

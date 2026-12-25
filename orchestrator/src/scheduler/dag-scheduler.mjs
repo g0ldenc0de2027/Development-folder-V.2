@@ -1,36 +1,12 @@
-import path from 'node:path';
 import { ArbiterError } from '../ledger/db.mjs';
-
-function normalizeRepoPath(p) {
-  let s = String(p || '').trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/');
-  s = path.posix.normalize(s).replace(/^\.\//, '');
-  while (s.endsWith('/') && s.length > 1) s = s.slice(0, -1);
-  return process.platform === 'win32' ? s.toLowerCase() : s;
-}
-
-function globBasePrefix(normPath) {
-  const starIdx = normPath.indexOf('*');
-  let base = starIdx >= 0 ? normPath.slice(0, starIdx) : normPath;
-  while (base.endsWith('/') && base.length > 1) base = base.slice(0, -1);
-  return { base, hasWildcard: starIdx >= 0 };
-}
+import { writeSetsOverlap as findWriteSetOverlaps } from '../ledger/state-machine-helpers.mjs';
 
 /**
  * Checks whether two normalized write_set path globs/prefixes overlap on file, directory, case, dot-segment, or wildcard containment.
+ * Delegates to canonical `ledger/state-machine-helpers.mjs:writeSetsOverlap` (T-545 deduplication).
  */
 export function writeSetsOverlap(setA = [], setB = []) {
-  const aList = (Array.isArray(setA) ? setA : []).map(normalizeRepoPath).filter(Boolean);
-  const bList = (Array.isArray(setB) ? setB : []).map(normalizeRepoPath).filter(Boolean);
-  for (const a of aList) {
-    const ga = globBasePrefix(a);
-    for (const b of bList) {
-      const gb = globBasePrefix(b);
-      if (a === b || a === '*' || b === '*' || ga.base === '' || gb.base === '') return true;
-      if (ga.base === gb.base) return true;
-      if (gb.base.startsWith(`${ga.base}/`) || ga.base.startsWith(`${gb.base}/`)) return true;
-    }
-  }
-  return false;
+  return findWriteSetOverlaps(setA, setB).length > 0;
 }
 
 /**

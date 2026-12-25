@@ -396,9 +396,9 @@ switch ($commandKey) {
     }
 
     'gate' {
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Intake', 'Contract', 'Lifecycle', 'Oracle', 'AgenticSbom', 'Capabilities', 'HighTrust', 'Design', 'RequireEvidenceReports', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'ProtocolPath', 'QuestionsPath', 'GlossaryPath', 'ContractPath', 'RiskProfile', 'StatePath', 'TargetState', 'TargetPaths', 'TrustedApprovalKeysPath', 'EvidenceDir', 'SarifOutPath')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Intake', 'Contract', 'Lifecycle', 'Oracle', 'AgenticSbom', 'Capabilities', 'HighTrust', 'Design', 'LocalCi', 'RequireEvidenceReports', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'ProtocolPath', 'QuestionsPath', 'GlossaryPath', 'ContractPath', 'RiskProfile', 'StatePath', 'TargetState', 'TargetPaths', 'TrustedApprovalKeysPath', 'EvidenceDir', 'SarifOutPath', 'LocalCiAction', 'LocalCiTarget')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
-        $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'], $parsed.Switches['Spec'], $parsed.Switches['SpecConverge'], $parsed.Switches['Intake'], $parsed.Switches['Contract'], $parsed.Switches['Lifecycle'], $parsed.Switches['Oracle'], $parsed.Switches['AgenticSbom'], $parsed.Switches['Capabilities'], $parsed.Switches['HighTrust'], $parsed.Switches['Design'] | Where-Object { $_ }).Count
+        $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'], $parsed.Switches['Spec'], $parsed.Switches['SpecConverge'], $parsed.Switches['Intake'], $parsed.Switches['Contract'], $parsed.Switches['Lifecycle'], $parsed.Switches['Oracle'], $parsed.Switches['AgenticSbom'], $parsed.Switches['Capabilities'], $parsed.Switches['HighTrust'], $parsed.Switches['Design'], $parsed.Switches['LocalCi'] | Where-Object { $_ }).Count
         if ($modeCount -gt 1) { Fail 'DF_GATE_CONFLICTING_MODES' }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if (-not $parsed.Switches['Capabilities']) { Assert-NotBareAdminRoot $ctx }
@@ -532,6 +532,34 @@ switch ($commandKey) {
             $dsRes = Invoke-DfDesignAudit @dsArgs
             Write-OutputResult -Data $dsRes -AsJson ([bool]$parsed.Switches['Json'])
             if ($dsRes.status -ceq 'fail') { Fail 'DF_DESIGN_GATE_FAILED' }
+        } elseif ($parsed.Switches['LocalCi']) {
+            $lcAction = if ($parsed.Values.Contains('LocalCiAction')) { ([string]$parsed.Values['LocalCiAction']).Trim().ToLowerInvariant() } else { 'status' }
+            $lcEntries = [ordered]@{
+                studio          = Join-Path $dfScriptsRoot 'local-ci/studio.mjs'
+                'offline-matrix' = Join-Path $dfScriptsRoot 'local-ci/offline-matrix.mjs'
+                install         = Join-Path $dfScriptsRoot 'local-ci/install.mjs'
+            }
+            if ($lcAction -ceq 'status') {
+                $available = [ordered]@{}
+                foreach ($k in $lcEntries.Keys) { $available[$k] = [IO.File]::Exists($lcEntries[$k]) }
+                Write-OutputResult -Data ([ordered]@{
+                    mode        = 'local-ci'
+                    action      = 'status'
+                    status      = if (@($available.Values | Where-Object { -not $_ }).Count -eq 0) { 'ready' } else { 'incomplete' }
+                    entrypoints = $available
+                }) -AsJson ([bool]$parsed.Switches['Json'])
+            } elseif ($lcEntries.Contains($lcAction)) {
+                $lcScript = $lcEntries[$lcAction]
+                if (-not [IO.File]::Exists($lcScript)) { Fail "DF_LOCAL_CI_ENTRY_MISSING:$lcAction" }
+                $lcArgs = @()
+                if ($parsed.Values.Contains('LocalCiTarget')) { $lcArgs += [string]$parsed.Values['LocalCiTarget'] }
+                $lcRes = Invoke-NodeJsonScript -ScriptPath $lcScript -ScriptArgs $lcArgs -WorkingDirectory $ctx.ProjectRoot
+                if ($lcRes.ExitCode -ne 0) { Fail ("DF_LOCAL_CI_FAILED:$lcAction`:exit=$($lcRes.ExitCode)") }
+                $lcOut = if ($null -ne $lcRes.StdOut) { ([string]$lcRes.StdOut).Trim() } else { '' }
+                Write-OutputResult -Data ([ordered]@{ mode = 'local-ci'; action = $lcAction; status = 'pass'; output = $lcOut }) -AsJson ([bool]$parsed.Switches['Json'])
+            } else {
+                Fail "DF_LOCAL_CI_UNKNOWN_ACTION:$lcAction"
+            }
         } else {
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $scanDirs = @('scripts', 'tests') | ForEach-Object { Join-Path $ctx.ProjectRoot $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Container }

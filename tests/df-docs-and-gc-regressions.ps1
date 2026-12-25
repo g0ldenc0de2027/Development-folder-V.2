@@ -154,7 +154,7 @@ Assert-DfHelpParity $repoRoot $liveCommands
 Write-Host 'PASS: T-465 live help matches CLI handlers and gate modes'
 foreach ($probe in @(
     @{ Name = 'gate'; From = '-Design'; To = '-DesignExtra'; Expected = 'HELP_MISSING gate -Design' }
-    @{ Name = 'task'; From = 'index)'; To = 'index, obsolete)'; Expected = 'HELP_OBSOLETE task obsolete' }
+    @{ Name = 'task'; From = 'verify-attestation)'; To = 'verify-attestation, obsolete)'; Expected = 'HELP_OBSOLETE task obsolete' }
     @{ Name = 'orch'; From = 'events, '; To = ''; Expected = 'HELP_MISSING orch events' }
 )) {
     $fixture = ($helpRes.StdOut | ConvertFrom-Json).commands

@@ -1,5 +1,43 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+function isContainedNonSymlink(rootDir, targetFile) {
+  try {
+    const realRoot = fsSync.realpathSync(path.resolve(rootDir));
+    if (fsSync.lstatSync(targetFile).isSymbolicLink()) return false;
+    const realTarget = fsSync.realpathSync(targetFile);
+    const prefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
+    return realTarget.toLowerCase().startsWith(prefix.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+async function loadOptionalGuardsSummary(v2Root, telemetrySummary) {
+  if (!v2Root || typeof v2Root !== 'string') return { available: false };
+  const stopRulesPath = path.join(v2Root, 'orchestrator', 'src', 'guards', 'stop-rules.mjs');
+  const wastePath = path.join(v2Root, 'orchestrator', 'src', 'guards', 'waste-monitor.mjs');
+  if (!isContainedNonSymlink(v2Root, stopRulesPath) || !isContainedNonSymlink(v2Root, wastePath)) {
+    return { available: false };
+  }
+  try {
+    const { evaluateTwelveSreStopRules } = await import(pathToFileURL(stopRulesPath).href);
+    const { evaluateWasteSignals } = await import(pathToFileURL(wastePath).href);
+    const rawTotal = Number(telemetrySummary?.totalRuns);
+    const rawSucc = Number(telemetrySummary?.totalSucceeded);
+    const totalRuns = Number.isFinite(rawTotal) && rawTotal >= 0 ? rawTotal : 0;
+    const succRuns = Number.isFinite(rawSucc) && rawSucc >= 0 ? rawSucc : 0;
+    const failedRuns = Math.max(0, totalRuns - succRuns);
+    const toolFailureRate = totalRuns >= 5 ? failedRuns / totalRuns : 0;
+    const stopRules = evaluateTwelveSreStopRules({ toolFailureRate });
+    const waste = evaluateWasteSignals({ toolFailures: failedRuns, totalToolCalls: totalRuns });
+    return { available: true, stopRules, waste };
+  } catch (err) {
+    return { available: false, error: err?.code || 'GUARDS_LOAD_FAILED' };
+  }
+}
 
 /**
  * Safely inspects the ARBITER SQLite WAL runtime ledger (.work/arbiter/runtime.sqlite) in read-only mode.
@@ -12,15 +50,7 @@ export async function readArbiterLedgerSnapshot(v2Root, dbPathOverride = '') {
     ? path.resolve(dbPathOverride)
     : (v2Root ? path.join(v2Root, '.work', 'arbiter', 'runtime.sqlite') : '');
 
-  const empty = {
-    available: false,
-    dbPath,
-    tasksByState: {},
-    tasksTotal: 0,
-    activeRunsCount: 0,
-    eventsCount: 0,
-    telemetryRows: [],
-    telemetrySummary: {
+    const telemetrySummary = {
       modelsTracked: 0,
       enabledCount: 0,
       greenCount: 0,
@@ -37,7 +67,17 @@ export async function readArbiterLedgerSnapshot(v2Root, dbPathOverride = '') {
       updateAvailableCount: 0,
       notInstalledCount: 0,
       lastCheckedUtc: null,
-    },
+    };
+    const empty = {
+    available: false,
+    dbPath,
+    tasksByState: {},
+    tasksTotal: 0,
+    activeRunsCount: 0,
+    eventsCount: 0,
+    telemetryRows: [],
+    guardsSummary: { available: false },
+    telemetrySummary,
   };
 
   if (!dbPath) return empty;
@@ -169,6 +209,25 @@ export async function readArbiterLedgerSnapshot(v2Root, dbPathOverride = '') {
       };
     });
 
+    const summaryOut = {
+      modelsTracked: telemetryRows.length,
+      enabledCount,
+      greenCount,
+      redCount,
+      totalRuns,
+      totalSucceeded,
+      firstPassRate: totalRuns > 0 ? Math.round((totalFirstPass / totalRuns) * 1000) / 1000 : 0,
+      totalTokensIn,
+      totalTokensCached,
+      totalTokensOut,
+      totalCostUsd: Math.round(totalCostUsd * 10000) / 10000,
+      totalCacheSavingsUsd: Math.round(totalCacheSavingsUsd * 10000) / 10000,
+      upToDateCount,
+      updateAvailableCount,
+      notInstalledCount,
+      lastCheckedUtc,
+    };
+    const guardsSummary = await loadOptionalGuardsSummary(v2Root, summaryOut);
     return {
       available: true,
       dbPath,
@@ -177,24 +236,8 @@ export async function readArbiterLedgerSnapshot(v2Root, dbPathOverride = '') {
       activeRunsCount: Number(activeRunsRow?.cnt || 0),
       eventsCount: Number(eventsRow?.cnt || 0),
       telemetryRows,
-      telemetrySummary: {
-        modelsTracked: telemetryRows.length,
-        enabledCount,
-        greenCount,
-        redCount,
-        totalRuns,
-        totalSucceeded,
-        firstPassRate: totalRuns > 0 ? Math.round((totalFirstPass / totalRuns) * 1000) / 1000 : 0,
-        totalTokensIn,
-        totalTokensCached,
-        totalTokensOut,
-        totalCostUsd: Math.round(totalCostUsd * 10000) / 10000,
-        totalCacheSavingsUsd: Math.round(totalCacheSavingsUsd * 10000) / 10000,
-        upToDateCount,
-        updateAvailableCount,
-        notInstalledCount,
-        lastCheckedUtc,
-      },
+      guardsSummary,
+      telemetrySummary: summaryOut,
     };
   } catch (err) {
     return { ...empty, error: err?.message || 'ARBITER_READ_ERROR' };
