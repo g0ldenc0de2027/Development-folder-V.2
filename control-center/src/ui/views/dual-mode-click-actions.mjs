@@ -312,12 +312,12 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
       return true;
     }
     const tuple = {
-      headSha: match.headSha || match.headRefOid,
-      baseSha: match.baseSha || match.baseRefOid,
-      mergeResultSha: match.mergeResultSha,
-      suiteRunId: match.suiteRunId,
+      headSha: match.headSha || match.headRefOid || '',
+      baseSha: match.baseSha || match.baseRefOid || '',
+      mergeResultSha: match.mergeResultSha || '',
+      suiteRunId: match.suiteRunId || '',
     };
-    const missing = Object.keys(tuple).filter((key) => !tuple[key]);
+    const missing = ['headSha', 'baseSha'].filter((key) => !tuple[key]);
     if (missing.length) {
       addToast(`PR #${prId} заблокирован. Нет данных: ${missing.join(', ')}`, 'err');
       return true;
@@ -327,6 +327,10 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
       state.prReviewedHeads[prId] = tuple.headSha;
       addToast(`Дайджест H/B/M/S для PR #${prId} обновлён (${state.prDigests[prId].slice(0, 12)})`);
       render();
+      return true;
+    }
+    if (match.ciStatus === 'FAILURE' || match.ciStatus === 'PENDING') {
+      addToast(`PR #${prId}: CI не зелёный (${match.ciStatus})`, 'err');
       return true;
     }
     const gate = evaluatePrApproveGate(

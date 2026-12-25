@@ -17,6 +17,7 @@ import { createAiDialogModule } from '../src/modules/ai-dialog.mjs';
 
 import { createPrReleaseGateModule } from '../src/modules/pr-release-gate.mjs';
 import { renderAiDialogPanel } from '../src/ui/views/ai-dialog-view.mjs';
+import { handleDualModeClickAction } from '../src/ui/views/dual-mode-click-actions.mjs';
 
 const ajv = new Ajv2020({ strict: true, strictRequired: false, allErrors: true });
 addFormats(ajv);
@@ -343,4 +344,61 @@ test('PR summary preserves merge and completed run identity and reports partial 
   assert.equal(pending.suiteRunId, '');
   assert.equal(summary.alerts[0].code, 'PR_QUERY_FAILED');
   assert.equal(summary.alerts[0].message, 'offline');
+});
+
+test('T-557: open PR approve gate works with null mergeCommit, requires head/base SHA, and blocks non-green CI', async () => {
+  const headSha = 'b'.repeat(40);
+  const baseSha = 'c'.repeat(40);
+  const makePr = (overrides = {}) => ({
+    number: 42,
+    headRefOid: headSha,
+    baseRefOid: baseSha,
+    mergeResultSha: '',
+    suiteRunId: '',
+    ciStatus: 'SUCCESS',
+    ...overrides,
+  });
+  const makeDeps = (pr) => {
+    const toasts = [];
+    const state = {
+      dashboard: { summaries: { 'pr-release-gate': { repos: [{ repoLabel: 'Development-folder-V.2', prs: [pr] }] } } },
+      prDigests: {},
+      prReviewedHeads: {},
+      confirmModal: null,
+    };
+    return {
+      state,
+      toasts,
+      deps: {
+        state,
+        transport: { callTool: async () => ({ ok: true }) },
+        refreshDashboard: async () => {},
+        render: () => {},
+        addToast: (msg, kind = 'ok') => toasts.push({ msg, kind }),
+      },
+    };
+  };
+
+  // 1. Open PR with null mergeCommit (mergeResultSha === '') and green CI CAN refresh digest and open Approve modal
+  const ok = makeDeps(makePr());
+  const btn = { dataset: { pr: 'Development-folder-V.2#42' } };
+  await handleDualModeClickAction('refresh-pr-digest', btn, ok.deps);
+  assert.equal(ok.state.prDigests['Development-folder-V.2#42'].length, 64);
+  assert.equal(ok.toasts.at(-1).kind, 'ok');
+  await handleDualModeClickAction('approve-pr-gated', btn, ok.deps);
+  assert.match(ok.state.confirmModal?.title || '', /Approve PR #42/);
+
+  // 2. Missing headSha or baseSha is blocked
+  const noBase = makeDeps(makePr({ baseRefOid: '' }));
+  await handleDualModeClickAction('refresh-pr-digest', btn, noBase.deps);
+  assert.equal(noBase.toasts.at(-1).kind, 'err');
+  assert.match(noBase.toasts.at(-1).msg, /baseSha/);
+
+  // 3. FAILURE CI is blocked from approve even with fresh digest
+  const failCi = makeDeps(makePr({ ciStatus: 'FAILURE' }));
+  await handleDualModeClickAction('refresh-pr-digest', btn, failCi.deps);
+  await handleDualModeClickAction('approve-pr-gated', btn, failCi.deps);
+  assert.equal(failCi.state.confirmModal, null);
+  assert.equal(failCi.toasts.at(-1).kind, 'err');
+  assert.match(failCi.toasts.at(-1).msg, /FAILURE/);
 });

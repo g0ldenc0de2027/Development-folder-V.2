@@ -44,7 +44,7 @@ async function queryRepoPrs(repoLabel, repoDir, ghExecutor) {
       const ciStatus = summarizeCheckRollup(pr.statusCheckRollup);
       const checks = pr.statusCheckRollup || [];
       const runs = checks.map((c) => c?.runId || (typeof c?.detailsUrl === 'string' ? c.detailsUrl.match(/\/actions\/runs\/(\d+)/)?.[1] : undefined));
-      const suiteRunId = checks.length && checks.every((c) => c?.status === 'COMPLETED') && runs.every(Boolean)
+      const suiteRunId = checks.length && checks.every((c) => c?.status === 'COMPLETED' || (c?.state && c.state !== 'PENDING' && c.state !== 'EXPECTED')) && runs.every(Boolean)
         ? [...new Set(runs.map(String))].sort().join(',') : '';
       const mergeState = String(pr.mergeStateStatus || 'UNKNOWN').toUpperCase();
       return {
