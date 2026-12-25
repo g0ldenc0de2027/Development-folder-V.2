@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { readJsonSafe, writeJsonAtomic } from '../core/config-store.mjs';
 import { runBlindTribunal } from '../core/improvement-inspector-runner.mjs';
@@ -23,8 +24,42 @@ const SUPPORTED_ACTIONS = [
   'add_finding', 'record_fast_fix', 'import_audit_findings',
   'run_ai_inspection', 'update_status', 'record_fix_outcome',
   'save_to_local_kb', 'promote_to_shared_kb', 'approve_l3_gate',
-  'audit_shelfware', 'seed_shelfware_findings',
+  'audit_shelfware', 'seed_shelfware_findings', 'run_nightly_audit',
 ];
+
+const NIGHTLY_SIDECAR_ID = 'df-nightly-improvement-audit';
+
+function formatScheduleLabel(cronExpr) {
+  const raw = String(cronExpr || '').trim();
+  const m = raw.match(/^(?:CRON_TZ=(\S+)\s+)?(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+\*$/);
+  if (!m) return raw.slice(0, 32);
+  const tz = m[1] || '';
+  const mm = String(Number(m[2])).padStart(2, '0');
+  const hh = String(Number(m[3])).padStart(2, '0');
+  const tzShort = tz === 'Europe/Moscow' ? 'MSK' : (tz ? tz.split('/').pop() : 'UTC');
+  return `${hh}:${mm} ${tzShort}`;
+}
+
+export function readNightlyScheduleStatus({ homeDir = os.homedir() } = {}) {
+  const fallback = { configured: false, sidecarId: NIGHTLY_SIDECAR_ID, displayName: 'DF Nightly Improvement Audit', scheduleLabel: '' };
+  try {
+    const file = path.join(homeDir, '.gemini', 'config', 'sidecars', NIGHTLY_SIDECAR_ID, 'sidecar.json');
+    if (!fsSync.existsSync(file)) return fallback;
+    assertNoSymlink(file);
+    const st = fsSync.statSync(file);
+    if (!st.isFile() || st.size > 32768) return fallback;
+    const parsed = JSON.parse(fsSync.readFileSync(file, 'utf8'));
+    const cronArg = Array.isArray(parsed?.args) ? String(parsed.args[0] || '') : '';
+    return {
+      configured: true,
+      sidecarId: NIGHTLY_SIDECAR_ID,
+      displayName: String(parsed?.display_name || fallback.displayName).slice(0, 80),
+      scheduleLabel: formatScheduleLabel(cronArg),
+    };
+  } catch {
+    return fallback;
+  }
+}
 
 function recoverable(code, guidance, extra = {}) {
   return { ok: false, recoverable: true, code, guidance, ...extra };
@@ -158,6 +193,8 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
             payload: { type: 'string', maxLength: 32000 },
             tier: { type: 'string', enum: ['auto', 'cheap', 'heavy'] },
             maxInspectors: { type: 'integer', minimum: 1, maximum: 4 },
+            maxItems: { type: 'integer', minimum: 0, maximum: 10 },
+            seed: { type: 'boolean' },
             note: { type: 'string', maxLength: 500 },
             beforeMetric: { type: 'string', maxLength: 200 },
             afterMetric: { type: 'string', maxLength: 200 },
@@ -178,9 +215,7 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
           if (action === 'audit_shelfware') {
             return await runShelfwareAudit(roots);
           }
-          if (action === 'seed_shelfware_findings') {
-            const report = await runShelfwareAudit(roots);
-            if (!report.ok) return report;
+          const seedShelfwareIntoJournal = async (report) => {
             const allCandidates = [
               ...(Array.isArray(report.regressions) ? report.regressions : []).map((r) => ({ ...r, severity: 'P1', group: 'unwired' })),
               ...(Array.isArray(report.sleeping) ? report.sleeping : []).map((s) => ({ ...s, severity: 'P2', group: 'sleeping' })),
@@ -214,8 +249,83 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
               }
               return { createdCount, deduplicatedCount, stats: journal.getStats() };
             });
+            return { totals: report.totals, seededCount: candidates.length, totalCandidates, truncated, ...seeded };
+          };
+
+          if (action === 'seed_shelfware_findings') {
+            const report = await runShelfwareAudit(roots);
+            if (!report.ok) return report;
+            const seeded = await seedShelfwareIntoJournal(report);
             await cfgStore?.appendOperatorAudit?.('seed_shelfware_findings', 'verify-no-shelfware', `created=${seeded.createdCount} dedup=${seeded.deduplicatedCount}`);
-            return { ok: true, totals: report.totals, seededCount: candidates.length, totalCandidates, truncated, ...seeded };
+            return { ok: true, ...seeded };
+          }
+          if (action === 'run_nightly_audit') {
+            const shelfware = await runShelfwareAudit(roots);
+            const seeded = shelfware.ok && args?.seed !== false ? await seedShelfwareIntoJournal(shelfware) : null;
+            const safeMax = Math.max(0, Math.min(10, Math.round(Number(args?.maxItems ?? 3))));
+            const safeInspectors = Math.max(1, Math.min(3, Math.round(Number(args?.maxInspectors ?? 2))));
+            const safeTier = ['auto', 'cheap', 'heavy'].includes(args?.tier) ? args.tier : 'cheap';
+            const pending = safeMax > 0 ? withStore(roots, (j) => j.query({ status: 'new', limit: safeMax })) : [];
+            const corpus = pending.length > 0 ? await loadKbCorpusRecords(roots) : { records: [] };
+            let inspectedCount = 0;
+            let unavailableCount = 0;
+            let failedCount = 0;
+            let skippedCount = 0;
+            const results = [];
+            for (const candidate of pending) {
+              try {
+                let target = candidate;
+                if (!target.kbCheck) {
+                  const kbCheck = runKbMemoryFilter(target, corpus.records);
+                  target = withStore(roots, (j) => j.saveKbCheck(target.id, kbCheck, 'kb-filter'));
+                }
+                if (target.status === 'kb_filtered') {
+                  skippedCount += 1;
+                  results.push({ id: target.id, title: target.title, skipped: true, reason: 'kb_filtered' });
+                  continue;
+                }
+                const tribunal = await runBlindTribunal({
+                  item: target,
+                  kbCheck: target.kbCheck,
+                  tier: safeTier,
+                  maxInspectors: safeInspectors,
+                  cwd: roots?.v2Root || process.cwd(),
+                  pluginRoot: roots?.pluginRoot || roots?.v2Root || process.cwd(),
+                  cliExecutor,
+                });
+                const updated = withStore(roots, (j) => {
+                  let cur = target;
+                  for (const insp of tribunal.inspectors) cur = j.recordInspection(target.id, insp);
+                  return cur;
+                });
+                const avail = tribunal.inspectors.filter((x) => x && !x.unavailable && x.ok).length;
+                if (avail > 0) inspectedCount += 1;
+                else unavailableCount += 1;
+                results.push({
+                  id: target.id,
+                  title: target.title,
+                  ok: avail > 0,
+                  verdict: updated.verdict?.verdict || 'NEEDS_EVIDENCE',
+                  status: updated.status,
+                  availableInspectors: avail,
+                  unavailableInspectors: tribunal.inspectors.length - avail,
+                });
+              } catch (err) {
+                failedCount += 1;
+                results.push({ id: candidate.id, title: candidate.title, ok: false, error: redactSecrets(err?.message || String(err)).slice(0, 180) });
+              }
+            }
+            const stats = withStore(roots, (j) => j.getStats());
+            await cfgStore?.appendOperatorAudit?.('run_nightly_audit', 'nightly', `inspected=${inspectedCount} unavail=${unavailableCount} failed=${failedCount}`);
+            return {
+              ok: Boolean(shelfware?.ok) && failedCount === 0 && unavailableCount === 0 && results.every((r) => r.skipped || r.ok !== false),
+              ranAtUtc: new Date().toISOString(),
+              shelfware,
+              seeded,
+              inspection: { inspectedCount, unavailableCount, failedCount, skippedCount, results },
+              nightlySchedule: readNightlyScheduleStatus(),
+              stats,
+            };
           }
           if (action === 'list') {
             return withStore(roots, (journal) => {
@@ -527,6 +637,7 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
           items,
           selectedDefaultId: items[0]?.id || '',
           roster: INSPECTOR_ROSTER,
+          nightlySchedule: readNightlyScheduleStatus(),
         },
       };
     },
