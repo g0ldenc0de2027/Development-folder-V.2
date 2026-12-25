@@ -33,6 +33,7 @@ export function registerAppClickHandler({
   addLocalIsoOffsetDays,
   closeCmdPalette,
 }) {
+  const tr = (r, ok, fb = 'Err') => { const s = r?.structuredContent ?? r; const b = s?.ok === false || r?.isError === true; addToast(b ? String(s?.error || s?.stderr || s?.message || fb).slice(0, 120) : ok, b ? 'err' : 'ok'); return !b; };
   bindLocalKbBrainListeners({ state, render });
   bindDualModeFormListeners({ state, transport, refreshDashboard, render, addToast });
   document.addEventListener('click', async (ev) => {
@@ -535,9 +536,9 @@ export function registerAppClickHandler({
           };
           return render();
         }
-        await transport.callTool('app_template_action', { action: cmd });
+        const res = await transport.callTool('app_template_action', { action: cmd });
         await refreshDashboard(true);
-        return addToast(`Эталон: ${cmd} завершено`);
+        return tr(res, `Эталон: ${cmd}`, `Ошибка: ${cmd}`);
       }
 
       if (action === 'refresh-now') return await refreshDashboard(false);
@@ -668,18 +669,18 @@ export function registerAppClickHandler({
         return addToast(`Волна запущена (${res?.job?.jobId || 'ok'})`);
       }
       if (action === 'stop-job') {
-        await transport.callTool('app_wave_action', { action: 'stop_process', jobId: btn.dataset.job, confirmAction: true });
+        const res = await transport.callTool('app_wave_action', { action: 'stop_process', jobId: btn.dataset.job, confirmAction: true });
         await refreshDashboard(true);
-        return addToast('Процесс остановлен');
+        return tr(res, 'Остановлен', 'Ошибка стопа');
       }
       if (action === 'emergency-stop') {
         state.confirmModal = {
           title: 'Аварийная остановка всех воркеров',
           message: 'Остановить все запущенные Control Center процессы и поставить очередь на паузу?',
           onConfirm: async () => {
-            await transport.callTool('app_wave_action', { action: 'emergency_stop_all', confirmAction: true });
+            const res = await transport.callTool('app_wave_action', { action: 'emergency_stop_all', confirmAction: true });
             await refreshDashboard(true);
-            addToast('Все процессы остановлены, очередь на паузе');
+            tr(res, 'Все остановлены', 'Стоп не подтверждён');
           },
         };
         return render();
@@ -940,14 +941,14 @@ export function registerAppClickHandler({
         return addToast(res.ok ? `df task new (${btn.dataset.mode}): OK` : 'Проверьте результат ниже', res.ok ? 'ok' : 'err');
       }
       if (action === 'df-task-cmd') {
-        await transport.callTool('app_df_task_action', { action: btn.dataset.cmd });
+        const res = await transport.callTool('app_df_task_action', { action: btn.dataset.cmd });
         await refreshDashboard(true);
-        return addToast(`Выполнено: ${btn.dataset.cmd}`);
+        return tr(res, `OK: ${btn.dataset.cmd}`, `Ошибка: ${btn.dataset.cmd}`);
       }
       if (action === 'df-task-packet') {
-        await transport.callTool('app_df_task_action', { action: 'task_packet', taskId: btn.dataset.taskid });
+        const res = await transport.callTool('app_df_task_action', { action: 'task_packet', taskId: btn.dataset.taskid });
         await refreshDashboard(true);
-        return addToast(`Собран TaskPacket для ${btn.dataset.taskid}`);
+        return tr(res, `Packet: ${btn.dataset.taskid}`, 'Ошибка Packet');
       }
       if (action === 'read-v2-card') {
         const res = await transport.callTool('app_df_task_action', { action: 'read_task_card', fileName: btn.dataset.file });
@@ -988,16 +989,16 @@ export function registerAppClickHandler({
         return addToast(ok ? 'Открыто во вкладке IDE' : 'В текущем окне вкладка файла недоступна', ok ? 'ok' : 'err');
       }
       if (action === 'ask-coordinator-ticket') {
-        await transport.sendCoordinatorMessage(`Проверь тикет ${btn.dataset.ticket} через DF Control Center.`);
-        return addToast('Отправлено Координатору');
+        const ok = await transport.sendCoordinatorMessage(`Проверь тикет ${btn.dataset.ticket} через DF Control Center.`);
+        return addToast(ok ? 'Отправлено Координатору' : 'Недоступно здесь', ok ? 'ok' : 'err');
       }
       if (action === 'set-log-filter') { state.logFilter = btn.dataset.filter; return render(); }
       if (action === 'refresh-prs') {
-        await transport.callTool('app_refresh_prs', {});
+        const res = await transport.callTool('app_refresh_prs', {});
         await refreshDashboard(true);
-        return addToast('Статусы PR обоих репозиториев обновлены');
+        return tr(res, 'PR обновлены', 'Ошибка PR');
       }
-      if (action === 'open-link') { await transport.openExternalLink(btn.dataset.url); return; }
+      if (action === 'open-link') { const ok = await transport.openExternalLink(btn.dataset.url); if (!ok) addToast('Ссылка недоступна', 'err'); return; }
       if (action === 'viewer-cmd') {
         const cmd = btn.dataset.cmd || 'status';
         const res = await transport.callTool('app_project_viewer_action', {
@@ -1030,12 +1031,14 @@ export function registerAppClickHandler({
         return;
       }
       if (action === 'copy-batch-summary') {
-        await navigator.clipboard.writeText(state.dashboard?.summaries?.['pr-release-gate']?.batchSummaryMarkdown || '');
-        return addToast('Батч-сводка PR скопирована');
+        const md = state.dashboard?.summaries?.['pr-release-gate']?.batchSummaryMarkdown || '';
+        if (!md) return addToast('Сводка пуста', 'err');
+        await navigator.clipboard.writeText(md);
+        return addToast('Сводка скопирована');
       }
       if (action === 'send-batch-coordinator') {
-        await transport.sendCoordinatorMessage(`Сверь готовность батча PR к squash-merge:\n\n${state.dashboard?.summaries?.['pr-release-gate']?.batchSummaryMarkdown || ''}`);
-        return addToast('Отправлено Координатору');
+        const ok = await transport.sendCoordinatorMessage(`Сверь готовность батча PR к squash-merge:\n\n${state.dashboard?.summaries?.['pr-release-gate']?.batchSummaryMarkdown || ''}`);
+        return addToast(ok ? 'Отправлено Координатору' : 'Недоступно здесь', ok ? 'ok' : 'err');
       }
 
       // Engineering V2 actions: Factory, Spec/Gate, KB, Backup, Extensions
@@ -1074,19 +1077,17 @@ export function registerAppClickHandler({
         if (facAi !== '' && facAi !== undefined) facPayload.plannedAiUsd = Number(facAi);
         if (facRiskBuf !== '' && facRiskBuf !== undefined) facPayload.riskBufferPct = Number(facRiskBuf);
 
-        await transport.callTool('app_factory_action', facPayload);
-        if (facMode === 'scaffold_create') {
-          state.selectedAnalyticsProjectId = state.factoryName;
-        }
+        const res = await transport.callTool('app_factory_action', facPayload);
+        if (facMode === 'scaffold_create' && (res?.structuredContent ?? res)?.ok !== false) state.selectedAnalyticsProjectId = state.factoryName;
         await refreshDashboard(true);
-        return addToast(facMode === 'scaffold_preview' ? 'Dry-Run предпросмотр готов' : `Проект ${state.factoryName} создан с планом сроков и цены!`);
+        return tr(res, facMode === 'scaffold_preview' ? 'Dry-Run OK' : `Создан ${state.factoryName}`, 'Ошибка фабрики');
       }
       if (action === 'factory-sync-agents') {
         const targetId = document.getElementById('fac-sync-target')?.value || 'v2:main';
         state.selectedEngTarget = targetId;
-        await transport.callTool('app_factory_action', { action: btn.dataset.mode, targetId });
+        const res = await transport.callTool('app_factory_action', { action: btn.dataset.mode, targetId });
         await refreshDashboard(true);
-        return addToast('Операция AGENTS.md выполнена');
+        return tr(res, 'AGENTS.md OK', 'Ошибка AGENTS.md');
       }
       if (action === 'eng-check') {
         const targetId = document.getElementById('spec-target-select')?.value || 'v2:main';
@@ -1102,7 +1103,7 @@ export function registerAppClickHandler({
           confirmAction: btn.dataset.check === 'run_quality_gate',
         });
         await refreshDashboard(true);
-        return addToast(res?.backgroundJob ? `Quality Gate запущен в фоне (${res.backgroundJob.jobId})` : `Проверка ${btn.dataset.check} завершена`);
+        return res?.backgroundJob ? addToast(`Gate запущен (${res.backgroundJob.jobId})`) : tr(res?.lastCheck ?? res, `${btn.dataset.check}: OK`, `Ошибка ${btn.dataset.check}`);
       }
       if (action === 'kb-promote') {
         const recordId = String(document.getElementById('kb-promote-id')?.value || '').trim();
@@ -1130,31 +1131,31 @@ export function registerAppClickHandler({
       if (action === 'kb-cmd') {
         const q = document.getElementById('kb-query-input')?.value || '';
         state.kbQuery = q;
-        await transport.callTool('app_kb_action', {
+        const res = await transport.callTool('app_kb_action', {
           action: btn.dataset.cmd,
           query: q,
           includeShared: Boolean(document.getElementById('kb-inc-shared')?.checked),
           includeDrafts: Boolean(document.getElementById('kb-inc-drafts')?.checked),
         });
         await refreshDashboard(true);
-        return addToast(`БЗ: ${btn.dataset.cmd} выполнено`);
+        return tr(res, `БЗ: ${btn.dataset.cmd}`, `Ошибка БЗ: ${btn.dataset.cmd}`);
       }
       if (action === 'verify-archive') {
         const archiveTargetId = btn.dataset.targetId || document.getElementById('bak-target-select')?.value || state.selectedEngTarget || 'v2:main';
-        await transport.callTool('app_backup_action', { action: 'verify_archive', archiveName: btn.dataset.archive, targetId: archiveTargetId });
+        const res = await transport.callTool('app_backup_action', { action: 'verify_archive', archiveName: btn.dataset.archive, targetId: archiveTargetId });
         await refreshDashboard(true);
-        return addToast(`Архив ${btn.dataset.archive} проверен`);
+        return tr(res, `Архив OK: ${btn.dataset.archive}`, 'Ошибка архива');
       }
       if (action === 'backup-cmd') {
         const targetId = document.getElementById('bak-target-select')?.value || 'v2:main';
         state.selectedEngTarget = targetId;
-        await transport.callTool('app_backup_action', {
+        const res = await transport.callTool('app_backup_action', {
           action: btn.dataset.cmd,
           targetId,
           confirmAction: btn.dataset.cmd === 'backup_run',
         });
         await refreshDashboard(true);
-        return addToast(`Операция ${btn.dataset.cmd} завершена`);
+        return tr(res, `Бэкап: ${btn.dataset.cmd}`, 'Ошибка бэкапа');
       }
       if (action === 'run-extension') {
         const card = btn.closest('[data-ext-card]');
@@ -1163,9 +1164,9 @@ export function registerAppClickHandler({
         card?.querySelectorAll('[data-ext-param]').forEach((inp) => {
           values[inp.dataset.extParam] = inp.value;
         });
-        await transport.callTool('app_run_extension', { extensionId: btn.dataset.ext, targetId, values, confirmAction: true });
+        const res = await transport.callTool('app_run_extension', { extensionId: btn.dataset.ext, targetId, values, confirmAction: true });
         await refreshDashboard(true);
-        return addToast(`Расширение ${btn.dataset.ext} выполнено`);
+        return tr(res, `Расш. OK: ${btn.dataset.ext}`, `Ошибка ${btn.dataset.ext}`);
       }
       if (action === 'open-add-extension') { state.addExtensionModal = true; return render(); }
       if (action === 'submit-add-extension') {

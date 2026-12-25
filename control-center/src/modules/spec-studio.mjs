@@ -336,7 +336,6 @@ export function createSpecStudioModule() {
             const brief = await readTextSafe(resolveProjectRelFile(projectDir, 'spec/BRIEF.md'));
             const spec = await readTextSafe(resolveProjectRelFile(projectDir, 'spec/SPEC.md'));
             const riskEval = evaluateRiskProfile(`${brief}\n${spec}`, { manualProfile: next.manualProfile, naRecords: storedCfg.naRecords || [] });
-            await writeJsonAtomic(cfgPath, { ...storedCfg, ...next, riskFloor: riskEval.riskFloor, updatedAtUtc: new Date().toISOString() });
             if (riskEval.downgradeBlocked) {
               return recoverable(
                 'RISK_DOWNGRADE_BLOCKED',
@@ -344,6 +343,7 @@ export function createSpecStudioModule() {
                 { snapshot: await buildSnapshot(projectDir, ctx) },
               );
             }
+            await writeJsonAtomic(cfgPath, { ...storedCfg, ...next, riskFloor: riskEval.riskFloor, updatedAtUtc: new Date().toISOString() });
             return { ok: true, snapshot: await buildSnapshot(projectDir, ctx) };
           }
 

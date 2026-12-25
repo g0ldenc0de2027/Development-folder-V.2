@@ -82,7 +82,8 @@ export function bindDualModeFormListeners({ state, transport, refreshDashboard, 
         const res = await transport.callTool('app_spec_studio_action', { action: 'save_config', productType: el.value });
         const sc = res?.structuredContent || res;
         if (sc?.snapshot) state.specStudio.snapshot = sc.snapshot;
-      } catch {}
+        if (sc?.ok === false) addToast(sc?.guidance || sc?.errorCode || 'Ошибка', 'err');
+      } catch (e) { addToast(e?.message || 'Ошибка', 'err'); }
       render?.();
     } else if (el.id === 'ss-source-kind') {
       state.specStudio = state.specStudio || {};
@@ -337,7 +338,7 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
       addToast(`Блокировка Approve для PR #${prId}: ${gate.reason}`, 'err');
       return true;
     }
-    addToast(`H/B/M/S #${prId} OK (${gate.expectedDigest.slice(0, 12)}) → gh pr review`);
+    addToast(`Preflight #${prId} OK (${gate.expectedDigest.slice(0, 12)}) — выполните gh pr review --approve`);
     render();
     return true;
   }

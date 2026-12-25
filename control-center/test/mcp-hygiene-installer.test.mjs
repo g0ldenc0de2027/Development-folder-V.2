@@ -234,3 +234,48 @@ test('T-534: app_fleet_mcp_installer enforces Default-Deny auth and UI panel pas
   assert.equal(html.includes('<script>'), false);
   assert.equal(html.includes('style='), false);
 });
+
+test('T-550: MiMo opencode-local schema, --data-dir, canonical df-studio flags, JSONC/TOML & target validation', async (t) => {
+  // 1. JSONC preserves commas before }/] INSIDE string literals AND handles trailing comma before comments.
+  const trickyJsonc = '{\n  // keep\n  "note": "x,}",\n  "arr": ["a,]"],\n  "mcpServers": { "df-control-center": { "command": "old" } }, // legacy comment\n}\n';
+  assert.deepEqual(JSON.parse(stripJsoncComments(trickyJsonc)).note, 'x,}');
+  assert.deepEqual(JSON.parse(stripJsoncComments(trickyJsonc)).arr, ['a,]']);
+  const blockJsonc = '{ "a": 1, /* note */ }';
+  assert.deepEqual(JSON.parse(stripJsoncComments(blockJsonc)), { a: 1 });
+
+  // 2. Desired entries include --data-dir and canonical df-studio -NoLogo -NonInteractive -ProjectRoot.
+  const desired = buildDesiredDfMcpEntries({ pluginRoot: 'C:\\df-plugin', v2Root: 'C:\\df-v2', dataDir: 'C:\\df-data' });
+  assert.deepEqual(desired['df-control-center'].args, ['C:\\df-plugin\\src\\server\\mcp-server.mjs', '--data-dir', 'C:\\df-data']);
+  assert.deepEqual(desired['df-studio'].args, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', 'C:\\df-v2\\scripts\\df-mcp.ps1', '-ProjectRoot', 'C:\\df-v2']);
+
+  // 3. xiaomi-mimo uses rootKey="mcp" + opencode-local format and cleans stale mcpServers key.
+  const mimoTarget = FLEET_MCP_TARGETS.find((x) => x.id === 'xiaomi-mimo');
+  assert.equal(mimoTarget.rootKey, 'mcp');
+  assert.equal(mimoTarget.entryFormat, 'opencode-local');
+  const mimoPlan = planJsonMcpUpdate(trickyJsonc, desired, { format: 'jsonc', rootKey: mimoTarget.rootKey, entryFormat: mimoTarget.entryFormat });
+  const mimoParsed = JSON.parse(mimoPlan.nextContent);
+  assert.equal(mimoParsed.note, 'x,}');
+  assert.equal(mimoParsed.mcpServers, undefined);
+  assert.equal(mimoParsed.mcp['df-control-center'].type, 'local');
+  assert.equal(mimoParsed.mcp['df-control-center'].command[0], 'node');
+  assert.ok(mimoParsed.mcp['df-control-center'].command.includes('--data-dir'));
+  assert.equal(planJsonMcpUpdate(mimoPlan.nextContent, desired, { format: 'jsonc', rootKey: 'mcp', entryFormat: 'opencode-local' }).status, 'already_configured');
+
+  // 4. TOML does not duplicate section headers with trailing comments or quoted names.
+  const tomlCommented = 'model = "gpt-6.3-astra"\n\n[mcp_servers.df-studio] # existing\ncommand = "pwsh"\nargs = ["-File", "old.ps1"]\n';
+  const tUpdate = planTomlMcpUpdate(tomlCommented, desired);
+  assert.equal((tUpdate.nextContent.match(/\[mcp_servers\.df-studio/g) || []).length, 1);
+  assert.ok(tUpdate.nextContent.includes('-ProjectRoot'));
+
+  // 5. Unknown targetIds fail closed; uninstalled explicit targetIds do not create directories.
+  const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-mcp-t550-'));
+  t.after(() => fs.rm(homeDir, { recursive: true, force: true }));
+  const badInsp = await inspectFleetMcpClients({ homeDir, targetIds: ['nonexistent-ide'] });
+  assert.equal(badInsp.ok, false);
+  assert.match(badInsp.error, /UNKNOWN_MCP_TARGET:nonexistent-ide/);
+  const skipApp = await applyFleetMcpInstall({ homeDir, pluginRoot: 'C:\\df-plugin', v2Root: 'C:\\df-v2', dataDir: 'C:\\df-data', targetIds: ['codex'] });
+  assert.equal(skipApp.ok, true);
+  assert.equal(skipApp.clients[0].status, 'skipped_not_installed');
+  const codexCreated = await fs.access(path.join(homeDir, '.codex')).then(() => true, () => false);
+  assert.equal(codexCreated, false);
+});

@@ -232,6 +232,7 @@ export function renderAutoCalibratePanel(usage = {}) {
         <div>
           <div class="panel-title u-row-wrap">
             <span>🛡 Auto-Calibrate — Иммунитет и самосовершенствование</span>
+            ${ac.available === false ? `<span class="pill pill-warn">Недоступна: ${esc(ac.sourceState || 'missing')}</span>` : ''}
             <span class="pill ${stages.ACTIVE > 0 ? 'pill-ok' : ''}">ACTIVE: ${esc(stages.ACTIVE || 0)}</span>
             <span class="pill pill-info">CANDIDATE: ${esc(stages.CANDIDATE || 0)}</span>
             <span class="meta-chip">QUARANTINE: ${esc(stages.QUARANTINE || 0)}</span>

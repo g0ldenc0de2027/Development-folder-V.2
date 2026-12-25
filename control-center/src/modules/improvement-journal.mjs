@@ -454,8 +454,14 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
               }
               return { updated, stats: journal.getStats() };
             });
-            await cfgStore?.appendOperatorAudit?.('run_ai_inspection', item.id, `tier=${tribunal.effectiveTier} verdict=${saved.updated.verdict?.verdict || '—'}`);
-            return { ok: true, tribunal, item: saved.updated, stats: saved.stats };
+            const inspectors = Array.isArray(tribunal.inspectors) ? tribunal.inspectors : [];
+            const availableInspectorsCount = inspectors.filter((i) => !i?.unavailable && i?.ok !== false).length;
+            const unavailableCount = inspectors.filter((i) => i?.unavailable).length;
+            await cfgStore?.appendOperatorAudit?.('run_ai_inspection', item.id, `tier=${tribunal.effectiveTier} avail=${availableInspectorsCount} verdict=${saved.updated.verdict?.verdict || '—'}`);
+            if (availableInspectorsCount === 0) {
+              return { ok: false, errorCode: 'NO_INSPECTORS_AVAILABLE', availableInspectorsCount, unavailableCount, tribunal, item: saved.updated, stats: saved.stats };
+            }
+            return { ok: true, availableInspectorsCount, unavailableCount, tribunal, item: saved.updated, stats: saved.stats };
           }
 
           if (action === 'approve_l3_gate') {

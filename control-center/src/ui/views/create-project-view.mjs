@@ -268,7 +268,11 @@ export async function handleCreateProjectAction(action, btn, deps = {}) {
         state.createProjectMode = false;
         state.minimalTab = 'projects';
         await refreshDashboard?.(true);
-        addToast?.(`Создан и открыт «${name}»${ghParsed.slug ? ` (${ghParsed.slug})` : ''}`);
+        const warns = Array.isArray(res?.warnings) ? res.warnings : [];
+        addToast?.(
+          warns.length ? `«${name}» создан с предупр.: ${warns.join('; ').slice(0, 100)}` : `Создан «${name}»${ghParsed.slug ? ` (${ghParsed.slug})` : ''}`,
+          warns.length ? 'err' : 'ok',
+        );
       },
     };
     render?.();

@@ -473,12 +473,13 @@ export function createFleetModelsModule() {
           const action = String(args?.action || '');
           const pluginRoot = ctx?.roots?.pluginRoot || '';
           const v2Root = ctx?.roots?.v2Root || '';
+          const dataDir = ctx?.roots?.dataDir || '';
           const targetIds = Array.isArray(args?.targetIds) ? args.targetIds : [];
           if (action === 'inspect') {
-            return await inspectFleetMcpClients({ pluginRoot, v2Root, targetIds });
+            return await inspectFleetMcpClients({ pluginRoot, v2Root, dataDir, targetIds });
           }
           if (action === 'apply') {
-            const report = await applyFleetMcpInstall({ pluginRoot, v2Root, targetIds });
+            const report = await applyFleetMcpInstall({ pluginRoot, v2Root, dataDir, targetIds });
             await ctx?.store?.appendOperatorAudit?.(
               'fleet_mcp_installer_apply',
               'fleet_clients',

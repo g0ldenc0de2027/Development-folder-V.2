@@ -218,7 +218,11 @@ export async function handleImprovementJournalAction(action, btn, deps = {}) {
       const sc = res?.structuredContent || res;
       if (sc?.item) ui.selectedDetail = sc.item;
       await refreshDashboard?.(true);
-      addToast?.(`Инспекция ${id}: ${sc?.item?.verdict?.verdict || 'готово'}`);
+      if (sc?.ok === false) {
+        addToast?.(sc?.errorCode === 'NO_INSPECTORS_AVAILABLE' ? `Нет ИИ-инспекторов (${id})` : (sc?.error || sc?.errorCode || 'Ошибка инспекции'), 'err');
+      } else {
+        addToast?.(`Инспекция ${id}: ${sc?.item?.verdict?.verdict || 'готово'}`);
+      }
     } finally {
       if (ui.selectedDetail?.id === id) ui.selectedDetail._busy = false;
       render?.();

@@ -1,6 +1,16 @@
 import { esc } from '../components.mjs';
 import { dfIcon } from '../df-icons.mjs';
-import { FLEET_MCP_TARGETS } from '../../core/mcp-installer-plan.mjs';
+
+const DEFAULT_CLIENTS = [
+  ['antigravity', 'Antigravity', 'json', '.gemini/antigravity/mcp_config.json', 1],
+  ['codex', 'Codex CLI', 'toml', '.codex/config.toml', 1],
+  ['claude-code', 'Claude Code', 'json', '.claude.json', 1],
+  ['cursor', 'Cursor', 'json', '.cursor/mcp.json', 1],
+  ['gemini-cli', 'Gemini CLI', 'json', '.gemini/settings.json', 1],
+  ['kiro', 'Kiro IDE', 'json', '.kiro/settings/mcp.json', 1],
+  ['xiaomi-mimo', 'Xiaomi MiMo', 'jsonc', '.config/mimocode/mimocode.jsonc', 1],
+  ['deepseek-harness', 'DeepSeek Harness', 'yaml-snippet', '.dsh/profiles/headless/cordis.patch.yml', 0],
+];
 
 const STATUS_META = Object.freeze({
   already_configured: { cls: 'pill-ok', label: 'Подключён' },
@@ -19,13 +29,13 @@ export function renderMcpInstallerPanel(state = {}) {
   const busy = Boolean(state?.mcpInstaller?.busy);
   const clients = Array.isArray(report?.clients) && report.clients.length
     ? report.clients
-    : FLEET_MCP_TARGETS.map((t) => ({
-      id: t.id,
-      label: t.label,
-      format: t.format,
-      configPath: `~/${t.relConfigPath}`,
-      supportsAutoWrite: t.supportsAutoWrite,
-      status: t.supportsAutoWrite ? '' : 'snippet_only',
+    : DEFAULT_CLIENTS.map(([id, label, format, rel, auto]) => ({
+      id,
+      label,
+      format,
+      configPath: `~/${rel}`,
+      supportsAutoWrite: Boolean(auto),
+      status: auto ? '' : 'snippet_only',
     }));
   const sum = report?.summary || null;
 

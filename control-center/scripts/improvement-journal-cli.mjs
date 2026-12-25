@@ -299,7 +299,10 @@ async function handleHookPostTool(explicitDataDir = '') {
     const toolName = String(payload?.toolCall?.name || payload?.tool_name || '');
     const rawCmd = payload?.toolCall?.args?.CommandLine ?? payload?.tool_input?.CommandLine ?? payload?.tool_input?.command ?? '';
     const commandLine = typeof rawCmd === 'string' ? rawCmd : '';
-    const errText = extractErrorText(payload?.error ?? payload?.tool_response?.error);
+    const exitCodeRaw = payload?.tool_response?.exitCode ?? payload?.toolCall?.exitCode ?? payload?.exitCode;
+    const exitCode = Number.isFinite(Number(exitCodeRaw)) ? Number(exitCodeRaw) : 0;
+    const rawErr = extractErrorText(payload?.error ?? payload?.tool_response?.error);
+    const errText = rawErr || (exitCode > 0 ? `exit=${exitCode}` : '');
     if (toolName !== 'run_command' || !commandLine || !errText || !GATE_CMD_RE.test(commandLine) || TRANSIENT_CANCEL_RE.test(errText)) {
       console.log('{}');
       return;

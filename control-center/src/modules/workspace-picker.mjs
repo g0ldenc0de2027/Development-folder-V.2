@@ -428,11 +428,16 @@ export function createWorkspacePickerModule() {
                 await fs.mkdir(specDir, { recursive: true });
                 await fs.writeFile(path.join(specDir, 'BRIEF.md'), `# ${name} — Стартовый бриф\n\n${briefText}\n`, 'utf8');
               }
-            } catch {}
+            } catch (err) {
+              warnings.push(`METADATA_WRITE_FAILED:${err?.message || err}`);
+            }
 
             let gitRemote = null;
             if (repoEntry && initGitRemote) {
               gitRemote = await applyGitOriginRemote(targetPath, repoEntry.url, { initGit: true });
+              if (gitRemote && gitRemote.ok === false) {
+                warnings.push(`GIT_REMOTE_FAILED:${gitRemote.error || 'unknown'}`);
+              }
             }
 
             const inspected = inspectWorkspaceFolder(targetPath);

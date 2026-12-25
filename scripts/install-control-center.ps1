@@ -303,6 +303,7 @@ $itemsToCopy = @(
     'rules',
     'package.json',
     'package-lock.json',
+    '.npmrc',
     'capabilities.json',
     'providers-catalog.json',
     'pricing-catalog.json',
@@ -538,6 +539,13 @@ try {
     }
     $sourceCommit = if ($sourceState -eq 'unavailable') { $null } else { $sourceAfter.commit }
     $shippedPaths += 'dist/app.html'
+    $dsDistDir = Join-Path $stagingDir 'design-system/dist'
+    if ([IO.Directory]::Exists($dsDistDir)) {
+        Get-ChildItem -LiteralPath $dsDistDir -File -Recurse | ForEach-Object {
+            $relDs = $_.FullName.Substring($stagingDir.Length).TrimStart('\', '/').Replace('\', '/')
+            if ($shippedPaths -cnotcontains $relDs) { $shippedPaths += $relDs }
+        }
+    }
     if ($shippedPaths -cnotcontains 'package-lock.json' -and [IO.File]::Exists((Join-Path $stagingDir 'package-lock.json'))) {
         $shippedPaths += 'package-lock.json'
     }
@@ -629,7 +637,8 @@ if ($RegisterFleetClients) {
     if (Test-Path -LiteralPath $fleetScript -PathType Leaf) {
         $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($null -ne $nodeCmd) {
-            $fleetOut = & $nodeCmd.Source $fleetScript --apply --plugin-root $pluginDirFull --v2-root $repoRoot
+            $fleetDataDir = if ($env:DF_CONTROL_DATA_DIR) { $env:DF_CONTROL_DATA_DIR } else { Join-Path $HOME '.gemini/antigravity/plugin_data/df-control-center' }
+            $fleetOut = & $nodeCmd.Source $fleetScript --apply --plugin-root $pluginDirFull --v2-root $repoRoot --data-dir $fleetDataDir
             if ($LASTEXITCODE -ne 0) {
                 Write-Warning ("FLEET_MCP_INSTALL_PARTIAL: exit={0}" -f $LASTEXITCODE)
             }

@@ -10,7 +10,7 @@ export const FLEET_MCP_TARGETS = Object.freeze([
   Object.freeze({ id: 'cursor', label: 'Cursor', format: 'json', rootKey: 'mcpServers', relConfigPath: '.cursor/mcp.json', detectDir: '.cursor', supportsAutoWrite: true }),
   Object.freeze({ id: 'gemini-cli', label: 'Gemini CLI', format: 'json', rootKey: 'mcpServers', relConfigPath: '.gemini/settings.json', detectDir: '.gemini', supportsAutoWrite: true }),
   Object.freeze({ id: 'kiro', label: 'Kiro IDE', format: 'json', rootKey: 'mcpServers', relConfigPath: '.kiro/settings/mcp.json', detectDir: '.kiro', supportsAutoWrite: true }),
-  Object.freeze({ id: 'xiaomi-mimo', label: 'Xiaomi MiMo', format: 'jsonc', rootKey: 'mcpServers', relConfigPath: '.config/mimocode/mimocode.jsonc', detectDir: '.config/mimocode', supportsAutoWrite: true }),
+  Object.freeze({ id: 'xiaomi-mimo', label: 'Xiaomi MiMo', format: 'jsonc', rootKey: 'mcp', entryFormat: 'opencode-local', relConfigPath: '.config/mimocode/mimocode.jsonc', detectDir: '.config/mimocode', supportsAutoWrite: true }),
   Object.freeze({ id: 'deepseek-harness', label: 'DeepSeek Harness', format: 'yaml-snippet', rootKey: 'mcp', relConfigPath: '.dsh/profiles/headless/cordis.patch.yml', detectDir: '.dsh', supportsAutoWrite: false }),
 ]);
 
@@ -42,7 +42,7 @@ export function jsonDeepEqual(a, b) {
 
 export function stripJsoncComments(rawText) {
   const src = String(rawText || '');
-  let out = '';
+  let noComments = '';
   let i = 0;
   let inStr = false;
   let escaped = false;
@@ -50,7 +50,7 @@ export function stripJsoncComments(rawText) {
     const ch = src.charAt(i);
     const next = i + 1 < src.length ? src.charAt(i + 1) : '';
     if (inStr) {
-      out += ch;
+      noComments += ch;
       if (escaped) escaped = false;
       else if (ch === '\\') escaped = true;
       else if (ch === '"') inStr = false;
@@ -59,7 +59,7 @@ export function stripJsoncComments(rawText) {
     }
     if (ch === '"') {
       inStr = true;
-      out += ch;
+      noComments += ch;
       i += 1;
       continue;
     }
@@ -74,10 +74,42 @@ export function stripJsoncComments(rawText) {
       i += 2;
       continue;
     }
+    noComments += ch;
+    i += 1;
+  }
+  let out = '';
+  i = 0;
+  inStr = false;
+  escaped = false;
+  while (i < noComments.length) {
+    const ch = noComments.charAt(i);
+    if (inStr) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inStr = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < noComments.length && /\s/.test(noComments.charAt(j))) j += 1;
+      const ahead = j < noComments.length ? noComments.charAt(j) : '';
+      if (ahead === '}' || ahead === ']') {
+        i += 1;
+        continue;
+      }
+    }
     out += ch;
     i += 1;
   }
-  return out.replace(/,(\s*[}\]])/g, '$1');
+  return out;
 }
 
 function joinWinAware(base, seg) {
@@ -87,17 +119,29 @@ function joinWinAware(base, seg) {
   return `${b}${sep}${seg.replace(/\//g, sep)}`;
 }
 
-export function buildDesiredDfMcpEntries({ pluginRoot = '', v2Root = '' } = {}) {
+export function formatEntryForTarget(entry, entryFormat = '') {
+  if (entryFormat === 'opencode-local') {
+    const cmdArr = [entry?.command || '', ...(Array.isArray(entry?.args) ? entry.args : [])].filter((x) => String(x).length > 0);
+    return { type: 'local', command: cmdArr };
+  }
+  return entry;
+}
+
+export function buildDesiredDfMcpEntries({ pluginRoot = '', v2Root = '', dataDir = '' } = {}) {
   const serverEntry = pluginRoot ? joinWinAware(pluginRoot, 'src/server/mcp-server.mjs') : 'src/server/mcp-server.mjs';
   const dfMcpScript = v2Root ? joinWinAware(v2Root, 'scripts/df-mcp.ps1') : 'scripts/df-mcp.ps1';
+  const ccArgs = dataDir ? [serverEntry, '--data-dir', dataDir] : [serverEntry];
+  const studioArgs = v2Root
+    ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', dfMcpScript, '-ProjectRoot', v2Root]
+    : ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', dfMcpScript];
   const pairs = [
-    ['df-control-center', { command: 'node', args: [serverEntry] }],
-    ['df-studio', { command: 'pwsh', args: ['-NoProfile', '-File', dfMcpScript] }],
+    ['df-control-center', { command: 'node', args: ccArgs }],
+    ['df-studio', { command: 'pwsh', args: studioArgs }],
   ];
   return Object.fromEntries(pairs);
 }
 
-export function planJsonMcpUpdate(existingText = '', desiredEntries = {}, { format = 'json', rootKey = 'mcpServers' } = {}) {
+export function planJsonMcpUpdate(existingText = '', desiredEntries = {}, { format = 'json', rootKey = 'mcpServers', entryFormat = '' } = {}) {
   const raw = String(existingText || '');
   let parsed = {};
   if (raw.trim().length > 0) {
@@ -121,7 +165,8 @@ export function planJsonMcpUpdate(existingText = '', desiredEntries = {}, { form
   const changedKeys = [];
   let hadExisting = false;
 
-  for (const [name, desiredVal] of Object.entries(desiredEntries || {})) {
+  for (const [name, rawDesiredVal] of Object.entries(desiredEntries || {})) {
+    const desiredVal = formatEntryForTarget(rawDesiredVal, entryFormat);
     if (nextServersMap.has(name)) {
       if (jsonDeepEqual(nextServersMap.get(name), desiredVal)) continue;
       hadExisting = true;
@@ -130,16 +175,27 @@ export function planJsonMcpUpdate(existingText = '', desiredEntries = {}, { form
     changedKeys.push(name);
   }
 
-  if (changedKeys.length === 0) {
+  const nextRootMap = new Map(Object.entries(parsed));
+  let cleanedLegacyKey = false;
+  if (entryFormat === 'opencode-local' && nextRootMap.has('mcpServers')) {
+    const legacy = nextRootMap.get('mcpServers');
+    const desiredKeys = new Set(Object.keys(desiredEntries || {}));
+    if (legacy && typeof legacy === 'object' && !Array.isArray(legacy) && Object.keys(legacy).every((k) => desiredKeys.has(k))) {
+      nextRootMap.delete('mcpServers');
+      cleanedLegacyKey = true;
+      hadExisting = true;
+    }
+  }
+
+  if (changedKeys.length === 0 && !cleanedLegacyKey) {
     return { status: 'already_configured', changedKeys: [], nextContent: raw, error: '' };
   }
 
-  const nextRootMap = new Map(Object.entries(parsed));
   nextRootMap.set(rootKey, Object.fromEntries(nextServersMap));
   const nextContent = `${JSON.stringify(Object.fromEntries(nextRootMap), null, 2)}\n`;
   return {
     status: hadExisting ? 'would_update' : 'would_install',
-    changedKeys,
+    changedKeys: cleanedLegacyKey && !changedKeys.includes('mcpServers') ? [...changedKeys, 'mcpServers'] : changedKeys,
     nextContent,
     error: '',
   };
@@ -155,15 +211,17 @@ function renderTomlMcpSection(name, entry) {
 }
 
 function extractTomlSection(text, sectionName) {
-  const header = `[mcp_servers.${sectionName}]`;
+  const escName = String(sectionName || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const headerRe = new RegExp(`^\\[mcp_servers\\.(?:${escName}|"${escName}"|'${escName}')\\]\\s*(?:#.*)?$`);
+  const nextTableRe = /^\[.+\]\s*(?:#.*)?$/;
   const lines = text.split('\n');
   let start = -1;
   let end = lines.length;
   for (let i = 0; i < lines.length; i += 1) {
     const tr = lines.at(i).trim();
     if (start === -1) {
-      if (tr === header) start = i;
-    } else if (/^\[.+\]$/.test(tr)) {
+      if (headerRe.test(tr)) start = i;
+    } else if (nextTableRe.test(tr)) {
       end = i;
       break;
     }
@@ -207,10 +265,15 @@ export function planTomlMcpUpdate(existingText = '', desiredEntries = {}) {
 }
 
 export function buildDeepSeekHarnessSnippet(desiredEntries = {}) {
-  const lines = ['# Add to ~/.dsh/profiles/headless/cordis.patch.yml (manual review required):', 'mcp_servers:'];
+  const lines = [
+    '# Add manually to ~/.dsh/profiles/headless/cordis.patch.yml (top-level YAML patch list — review root key `mcp`):',
+    '- id: mcp',
+    '  config:',
+    '    servers:',
+  ];
   for (const [name, entry] of Object.entries(desiredEntries || {})) {
     const argsJson = JSON.stringify(entry?.args || []);
-    lines.push(`  ${name}:`, `    command: ${JSON.stringify(entry?.command || '')}`, `    args: ${argsJson}`);
+    lines.push(`      ${name}:`, `        command: ${JSON.stringify(entry?.command || '')}`, `        args: ${argsJson}`);
   }
   return `${lines.join('\n')}\n`;
 }
