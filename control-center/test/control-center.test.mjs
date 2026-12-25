@@ -900,7 +900,7 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
     },
   });
   t.after(() => {
-    try { child.kill('SIGKILL'); } catch {}
+    if (!child.killed && child.exitCode === null) child.kill('SIGKILL');
   });
 
   const pending = new Map();
@@ -1102,7 +1102,7 @@ test('MCP stdio server launches cleanly when path contains spaces and Cyrillic c
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   t.after(() => {
-    try { child.kill('SIGKILL'); } catch {}
+    if (!child.killed && child.exitCode === null) child.kill('SIGKILL');
   });
 
   const reply = await new Promise((resolve, reject) => {
@@ -1254,7 +1254,7 @@ test('T-258: config CAS conflict detection, default-extensions fallback, Process
     },
   });
   t.after(() => {
-    try { child.kill('SIGKILL'); } catch {}
+    if (!child.killed && child.exitCode === null) child.kill('SIGKILL');
   });
   const pending = new Map();
   let buf = '';
@@ -1446,7 +1446,7 @@ test('T-268: two-level 5-group/15-view navigation, embedded Project Analytics & 
     stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, DF_CONTROL_HUB_ROOT: sb.hubRoot, DF_CONTROL_V2_ROOT: v2Root, DF_CONTROL_KB_ROOT: sb.dir, DF_CONTROL_DEV_ROOT: sb.dir },
   });
-  t.after(() => { try { child.kill('SIGKILL'); } catch {} });
+  t.after(() => { if (!child.killed && child.exitCode === null) child.kill('SIGKILL'); });
   const pending = new Map();
   let buf = '';
   child.stdout.setEncoding('utf8');
@@ -4833,7 +4833,9 @@ test('T-293 audit remediation regressions: security boundaries, config lock, eme
   try {
     await fs.symlink(outsideDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
     symlinkCreated = true;
-  } catch {}
+  } catch (err) {
+    if (!['EPERM', 'EACCES', 'ENOTSUP'].includes(err?.code)) throw err;
+  }
   if (symlinkCreated) {
     assert.throws(() => resolveScopedPath(allowedRoot, 'escape-link/secret.txt'), /PATH_OUTSIDE_ROOT/);
     assert.throws(() => assertPathWithinRoots(linkPath, [allowedRoot]), /PATH_OUTSIDE_ROOT/);
@@ -5571,7 +5573,7 @@ test('T-314: Token Craft read-only CCR telemetry, fail-open, MCP status & UI ren
     },
   });
   t.after(() => {
-    try { child.kill('SIGKILL'); } catch {}
+    if (!child.killed && child.exitCode === null) child.kill('SIGKILL');
   });
 
   const pending = new Map();

@@ -25,7 +25,9 @@ test.after(async () => {
   for (const dir of tempDirs) {
     try {
       await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
-    } catch {}
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
   }
 });
 
@@ -434,6 +436,7 @@ test('Audit A3 O07: completeRun payload idempotency, acceptedOutcome guard, and 
 test('Audit A3 O08: reconcile detects spoofed PID start time and doctor validates full schema in fast & full modes', () => {
   const dir = makeTempDir('arbiter-a3-o08-');
   const dbPath = path.join(dir, 'runtime.sqlite');
+  let ledgerClosed = false;
   const ledger = new ArbiterLedger(dbPath);
   try {
     ledger.setProjectBudget({ projectId: 'P-O08', specEpoch: 'v1', approvedCapUsd: 10, maxConcurrentRuns: 4 });
@@ -452,6 +455,7 @@ test('Audit A3 O08: reconcile detects spoofed PID start time and doctor validate
       osPidStartUtc: '2001-04-07T00:00:00.000Z', bootId: computeCurrentBootId()
     });
     ledger.close();
+    ledgerClosed = true;
 
     const rec = runCli(['reconcile', '--db', dbPath]);
     assert.equal(rec.exitCode, 0);
@@ -501,6 +505,6 @@ test('Audit A3 O08: reconcile detects spoofed PID start time and doctor validate
     assert.equal(docOld.data.schemaReady, false);
     assert.ok(docOld.data.findings.some((f) => f.code === 'ARBITER_SCHEMA_VERSION_OUTDATED'));
   } finally {
-    try { ledger.close(); } catch {}
+    if (!ledgerClosed) ledger.close();
   }
 });

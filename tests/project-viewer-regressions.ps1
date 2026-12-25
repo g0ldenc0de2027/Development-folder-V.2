@@ -1294,10 +1294,12 @@ CI_HEAD_SHA: $old
         $mixedVelocity = Invoke-RestMethod ($mixedUrl + 'velocity?project=mixed&window=24h') -TimeoutSec 10
         Assert-That ($mixedVelocity.window.key -ceq '24h' -and $mixedVelocity.heatmap.rows.Count -eq 7 -and $mixedVelocity.bySize.Count -eq 4) 'VEL-01 GET /velocity returns 4-layer snapshot'
         $badVelStatus = $null
-        try { $null = Invoke-WebRequest ($mixedUrl + 'velocity?project=mixed&window=bogus') -TimeoutSec 10 -SkipHttpErrorCheck | ForEach-Object { $badVelStatus = [int]$_.StatusCode } } catch {}
+        $badVelErr = ''
+        try { $null = Invoke-WebRequest ($mixedUrl + 'velocity?project=mixed&window=bogus') -TimeoutSec 10 -SkipHttpErrorCheck | ForEach-Object { $badVelStatus = [int]$_.StatusCode } } catch { $badVelErr = $_.Exception.Message }
         Assert-That ($badVelStatus -eq 400) 'VEL-01 GET /velocity rejects invalid window with HTTP 400'
         $missingVelStatus = $null
-        try { $null = Invoke-WebRequest ($mixedUrl + 'velocity?project=missing&window=24h') -TimeoutSec 10 -SkipHttpErrorCheck | ForEach-Object { $missingVelStatus = [int]$_.StatusCode } } catch {}
+        $missingVelErr = ''
+        try { $null = Invoke-WebRequest ($mixedUrl + 'velocity?project=missing&window=24h') -TimeoutSec 10 -SkipHttpErrorCheck | ForEach-Object { $missingVelStatus = [int]$_.StatusCode } } catch { $missingVelErr = $_.Exception.Message }
         Assert-That ($missingVelStatus -eq 404) 'VEL-01 GET /velocity rejects unknown project with HTTP 404'
         $studioRaw = Invoke-WebRequest ($mixedUrl + 'studio') -TimeoutSec 10
         Assert-That ($studioRaw.StatusCode -eq 200) 'T-216 GET /studio returns HTTP 200'
@@ -1309,14 +1311,16 @@ CI_HEAD_SHA: $old
         $kbSearchData = $kbSearchRaw.Content | ConvertFrom-Json
         Assert-That ($kbSearchData.hits.Count -ge 1 -and $kbSearchData.totalMatches -ge 1) 'T-218 GET /studio-kb returns KB hits'
         $emptyKbStatus = $null
-        try { $null = Invoke-WebRequest ($mixedUrl + 'studio-kb?q=') -TimeoutSec 10 -SkipHttpErrorCheck | ForEach-Object { $emptyKbStatus = [int]$_.StatusCode } } catch {}
+        $emptyKbErr = ''
+        try { $null = Invoke-WebRequest ($mixedUrl + 'studio-kb?q=') -TimeoutSec 10 -SkipHttpErrorCheck | ForEach-Object { $emptyKbStatus = [int]$_.StatusCode } } catch { $emptyKbErr = $_.Exception.Message }
         Assert-That ($emptyKbStatus -eq 400) 'T-218 GET /studio-kb rejects empty query with HTTP 400'
         $sddRaw = Invoke-WebRequest ($mixedUrl + 'project-sdd?project=mixed') -TimeoutSec 10
         Assert-That ($sddRaw.StatusCode -eq 200 -and $sddRaw.Content -notmatch '[A-Za-z]:\\\\') 'T-231 GET /project-sdd returns HTTP 200 without host paths'
         $sddData = $sddRaw.Content | ConvertFrom-Json
         Assert-That ($sddData.projectId -ceq 'mixed' -and $null -ne $sddData.lifecycle -and $null -ne $sddData.specConverge -and $null -ne $sddData.intake -and $null -ne $sddData.contract -and $null -ne $sddData.oracle) 'T-231 GET /project-sdd exposes lifecycle, specConverge, intake, contract, and oracle blocks'
         $missingSddStatus = $null
-        try { $null = Invoke-WebRequest ($mixedUrl + 'project-sdd?project=missing') -TimeoutSec 10 -SkipHttpErrorCheck | ForEach-Object { $missingSddStatus = [int]$_.StatusCode } } catch {}
+        $missingSddErr = ''
+        try { $null = Invoke-WebRequest ($mixedUrl + 'project-sdd?project=missing') -TimeoutSec 10 -SkipHttpErrorCheck | ForEach-Object { $missingSddStatus = [int]$_.StatusCode } } catch { $missingSddErr = $_.Exception.Message }
         Assert-That ($missingSddStatus -eq 404) 'T-231 GET /project-sdd rejects unknown project with HTTP 404'
 
         # B04 & K11/K12: invalid backup + empty sidecars never report signed/verified, and studio-kb exposes scope/partial + UI race protection

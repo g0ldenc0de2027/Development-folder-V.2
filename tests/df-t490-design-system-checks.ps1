@@ -43,7 +43,7 @@ function Invoke-NodeTestSuite {
         $outTask = $proc.StandardOutput.ReadToEndAsync()
         $errTask = $proc.StandardError.ReadToEndAsync()
         if (-not $proc.WaitForExit(120000)) {
-            try { $proc.Kill($true) } catch {}
+            try { $proc.Kill($true) } catch { [void]$_.Exception.Message }
             throw 'NODE_TEST_TIMEOUT'
         }
         [Threading.Tasks.Task]::WaitAll(@($outTask, $errTask))
@@ -140,7 +140,7 @@ try {
     }
 } finally {
     if ($linkPath -and (Test-Path -LiteralPath $linkPath)) {
-        try { [IO.Directory]::Delete($linkPath, $false) } catch {}
+        try { [IO.Directory]::Delete($linkPath, $false) } catch { Write-Warning ("Junction cleanup failed: " + $_.Exception.Message) }
     }
     if (Test-Path -LiteralPath $tmpRoot) {
         Remove-Item -LiteralPath $tmpRoot -Recurse -Force

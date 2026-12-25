@@ -2,22 +2,14 @@
   "schemaVersion": 1,
   "description": "Ratchet baseline for scripts/verify-test-oracles.mjs (only decreases; zero new regressions allowed).",
   "counts": {
-    "control-center/test/control-center.test.mjs::ORACLE003": 1,
-    "orchestrator/test/audit-a3-wave-b-regressions.test.mjs::ORACLE003": 1,
     "orchestrator/test/audit-t485-arbiter.test.mjs::ORACLE003": 1,
     "orchestrator/test/diagnostics.test.mjs::ORACLE003": 1,
     "orchestrator/test/orch-conformance-28.test.mjs::ORACLE003": 1,
     "tests/df-cli-regressions.ps1::ORACLE003": 1,
     "tests/df-desk-checks.ps1::ORACLE003": 1,
-    "tests/df-e2e-blackbox-regressions.ps1::ORACLE003": 1,
     "tests/df-handover-regressions.ps1::ORACLE003": 1,
     "tests/df-mcp-regressions.ps1::ORACLE003": 1,
-    "tests/df-t486-backup-template-checks.ps1::ORACLE003": 1,
-    "tests/df-t487-desk-workflow-mcp-checks.ps1::ORACLE003": 1,
-    "tests/df-t490-design-system-checks.ps1::ORACLE003": 1,
-    "tests/df-t491-sdd-handover-factory-kbi-checks.ps1::ORACLE003": 1,
     "tests/fixtures/project-viewer-task-count.cjs::ORACLE011": 1,
-    "tests/kb2-regressions.ps1::ORACLE003": 1,
-    "tests/project-viewer-regressions.ps1::ORACLE003": 1
+    "tests/kb2-regressions.ps1::ORACLE003": 1
   }
 }

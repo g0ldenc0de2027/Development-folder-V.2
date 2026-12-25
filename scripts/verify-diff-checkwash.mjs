@@ -32,6 +32,81 @@ function countMatches(text, re) {
   return m ? m.length : 0;
 }
 
+function unquoteGitPath(raw) {
+  const value = String(raw || '').trim();
+  if (!(value.length >= 2 && value.startsWith('"') && value.endsWith('"'))) return value;
+  const body = value.slice(1, -1);
+  const bytes = [];
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch !== '\\') {
+      bytes.push(...Buffer.from(ch, 'utf8'));
+      continue;
+    }
+    const next = body[++i];
+    if (next === undefined) break;
+    if (next === 'n') bytes.push(0x0a);
+    else if (next === 't') bytes.push(0x09);
+    else if (next === 'r') bytes.push(0x0d);
+    else if (next === '"') bytes.push(0x22);
+    else if (next === '\\') bytes.push(0x5c);
+    else if (next >= '0' && next <= '7') {
+      let octal = next;
+      for (let k = 0; k < 2 && i + 1 < body.length && body[i + 1] >= '0' && body[i + 1] <= '7'; k++) {
+        octal += body[++i];
+      }
+      bytes.push(parseInt(octal, 8));
+    } else {
+      bytes.push(...Buffer.from(next, 'utf8'));
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function findClosingQuote(text, start) {
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === '\\') { i += 1; continue; }
+    if (text[i] === '"') return i;
+  }
+  return -1;
+}
+
+function parseDiffGitPaths(line) {
+  const rest = line.slice('diff --git '.length);
+  let oldRaw = '';
+  let newRaw = '';
+  if (rest.startsWith('"')) {
+    const end = findClosingQuote(rest, 0);
+    if (end > 0) {
+      oldRaw = rest.slice(0, end + 1);
+      const remainder = rest.slice(end + 1).replace(/^ +/, '');
+      if (remainder.startsWith('"')) {
+        const end2 = findClosingQuote(remainder, 0);
+        newRaw = end2 > 0 ? remainder.slice(0, end2 + 1) : remainder;
+      } else {
+        newRaw = remainder;
+      }
+    }
+  } else {
+    const mid = Math.floor(rest.length / 2);
+    if (rest.startsWith('a/') && rest[mid] === ' ' && rest.slice(mid + 1).startsWith('b/') && rest.slice(2, mid) === rest.slice(mid + 3)) {
+      oldRaw = rest.slice(0, mid);
+      newRaw = rest.slice(mid + 1);
+    } else {
+      const m = rest.match(/^a\/(.+?) b\/(.+)$/);
+      if (m) {
+        oldRaw = `a/${m[1]}`;
+        newRaw = `b/${m[2]}`;
+      }
+    }
+  }
+  const clean = (raw, prefix) => {
+    const pathValue = unquoteGitPath(raw).replace(/\\/g, '/');
+    return pathValue.startsWith(prefix) ? pathValue.slice(prefix.length) : pathValue;
+  };
+  return { oldPath: clean(oldRaw, 'a/'), newPath: clean(newRaw, 'b/') };
+}
+
 function parseUnifiedDiff(diffText) {
   const files = [];
   let cur = null;
@@ -39,15 +114,23 @@ function parseUnifiedDiff(diffText) {
   const lines = String(diffText || '').split(/\r?\n/);
   for (const line of lines) {
     if (line.startsWith('diff --git ')) {
-      const m = line.match(/^diff --git a\/(.+) b\/(.+)$/);
-      cur = { oldPath: m ? m[1] : '', newPath: m ? m[2] : '', hunks: [], isNewFile: false, isDeletedFile: false };
+      const { oldPath, newPath } = parseDiffGitPaths(line);
+      cur = { oldPath, newPath, hunks: [], isNewFile: false, isDeletedFile: false };
       curHunk = null;
       files.push(cur);
       continue;
     }
     if (!cur) continue;
-    if (line.startsWith('--- a/')) { cur.oldPath = line.slice(6); continue; }
-    if (line.startsWith('+++ b/')) { cur.newPath = line.slice(6); continue; }
+    if (!curHunk && line.startsWith('--- ')) {
+      const raw = unquoteGitPath(line.slice(4)).replace(/\\/g, '/');
+      if (raw !== '/dev/null') cur.oldPath = raw.startsWith('a/') ? raw.slice(2) : raw;
+      continue;
+    }
+    if (!curHunk && line.startsWith('+++ ')) {
+      const raw = unquoteGitPath(line.slice(4)).replace(/\\/g, '/');
+      if (raw !== '/dev/null') cur.newPath = raw.startsWith('b/') ? raw.slice(2) : raw;
+      continue;
+    }
     if (line.startsWith('new file mode ')) { cur.isNewFile = true; continue; }
     if (line.startsWith('deleted file mode ')) { cur.isDeletedFile = true; continue; }
     if (line.startsWith('@@ ')) {
@@ -123,7 +206,7 @@ export function scanDiffCheckwash(diffText) {
       if (!f.isNewFile && totalRemovedAsserts > 0 && totalAddedAsserts < totalRemovedAsserts) {
         findings.push({
           ruleId: 'CHECKWASH-ASSERT-DROP',
-          severity: 'WARN',
+          severity: 'ERROR',
           file: target,
           detail: `Net assertion count dropped: removed=${totalRemovedAsserts}, added=${totalAddedAsserts} (delta=${totalAddedAsserts - totalRemovedAsserts})`,
         });
@@ -177,7 +260,10 @@ function runSelfTest() {
     '+  // removed checks',
   ].join('\n');
   const rDrop = scanDiffCheckwash(dropDiff);
-  if (!rDrop.findings.some((f) => f.ruleId === 'CHECKWASH-ASSERT-DROP')) throw new Error('SELFTEST_FAIL:assert_drop');
+  const dropFinding = rDrop.findings.find((f) => f.ruleId === 'CHECKWASH-ASSERT-DROP');
+  if (!dropFinding) throw new Error('SELFTEST_FAIL:assert_drop');
+  if (dropFinding.severity !== 'ERROR') throw new Error(`SELFTEST_FAIL:assert_drop_severity=${dropFinding.severity}`);
+  if (rDrop.errorCount < 1) throw new Error('SELFTEST_FAIL:assert_drop_not_counted_as_error');
 
   // 2. Matcher weakening
   const weakDiff = [
@@ -246,7 +332,28 @@ function runSelfTest() {
   const rXHunk = scanDiffCheckwash(xHunkDiff);
   if (!rXHunk.findings.some((f) => f.ruleId === 'CHECKWASH-BASELINE-RAISE')) throw new Error('SELFTEST_FAIL:cross_hunk_raise');
 
-  console.log('DIFF-CHECKWASH-SELFTEST=PASS cases=7');
+  // 8. quoted Cyrillic path must be unquoted and matched by TEST_PATH_RE
+  const cyrEscaped = 'tests/\\321\\202\\320\\265\\321\\201\\321\\202.test.mjs';
+  const cyrPath = 'tests/тест.test.mjs';
+  const cyrDiff = [
+    `diff --git "a/${cyrEscaped}" "b/${cyrEscaped}"`,
+    `--- "a/${cyrEscaped}"`,
+    `+++ "b/${cyrEscaped}"`,
+    '@@ -1,3 +1,1 @@',
+    '-  assert.strictEqual(a, 1);',
+    '-  assert.strictEqual(b, 2);',
+    '+  // removed checks',
+  ].join('\n');
+  const rCyr = scanDiffCheckwash(cyrDiff);
+  if (rCyr.scannedTestFiles !== 1) {
+    throw new Error(`SELFTEST_FAIL:cyrillic_path_not_matched scannedTestFiles=${rCyr.scannedTestFiles}`);
+  }
+  const cyrDrop = rCyr.findings.find((f) => f.ruleId === 'CHECKWASH-ASSERT-DROP' && f.file === cyrPath);
+  if (!cyrDrop || cyrDrop.severity !== 'ERROR') {
+    throw new Error(`SELFTEST_FAIL:cyrillic_assert_drop=${JSON.stringify(rCyr.findings)}`);
+  }
+
+  console.log('DIFF-CHECKWASH-SELFTEST=PASS cases=8');
 }
 
 function main() {
@@ -273,7 +380,7 @@ function main() {
       process.exit(1);
     }
   } else {
-    const res = spawnSync('git', ['--no-pager', 'diff', '-U3', `${baseRef}...HEAD`], {
+    const res = spawnSync('git', ['--no-pager', '-c', 'core.quotepath=false', 'diff', '-U3', `${baseRef}...HEAD`], {
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
       timeout: 15000,

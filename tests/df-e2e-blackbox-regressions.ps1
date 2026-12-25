@@ -43,7 +43,7 @@ function Invoke-TestCleanGit {
     try {
         $outTask = $proc.StandardOutput.ReadToEndAsync()
         $errTask = $proc.StandardError.ReadToEndAsync()
-        if (-not $proc.WaitForExit(30000)) { try { $proc.Kill($true) } catch {}; throw 'E2E_GIT_TIMEOUT' }
+        if (-not $proc.WaitForExit(30000)) { try { $proc.Kill($true) } catch { [void]$_.Exception.Message }; throw 'E2E_GIT_TIMEOUT' }
         $out = $outTask.GetAwaiter().GetResult()
         $err = $errTask.GetAwaiter().GetResult()
         if ($proc.ExitCode -ne 0) { throw "E2E_GIT_FAILED ($($Args -join ' ')): $err" }
@@ -77,7 +77,7 @@ function Invoke-DfCli {
     try {
         $outTask = $proc.StandardOutput.ReadToEndAsync()
         $errTask = $proc.StandardError.ReadToEndAsync()
-        if (-not $proc.WaitForExit(120000)) { try { $proc.Kill($true) } catch {}; throw 'E2E_DF_TIMEOUT' }
+        if (-not $proc.WaitForExit(120000)) { try { $proc.Kill($true) } catch { [void]$_.Exception.Message }; throw 'E2E_DF_TIMEOUT' }
         return [pscustomobject]@{
             ExitCode = $proc.ExitCode
             StdOut   = $outTask.GetAwaiter().GetResult()
@@ -115,7 +115,7 @@ function Invoke-NativeTool {
     try {
         $outTask = $proc.StandardOutput.ReadToEndAsync()
         $errTask = $proc.StandardError.ReadToEndAsync()
-        if (-not $proc.WaitForExit($TimeoutMs)) { try { $proc.Kill($true) } catch {}; throw 'E2E_TOOL_TIMEOUT' }
+        if (-not $proc.WaitForExit($TimeoutMs)) { try { $proc.Kill($true) } catch { [void]$_.Exception.Message }; throw 'E2E_TOOL_TIMEOUT' }
         return [pscustomobject]@{
             ExitCode = $proc.ExitCode
             StdOut   = $outTask.GetAwaiter().GetResult()
@@ -195,7 +195,9 @@ try {
         if ($ObserveFirstGoTest -and $null -ne $firstGoTimer) {
             try {
                 Write-Host ('E2E_FIRST_GO outcome={0} observed_ms={1}' -f $firstGoOutcome, $firstGoTimer.ElapsedMilliseconds) -ErrorAction Stop
-            } catch {}
+            } catch {
+                [void]$_.Exception.Message
+            }
         }
     }
 

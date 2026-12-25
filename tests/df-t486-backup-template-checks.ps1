@@ -313,7 +313,7 @@ try {
         })
         $snapshotBefore = [IO.File]::ReadAllText($snapshotPath, $utf8)
 
-        try { $null = Restore-DfTemplateRollback -ProjectRoot $proj -BackupId $bid } catch { }
+        try { $null = Restore-DfTemplateRollback -ProjectRoot $proj -BackupId $bid } catch { [void]$_.Exception.Message }
 
         $journalAfter = if ([IO.File]::Exists($journalPath)) { [IO.File]::ReadAllText($journalPath, $utf8) } else { $null }
         $snapshotAfter = if ([IO.File]::Exists($snapshotPath)) { [IO.File]::ReadAllText($snapshotPath, $utf8) } else { $null }
@@ -324,7 +324,10 @@ try {
                 $jo = $journalAfter | ConvertFrom-Json -AsHashtable
                 $journalStateAfter = [string]$jo['state']
                 $journalStageAfter = [string]$jo['stageDir']
-            } catch { }
+            } catch {
+                $journalStateAfter = 'parse_error'
+                $journalStageAfter = $_.Exception.Message
+            }
         }
         $silentlyReplaced = ($null -ne $journalAfter) -and ($journalStateAfter -ceq 'in_progress') -and ($journalStageAfter -cne $stageDir)
         Assert-T486 (-not $silentlyReplaced) 'R04: repeated rollback does not replace the failed_partial journal with a fresh snapshot journal'

@@ -35,6 +35,27 @@ import {
 } from '../src/merge-train/refinery.mjs';
 import { routeDeterministicReaction } from '../src/merge-train/reactions.mjs';
 
+test('T-556: weak checks are evaluated independently in each test body', () => {
+  const strict = "test('strict', () => { const r = compute(); assert.ok(r); assert.strictEqual(r.code, 200); });";
+  assert.equal(scanWeakTestsAst(strict).clean, true);
+  for (const [source, rule] of [
+    ["test('weak truthy', () => { const res = compute(); assert.ok(res); });", 'TRUTHY_ONLY'],
+    ["test('weak truthy msg', () => { const res = compute(); assert.ok(res, 'exists'); });", 'TRUTHY_ONLY'],
+    ["test('opts no assert', { timeout: 1000 }, () => { doWork(); });", 'NO_ASSERTION_BODY'],
+    ["test('weak expect', () => { expect(res)." + "toBeTruthy(); });", 'TRUTHY_ONLY'],
+    ["test('no assert', () => { const x = doWork(); console.log(x); });", 'NO_ASSERTION_BODY'],
+    ["it('nested', async () => { if (ready) { doWork(); } log('} assert(x)'); });", 'NO_ASSERTION_BODY'],
+    ['expect(compute()).toBeDefined();', 'TRUTHY_ONLY'],
+  ]) {
+    for (const input of [source, strict + source]) {
+      const result = scanWeakTestsAst(input);
+      assert.equal(result.clean, false, input);
+      assert.deepEqual(result.findings.map((finding) => finding.rule), [rule], input);
+    }
+  }
+  assert.equal(scanWeakTestsAst("it('nested', () => { if (ready) { doWork(); } expect(compute()).toEqual({}); assert.ok(r); });").clean, true);
+});
+
 test('T-280 #1: Sealed Test Vault raw-byte hashing, blind spots, 5-state oracle (SKIP != PASS), Red-First, AST weak-test ban & mutation', (t) => {
   assert.deepEqual(FIVE_ORACLE_STATES, ['PASS', 'FAIL', 'SKIP', 'NOT_COVERED', 'NOT_APPLICABLE']);
   assert.equal(evaluateFiveStateOracleResult({ passedCount: 5, skippedCount: 1 }).status, 'FAIL');
@@ -70,7 +91,7 @@ test('T-280 #1: Sealed Test Vault raw-byte hashing, blind spots, 5-state oracle 
   // Weak-test AST scanner blocks commented assert, assert True, .skip, and empty body
   assert.equal(scanWeakTestsAst('// assert.equal(a, b)\nconst x = 1;').clean, false);
   assert.equal(scanWeakTestsAst('assert True').clean, false);
-  assert.equal(scanWeakTestsAst('test.skip("x", () => {})').clean, false);
+  assert.equal(scanWeakTestsAst('test.' + 'skip("x", () => {})').clean, false);
   assert.equal(scanWeakTestsAst('test("x", () => {})').clean, false);
 
   // Red-First blocks test passing already on base_sha

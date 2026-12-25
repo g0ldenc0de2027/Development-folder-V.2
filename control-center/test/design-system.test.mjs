@@ -30,6 +30,7 @@ import { getComponentPackage, installComponentToProject } from '../design-system
 import {
   apcaContrastLc,
   buildTokens,
+  checkCssTokenReferences,
   compositeOver,
   contrastRatio,
   oklchToSrgb,
@@ -1267,4 +1268,15 @@ test('T-549: all 30/30 UI views in ds:audit pass DF Design Engine v3.0 at 10.0/1
   assert.equal(report.findings.length, 0, `unexpected findings: ${JSON.stringify(report.findings)}`);
   assert.equal(report.score, 10);
   assert.equal(report.verdict, 'PREMIUM');
+});
+
+test('T-556: checkCssTokenReferences enforces --df token integrity in src/ui/styles.css', async () => {
+  const stylesCss = await fs.readFile(path.join(CC_ROOT, 'src', 'ui', 'styles.css'), 'utf8');
+  const tokensCss = await fs.readFile(path.join(CC_ROOT, 'design-system', 'dist', 'df-tokens.css'), 'utf8');
+  const real = checkCssTokenReferences(stylesCss, tokensCss);
+  assert.deepEqual(real, { ok: true, missingTokens: [] });
+
+  const synthetic = checkCssTokenReferences('.x { color: var(--df-nonexistent-token); }', tokensCss);
+  assert.equal(synthetic.ok, false);
+  assert.ok(synthetic.missingTokens.includes('--df-nonexistent-token'));
 });
