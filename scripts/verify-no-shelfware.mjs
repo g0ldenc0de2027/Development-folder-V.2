@@ -15,6 +15,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertNoRawScriptOrHandler } from './lib/dom-contract.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(HERE, '..');
@@ -163,11 +164,21 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
   const scriptFiles = walkFiles(path.join(repoRoot, 'scripts'), ['.ps1', '.psm1', '.mjs'])
     .filter((f) => !f.endsWith('.test.mjs'));
 
+  const qgPath = path.join(repoRoot, 'scripts', 'quality-gate.ps1');
+  const qgRunners = [];
+  if (fs.existsSync(qgPath)) {
+    const qgText = stripSelfTestOnlyLines(fs.readFileSync(qgPath, 'utf8'));
+    for (const m of qgText.matchAll(/['"](tests\/[A-Za-z0-9._\/-]+\.(?:mjs|js))['"]/g)) {
+      const fullRunner = path.join(repoRoot, m[1]);
+      if (fs.existsSync(fullRunner)) qgRunners.push(fullRunner);
+    }
+  }
   const seedCorpuses = [
     ...walkFiles(path.join(repoRoot, '.githooks'), ['pre-commit', 'pre-push', 'commit-msg', 'pre-auto-gc']),
     ...walkFiles(path.join(repoRoot, '.github', 'workflows'), ['.yml', '.yaml']),
     ...walkFiles(path.join(ccRoot, 'src'), ['.mjs']),
     ...walkFiles(path.join(ccRoot, 'scripts'), ['.mjs']),
+    ...qgRunners,
   ].map((f) => stripSelfTestOnlyLines(f.endsWith('.mjs') ? stripComments(fs.readFileSync(f, 'utf8')) : fs.readFileSync(f, 'utf8')));
 
   const pkgScripts = [
@@ -248,9 +259,18 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
     });
   }
 
-  // Wire 2: UI data-action parity
+  // Wire 2: UI data-action parity + inline-handler DOM contract scan
   const uiFiles = walkFiles(path.join(ccRoot, 'src', 'ui'), ['.mjs']);
   const uiText = uiFiles.map((f) => stripComments(fs.readFileSync(f, 'utf8'))).join('\n');
+  for (const uf of uiFiles) {
+    const rawUi = stripComments(fs.readFileSync(uf, 'utf8'));
+    if (/\son(?:click|change|error|load)\s*=\s*["']/i.test(rawUi)) {
+      const check = assertNoRawScriptOrHandler(rawUi);
+      if (!check?.ok) {
+        items.push({ id: `ui-inline-handler:${relPosix(repoRoot, uf)}`, subsystem: 'control-center-ui', kind: 'ui_action', status: 'unwired' });
+      }
+    }
+  }
   const dataActions = new Set([...uiText.matchAll(/data-action=["']([^"']+)["']/g)].map((m) => m[1]));
   const deadUiActions = [];
   for (const act of [...dataActions].sort()) {

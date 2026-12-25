@@ -432,6 +432,14 @@ test('T-543 fast blind tribunal parses MiMo NDJSON stream, uses WorkBuddy --tool
       roots: { dataDir: tmp, v2Root: repoRoot, kbRoot: '', kbVaultStatus: 'disconnected' },
       store: { async appendOperatorAudit() { return true; } },
     };
+    await handler({
+      action: 'add_finding',
+      title: 'Deterministic nightly audit candidate',
+      category: 'architecture',
+      severity: 'P2',
+      finderVendor: 'google',
+      description: 'Pre-seeded finding so nightly tribunal test works with zero-shelfware baseline',
+    }, ctx);
     const res = await handler({ action: 'run_nightly_audit', tier: 'cheap', maxItems: 1, maxInspectors: 2, seed: true }, ctx);
     assert.equal(res.ok, true);
     assert.equal(res.shelfware.ok, true);
@@ -486,10 +494,19 @@ test('T-543 fast blind tribunal parses MiMo NDJSON stream, uses WorkBuddy --tool
     const mod = createImprovementJournalModule({
       cliExecutor: async () => ({ ok: false, stderr: 'TIMEOUT' }),
     });
-    const res = await mod.tools[0].handler({ action: 'run_nightly_audit', tier: 'cheap', maxItems: 1, maxInspectors: 2, seed: true }, {
+    const ctx = {
       roots: { dataDir: tmp, v2Root: repoRoot, kbRoot: '', kbVaultStatus: 'disconnected' },
       store: { async appendOperatorAudit() { return true; } },
-    });
+    };
+    await mod.tools[0].handler({
+      action: 'add_finding',
+      title: 'Deterministic unavailable-inspector candidate',
+      category: 'architecture',
+      severity: 'P2',
+      finderVendor: 'google',
+      description: 'Pre-seeded finding so unavailable-inspector test works with zero-shelfware baseline',
+    }, ctx);
+    const res = await mod.tools[0].handler({ action: 'run_nightly_audit', tier: 'cheap', maxItems: 1, maxInspectors: 2, seed: true }, ctx);
     assert.equal(res.ok, false);
     assert.equal(res.inspection.inspectedCount, 0);
     assert.equal(res.inspection.unavailableCount, 1);

@@ -396,9 +396,9 @@ switch ($commandKey) {
     }
 
     'gate' {
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Intake', 'Contract', 'Lifecycle', 'Oracle', 'AgenticSbom', 'Capabilities', 'HighTrust', 'Design', 'LocalCi', 'RequireEvidenceReports', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'ProtocolPath', 'QuestionsPath', 'GlossaryPath', 'ContractPath', 'RiskProfile', 'StatePath', 'TargetState', 'TargetPaths', 'TrustedApprovalKeysPath', 'EvidenceDir', 'SarifOutPath', 'LocalCiAction', 'LocalCiTarget')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Intake', 'Contract', 'Lifecycle', 'Oracle', 'AgenticSbom', 'Capabilities', 'HighTrust', 'Design', 'LocalCi', 'TrackedEol', 'ZeQuick', 'ProjectCi', 'DesktopInstaller', 'RequireEvidenceReports', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'ProtocolPath', 'QuestionsPath', 'GlossaryPath', 'ContractPath', 'RiskProfile', 'StatePath', 'TargetState', 'TargetPaths', 'TrustedApprovalKeysPath', 'EvidenceDir', 'SarifOutPath', 'LocalCiAction', 'LocalCiTarget', 'OutDir')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
-        $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'], $parsed.Switches['Spec'], $parsed.Switches['SpecConverge'], $parsed.Switches['Intake'], $parsed.Switches['Contract'], $parsed.Switches['Lifecycle'], $parsed.Switches['Oracle'], $parsed.Switches['AgenticSbom'], $parsed.Switches['Capabilities'], $parsed.Switches['HighTrust'], $parsed.Switches['Design'], $parsed.Switches['LocalCi'] | Where-Object { $_ }).Count
+        $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'], $parsed.Switches['Spec'], $parsed.Switches['SpecConverge'], $parsed.Switches['Intake'], $parsed.Switches['Contract'], $parsed.Switches['Lifecycle'], $parsed.Switches['Oracle'], $parsed.Switches['AgenticSbom'], $parsed.Switches['Capabilities'], $parsed.Switches['HighTrust'], $parsed.Switches['Design'], $parsed.Switches['LocalCi'], $parsed.Switches['TrackedEol'], $parsed.Switches['ZeQuick'], $parsed.Switches['ProjectCi'], $parsed.Switches['DesktopInstaller'] | Where-Object { $_ }).Count
         if ($modeCount -gt 1) { Fail 'DF_GATE_CONFLICTING_MODES' }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if (-not $parsed.Switches['Capabilities']) { Assert-NotBareAdminRoot $ctx }
@@ -560,6 +560,27 @@ switch ($commandKey) {
             } else {
                 Fail "DF_LOCAL_CI_UNKNOWN_ACTION:$lcAction"
             }
+        } elseif ($parsed.Switches['TrackedEol']) {
+            $global:LASTEXITCODE = 0
+            $eolOut = & (Join-Path $dfScriptsRoot 'verify-tracked-eol.ps1') -RepositoryRoot $ctx.ProjectRoot
+            if ($LASTEXITCODE -ne 0) { Fail "DF_TRACKED_EOL_FAILED:exit=$LASTEXITCODE" }
+            Write-OutputResult -Data ([ordered]@{ mode = 'tracked-eol'; status = 'pass'; output = ($eolOut -join "`n").Trim() }) -AsJson ([bool]$parsed.Switches['Json'])
+        } elseif ($parsed.Switches['ZeQuick']) {
+            $global:LASTEXITCODE = 0
+            $zqOut = & (Join-Path $dfScriptsRoot 'ze-quick.ps1') -RepoRoot $ctx.ProjectRoot
+            if ($LASTEXITCODE -ne 0) { Fail "DF_ZE_QUICK_FAILED:exit=$LASTEXITCODE" }
+            Write-OutputResult -Data ([ordered]@{ mode = 'ze-quick'; status = 'pass'; output = ($zqOut -join "`n").Trim() }) -AsJson ([bool]$parsed.Switches['Json'])
+        } elseif ($parsed.Switches['ProjectCi']) {
+            $global:LASTEXITCODE = 0
+            $pciOut = & (Join-Path $dfScriptsRoot 'project-ci.ps1') -ProjectRoot $ctx.ProjectRoot
+            if ($LASTEXITCODE -ne 0) { Fail "DF_PROJECT_CI_FAILED:exit=$LASTEXITCODE" }
+            Write-OutputResult -Data ([ordered]@{ mode = 'project-ci'; status = 'pass'; output = ($pciOut -join "`n").Trim() }) -AsJson ([bool]$parsed.Switches['Json'])
+        } elseif ($parsed.Switches['DesktopInstaller']) {
+            if (-not $parsed.Values.Contains('OutDir')) { Fail 'DF_DESKTOP_INSTALLER_OUTDIR_REQUIRED' }
+            $global:LASTEXITCODE = 0
+            $diOut = & (Join-Path $dfScriptsRoot 'build-desktop-installer.ps1') -OutDir ([string]$parsed.Values['OutDir']) -Json
+            if ($LASTEXITCODE -ne 0) { Fail "DF_DESKTOP_INSTALLER_FAILED:exit=$LASTEXITCODE" }
+            Write-OutputResult -Data (($diOut -join "`n") | ConvertFrom-Json) -AsJson ([bool]$parsed.Switches['Json'])
         } else {
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $scanDirs = @('scripts', 'tests') | ForEach-Object { Join-Path $ctx.ProjectRoot $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
@@ -754,6 +775,29 @@ switch ($commandKey) {
                     -BaseSha ([string]$parsed.Values['BaseSha']) `
                     -MergeResultSha ([string]$parsed.Values['MergeResultSha']) `
                     -RunId ([string]$parsed.Values['RunId'])
+                if ($LASTEXITCODE -ne 0) { $dfHandlerExit = $LASTEXITCODE; return }
+                break
+            }
+            'merge' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Execute') -ValueFlags @('Number', 'HeadSha', 'BaseSha', 'MergeResultSha', 'RunId')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                foreach ($req in @('Number', 'HeadSha', 'BaseSha', 'MergeResultSha', 'RunId')) {
+                    if (-not $parsed.Values.Contains($req)) { Fail "DF_PR_MERGE_MISSING:$req" }
+                }
+                [int]$prNum = 0
+                if (-not [int]::TryParse([string]$parsed.Values['Number'], [ref]$prNum) -or $prNum -le 0) { Fail 'DF_INVALID_PR_NUMBER' }
+                foreach ($shaKey in @('HeadSha', 'BaseSha', 'MergeResultSha')) {
+                    if ([string]$parsed.Values[$shaKey] -cnotmatch '\A[0-9a-f]{40}\z') { Fail "DF_PR_MERGE_INVALID_SHA:$shaKey" }
+                }
+                $mrArgs = @{
+                    Number         = $prNum
+                    HeadSha        = [string]$parsed.Values['HeadSha']
+                    BaseSha        = [string]$parsed.Values['BaseSha']
+                    MergeResultSha = [string]$parsed.Values['MergeResultSha']
+                    RunId          = [string]$parsed.Values['RunId']
+                }
+                if ($parsed.Switches['Execute']) { $mrArgs['Execute'] = $true }
+                & (Join-Path $dfScriptsRoot 'github/merge-reviewed-pr.ps1') @mrArgs
                 if ($LASTEXITCODE -ne 0) { $dfHandlerExit = $LASTEXITCODE; return }
                 break
             }

@@ -18,9 +18,15 @@ import {
   runPlanWaveCommand,
   runVerifyVaultCommand,
 } from './runtime/cli-subcommands.mjs';
+import {
+  runAdaptersCommand,
+  runContextMapCommand,
+  runMergeTrainCommand,
+  runTelemetryAuditCommand,
+} from './runtime/cli-subcommands-extra.mjs';
 
-const KNOWN_COMMANDS = new Set(['init', 'status', 'events', 'verify-chain', 'stats', 'reconcile', 'lease-info', 'doctor', 'guards', 'isolation', 'plan-wave', 'verify-vault']);
-const READ_ONLY_COMMANDS = new Set(['status', 'events', 'verify-chain', 'stats', 'lease-info', 'doctor', 'guards', 'isolation', 'plan-wave', 'verify-vault']);
+const KNOWN_COMMANDS = new Set(['init', 'status', 'events', 'verify-chain', 'stats', 'reconcile', 'lease-info', 'doctor', 'guards', 'isolation', 'plan-wave', 'verify-vault', 'adapters', 'context-map', 'merge-train', 'telemetry-audit']);
+const READ_ONLY_COMMANDS = new Set(['status', 'events', 'verify-chain', 'stats', 'lease-info', 'doctor', 'guards', 'isolation', 'plan-wave', 'verify-vault', 'adapters', 'context-map', 'merge-train', 'telemetry-audit']);
 
 function uninitializedPayload(command, safeDbPath) {
   switch (command) {
@@ -112,6 +118,22 @@ export function runCli(argv = process.argv.slice(2)) {
   }
   if (command === 'verify-vault') {
     const data = runVerifyVaultCommand({ projectRoot });
+    return { exitCode: data.ok ? 0 : 2, data };
+  }
+  if (command === 'adapters') {
+    const data = runAdaptersCommand();
+    return { exitCode: data.ok ? 0 : 2, data };
+  }
+  if (command === 'context-map') {
+    const data = runContextMapCommand({ flags });
+    return { exitCode: data.ok ? 0 : 2, data };
+  }
+  if (command === 'merge-train') {
+    const data = runMergeTrainCommand();
+    return { exitCode: data.ok ? 0 : 2, data };
+  }
+  if (command === 'telemetry-audit') {
+    const data = runTelemetryAuditCommand();
     return { exitCode: data.ok ? 0 : 2, data };
   }
 
