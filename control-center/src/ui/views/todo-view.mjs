@@ -1,5 +1,6 @@
 import { parseTodoQuickInput } from '../../core/todo-nlp.mjs';
-import { esc } from '../components.mjs';
+import { barSvg, dotSvg, esc } from '../components.mjs';
+import { dfIcon } from '../df-icons.mjs';
 import { renderCommercialIdeasPanel } from './commercial-ideas-panel.mjs';
 import { registerView } from './registry.mjs';
 
@@ -186,7 +187,7 @@ function renderTaskCard(task, selectedId, listsById, bulkUi) {
         </div>
 
         <div class="todo-card-meta">
-          ${listObj ? `<span class="todo-meta-chip"><span class="todo-dot" style="background:${safeColor(listObj.color)}"></span>${esc(listObj.icon)} ${esc(listObj.name)}</span>` : ''}
+          ${listObj ? `<span class="todo-meta-chip">${dotSvg(safeColor(listObj.color), 'todo-dot-svg')}${esc(listObj.icon)} ${esc(listObj.name)}</span>` : ''}
           ${task.inMyDay ? '<span class="todo-meta-chip todo-meta-myday">☀ Мой день</span>' : ''}
           ${dueMeta.label ? `<span class="todo-meta-chip todo-meta-${esc(dueMeta.kind)}">📅 ${esc(dueMeta.label)}${task.dueTime ? ` · ${esc(task.dueTime)}` : ''}</span>` : (task.dueTime ? `<span class="todo-meta-chip">⏰ ${esc(task.dueTime)}</span>` : '')}
           ${totalSteps > 0 ? `<span class="todo-meta-chip">✓ ${doneSteps}/${totalSteps}</span>` : ''}
@@ -290,7 +291,7 @@ function renderKanbanView(tasks, selectedId, listsById, bulkUi = { enabled: fals
                      data-action="todo-select-task"
                      data-task-id="${esc(t.id)}">
                   <div class="todo-kanban-card-top">
-                    <div class="inline-actions" style="gap:6px;">
+                    <div class="inline-actions u-gap-2">
                       ${bulkUi.enabled ? `
                         <button type="button"
                                 class="todo-bulk-check ${isBulkSelected ? 'checked' : ''}"
@@ -317,7 +318,7 @@ function renderKanbanView(tasks, selectedId, listsById, bulkUi = { enabled: fals
                   </div>
                 </div>
               `;
-            }).join('') : '<div class="section-sub" style="padding:12px;">Перетащите карточку сюда</div>'}
+            }).join('') : '<div class="section-sub u-p-3">Перетащите карточку сюда</div>'}
           </div>
         </div>
       `).join('')}
@@ -364,7 +365,7 @@ function renderDetailsDrawer(task, lists, todoUi) {
             <span>Шаги (${doneSteps}/${totalSteps})</span>
             ${totalSteps > 0 ? `<span class="section-sub">${stepPct}%</span>` : ''}
           </div>
-          ${totalSteps > 0 ? `<div class="todo-progress"><div class="todo-progress-fill" style="width:${stepPct}%"></div></div>` : ''}
+          ${totalSteps > 0 ? `<div class="todo-progress">${barSvg(stepPct, 'todo-progress-fill')}</div>` : ''}
           <div class="todo-steps">
             ${task.steps.map((s) => `
               <div class="todo-step-row ${s.completed ? 'is-done' : ''}">
@@ -410,7 +411,7 @@ function renderDetailsDrawer(task, lists, todoUi) {
               <button type="button" class="btn btn-sm ${task.priority === p ? 'btn-primary' : ''}" aria-pressed="${task.priority === p ? 'true' : 'false'}" data-action="todo-set-priority" data-task-id="${esc(task.id)}" data-priority="${p}">P${p}</button>
             `).join('')}
           </div>
-          <div class="field" style="margin-top:6px;">
+          <div class="field u-mt-2">
             <label for="todo-detail-tags">Теги (через пробел или запятую)</label>
             <input class="input" id="todo-detail-tags" maxlength="350" data-task-id="${esc(task.id)}" value="${esc(task.tags.map((t) => `#${t}`).join(' '))}" placeholder="#идея #df #срочно" />
           </div>
@@ -420,7 +421,7 @@ function renderDetailsDrawer(task, lists, todoUi) {
           <div class="todo-detail-block-head">
             <span>Заметка (Markdown)</span>
             <div class="inline-actions">
-              <button type="button" class="btn btn-sm ${todoUi.notesPreview ? 'btn-primary' : ''}" data-action="todo-toggle-notes-preview">${todoUi.notesPreview ? '✏ Редактор' : '👁 Просмотр'}</button>
+              <button type="button" class="btn btn-sm ${todoUi.notesPreview ? 'btn-primary' : ''}" data-action="todo-toggle-notes-preview">${todoUi.notesPreview ? `${dfIcon('edit')} Редактор` : `${dfIcon('file')} Просмотр`}</button>
               ${todoUi.notesPreview ? '' : `<button type="button" class="btn btn-sm" data-action="todo-save-notes" data-task-id="${esc(task.id)}">Сохранить</button>`}
             </div>
           </div>
@@ -452,15 +453,15 @@ function renderDetailsDrawer(task, lists, todoUi) {
         <section class="todo-detail-block">
           <div class="todo-detail-block-head"><span>🔗 Отправить идею в DF V.2</span></div>
           <div class="inline-actions">
-            <button type="button" class="btn btn-sm" data-action="todo-df-card" data-task-id="${esc(task.id)}">📋 Шаблон карточки T-XXX</button>
-            <button type="button" class="btn btn-sm btn-primary" data-action="todo-df-kb" data-task-id="${esc(task.id)}">📥 В DF KB inbox</button>
+            <button type="button" class="btn btn-sm" data-action="todo-df-card" data-task-id="${esc(task.id)}">${dfIcon('clipboard-check')} Шаблон карточки T-XXX</button>
+            <button type="button" class="btn btn-sm btn-primary" data-action="todo-df-kb" data-task-id="${esc(task.id)}">${dfIcon('database')} В DF KB inbox</button>
           </div>
         </section>
       </div>
 
       <div class="todo-detail-foot">
         <span class="section-sub">Создано: ${esc(String(task.createdAt || '').slice(0, 10))}</span>
-        <button type="button" class="btn btn-sm btn-danger" data-action="todo-delete-task" data-task-id="${esc(task.id)}">🗑 Удалить</button>
+        <button type="button" class="btn btn-sm btn-danger" data-action="todo-delete-task" data-task-id="${esc(task.id)}">${dfIcon('trash')} Удалить</button>
       </div>
     </aside>
   `;
@@ -519,7 +520,7 @@ export function renderTodoViewHtml(state) {
                       ${m.id !== 'all' && m.id !== 'commercial_ideas' ? `data-drop-smart="${esc(m.id)}"` : ''}
                       data-action="todo-switch-smart"
                       data-smart="${esc(m.id)}">
-                <span class="todo-nav-left"><span style="color:${esc(m.accent)}">${esc(m.icon)}</span><span>${esc(m.title)}</span></span>
+                <span class="todo-nav-left"><span class="todo-nav-ic" data-accent="${esc(m.accent)}">${esc(m.icon)}</span><span>${esc(m.title)}</span></span>
                 ${cnt > 0 ? `<span class="todo-nav-badge ${m.id === 'planned' && snap.counts?.overdue > 0 ? 'warn' : ''}">${cnt}</span>` : ''}
               </button>
             `;
@@ -540,7 +541,7 @@ export function renderTodoViewHtml(state) {
                 ${LIST_ICON_PRESETS.map((ic) => `<button type="button" class="todo-icon-opt ${(todoUi.newListIcon || '📋') === ic ? 'active' : ''}" data-action="todo-pick-list-icon" data-icon="${esc(ic)}">${esc(ic)}</button>`).join('')}
               </div>
               <div class="todo-picker-row">
-                ${LIST_COLOR_PRESETS.map((cl) => `<button type="button" class="todo-color-opt ${(todoUi.newListColor || '#38bdf8') === cl ? 'active' : ''}" style="background:${cl}" data-action="todo-pick-list-color" data-color="${cl}" aria-label="${cl}"></button>`).join('')}
+                ${LIST_COLOR_PRESETS.map((cl) => `<button type="button" class="todo-color-opt ${(todoUi.newListColor || '#38bdf8') === cl ? 'active' : ''}" data-action="todo-pick-list-color" data-color="${cl}" aria-label="${cl}"></button>`).join('')}
               </div>
               <div class="inline-actions">
                 <button type="button" class="btn btn-sm btn-primary" data-action="todo-create-list">Создать</button>
@@ -562,7 +563,7 @@ export function renderTodoViewHtml(state) {
                           data-drop-list-id="${esc(l.id)}"
                           data-action="todo-switch-list"
                           data-list-id="${esc(l.id)}">
-                    <span class="todo-nav-left"><span class="todo-dot" style="background:${safeColor(l.color)}"></span><span>${esc(l.icon)} ${esc(l.name)}</span></span>
+                    <span class="todo-nav-left">${dotSvg(safeColor(l.color), 'todo-dot-svg')}<span>${esc(l.icon)} ${esc(l.name)}</span></span>
                     ${cnt > 0 ? `<span class="todo-nav-badge">${cnt}</span>` : ''}
                   </button>
                   <button type="button" class="todo-icon-edit" data-action="todo-start-edit-list" data-list-id="${esc(l.id)}" title="Переименовать список" aria-label="Переименовать список">✎</button>
@@ -575,7 +576,7 @@ export function renderTodoViewHtml(state) {
                       ${LIST_ICON_PRESETS.map((ic) => `<button type="button" class="todo-icon-opt ${(todoUi.editListIcon || l.icon) === ic ? 'active' : ''}" data-action="todo-pick-edit-icon" data-icon="${esc(ic)}">${esc(ic)}</button>`).join('')}
                     </div>
                     <div class="todo-picker-row">
-                      ${LIST_COLOR_PRESETS.map((cl) => `<button type="button" class="todo-color-opt ${(todoUi.editListColor || l.color) === cl ? 'active' : ''}" style="background:${cl}" data-action="todo-pick-edit-color" data-color="${cl}" aria-label="${cl}"></button>`).join('')}
+                      ${LIST_COLOR_PRESETS.map((cl) => `<button type="button" class="todo-color-opt ${(todoUi.editListColor || l.color) === cl ? 'active' : ''}" data-action="todo-pick-edit-color" data-color="${cl}" aria-label="${cl}"></button>`).join('')}
                     </div>
                     <div class="inline-actions">
                       <button type="button" class="btn btn-sm btn-primary" data-action="todo-save-edit-list" data-list-id="${esc(l.id)}">Сохранить</button>
@@ -617,14 +618,14 @@ export function renderTodoViewHtml(state) {
             const hkOpts = ['Ctrl+Alt+Space', 'Ctrl+Alt+T', 'Alt+Shift+Space'];
             const activeHk = todoUi.selectedHotkey || snap.hotkeyStatus?.hotkey || 'Ctrl+Alt+Space';
             return `
-              <select class="select" id="todo-hotkey-select" aria-label="Глобальная клавиша" style="font-size:11.5px;padding:4px 7px;" ${snap.hotkeyStatus?.running ? 'disabled' : ''}>
+              <select class="select u-input-compact" id="todo-hotkey-select" aria-label="Глобальная клавиша" ${snap.hotkeyStatus?.running ? 'disabled' : ''}>
                 ${hkOpts.map((opt) => `<option value="${esc(opt)}" ${activeHk === opt ? 'selected' : ''}>${esc(opt)}</option>`).join('')}
               </select>
-              <div class="inline-actions" style="flex-wrap:wrap;">
+              <div class="inline-actions u-wrap">
                 ${snap.hotkeyStatus?.running
                   ? `<button type="button" class="btn btn-sm btn-danger" data-action="todo-hotkey-stop">⏹ Стоп</button>`
                   : `<button type="button" class="btn btn-sm btn-primary" data-action="todo-hotkey-start">▶ Запустить</button>`}
-                <button type="button" class="btn btn-sm" data-action="todo-hotkey-cmd" title="Команда запуска и автозапуск Windows">📋 Команда</button>
+                <button type="button" class="btn btn-sm" data-action="todo-hotkey-cmd" title="Команда запуска и автозапуск Windows">${dfIcon('terminal')} Команда</button>
               </div>
             `;
           })()}
@@ -633,20 +634,20 @@ export function renderTodoViewHtml(state) {
 
       <section class="todo-main">
         ${activeSmartList === 'commercial_ideas' ? renderCommercialIdeasPanel(state.dashboard, state) : `
-        <header class="todo-main-head" style="--todo-accent:${headerAccent}">
+        <header class="todo-main-head" data-accent="${esc(headerAccent)}">
           <div>
             <h2 class="todo-main-title">${esc(headerTitle)}</h2>
             <div class="section-sub">${esc(headerSub)}</div>
             ${activeSmartList === 'my_day' && stats.myDayTotal > 0 ? `
               <div class="todo-day-progress">
-                <div class="todo-day-bar"><div class="todo-day-bar-fill" style="width:${stats.myDayPct}%"></div></div>
+                <div class="todo-day-bar">${barSvg(stats.myDayPct, 'todo-day-bar-fill')}</div>
                 <span class="section-sub">${stats.myDayDone}/${stats.myDayTotal} (${stats.myDayPct}%)</span>
               </div>
             ` : ''}
           </div>
-          <div class="inline-actions" style="flex-wrap:wrap;">
+          <div class="inline-actions u-wrap">
             ${(snap.counts?.overdue || 0) > 0 ? `
-              <button type="button" class="btn btn-sm btn-warn" data-action="todo-reschedule-overdue" title="Перенести все просроченные задачи на сегодня и добавить в Мой день">📅 Просроченные (${snap.counts.overdue}) → Сегодня</button>
+              <button type="button" class="btn btn-sm btn-warn" data-action="todo-reschedule-overdue" title="Перенести все просроченные задачи на сегодня и добавить в Мой день">${dfIcon('calendar')} Просроченные (${snap.counts.overdue}) → Сегодня</button>
             ` : ''}
             ${activeSmartList === 'my_day' && (snap.suggestions || []).length > 0 ? `
               <button type="button" class="btn btn-sm ${todoUi.showSuggestions ? 'btn-primary' : ''}" data-action="todo-toggle-suggestions">✨ Предложения (${snap.suggestions.length})</button>
@@ -685,12 +686,12 @@ export function renderTodoViewHtml(state) {
         ${todoUi.bulkMode ? `
           <div class="todo-bulk-bar">
             <span class="section-sub">Выбрано: <strong>${selectedIds.length}</strong></span>
-            <div class="inline-actions" style="flex-wrap:wrap;">
+            <div class="inline-actions u-wrap">
               <button type="button" class="btn btn-sm" data-action="todo-bulk-select-all">Выбрать все</button>
               <button type="button" class="btn btn-sm" data-action="todo-bulk-run" data-op="my_day" ${selectedIds.length === 0 ? 'disabled' : ''}>☀ В Мой день</button>
               <button type="button" class="btn btn-sm" data-action="todo-bulk-run" data-op="important" ${selectedIds.length === 0 ? 'disabled' : ''}>★ Важно</button>
               <button type="button" class="btn btn-sm btn-ok" data-action="todo-bulk-run" data-op="complete" ${selectedIds.length === 0 ? 'disabled' : ''}>✓ Готово</button>
-              <button type="button" class="btn btn-sm btn-danger" data-action="todo-bulk-run" data-op="delete" ${selectedIds.length === 0 ? 'disabled' : ''}>🗑 Удалить</button>
+              <button type="button" class="btn btn-sm btn-danger" data-action="todo-bulk-run" data-op="delete" ${selectedIds.length === 0 ? 'disabled' : ''}>${dfIcon('trash')} Удалить</button>
               <button type="button" class="btn btn-sm" data-action="todo-toggle-bulk">✕ Готово</button>
             </div>
           </div>

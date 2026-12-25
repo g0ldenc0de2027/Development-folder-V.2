@@ -95,16 +95,16 @@ export function renderExceptionCockpitPanel(dashboard = {}, state = {}) {
     : `OAR ${cockpit.oar.oarMinutes}м / ${cockpit.oar.oarTargetMax}м${cockpit.oar.cpao !== null ? ` · CPAO ${cockpit.oar.cpao}м` : ''}`;
 
   const laneHtml = Object.entries(cockpit.lanes).map(([laneName, items]) => `
-    <div class="sub-box" style="min-width:190px;flex:1;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+    <div class="sub-box u-flex-200">
+      <div class="u-row u-between u-mb-2">
         <strong>${esc(laneName)}</strong>
         <span class="pill">${items.length}</span>
       </div>
       ${items.slice(0, 4).map((it) => `
-        <div style="padding:4px 0;border-top:1px solid var(--border);font-size:12px;">
+        <div class="u-row-sep">
           <div><strong>${esc(it.id)}</strong> ${it.exceptionReason ? `<span class="pill pill-danger">${esc(it.exceptionReason)}</span>` : ''}</div>
-          <div style="margin-top:2px;">${renderProvenanceBadge(it.provenanceBadge)}</div>
-          ${it.whyChain?.length ? `<details style="margin-top:2px;"><summary class="section-sub">Why (${it.whyChain.length})</summary><div class="section-sub mono">${it.whyChain.map((w) => `${w.step}. ${esc(w.rule)} -> ${esc(w.eventType)}`).join('<br/>')}</div></details>` : ''}
+          <div class="u-mt-1">${renderProvenanceBadge(it.provenanceBadge)}</div>
+          ${it.whyChain?.length ? `<details class="u-mt-1"><summary class="section-sub">Why (${it.whyChain.length})</summary><div class="section-sub mono">${it.whyChain.map((w) => `${w.step}. ${esc(w.rule)} -> ${esc(w.eventType)}`).join('<br/>')}</div></details>` : ''}
         </div>`).join('') || '<div class="section-sub">Пусто</div>'}
     </div>`).join('');
 
@@ -116,9 +116,9 @@ export function renderExceptionCockpitPanel(dashboard = {}, state = {}) {
           <div>
             <strong>${esc(pr.title)}</strong>
             <div class="section-sub mono">H/B/M/S digest: ${esc(pr.digest.slice(0, 16))}…</div>
-            ${!gate.allowed ? `<div class="section-sub" style="color:var(--warn);">Блокировка Approve: ${esc(gate.reason)} — обновите дайджест после смены head_sha</div>` : ''}
+            ${!gate.allowed ? `<div class="section-sub u-warn">Блокировка Approve: ${esc(gate.reason)} — обновите дайджест после смены head_sha</div>` : ''}
           </div>
-          <div style="display:flex;gap:6px;align-items:center;">
+          <div class="u-row u-gap-2">
             <button class="btn btn-sm" data-action="refresh-pr-digest" data-pr="${esc(pr.id)}">Обновить H/B/M/S</button>
             <button class="btn btn-sm ${gate.allowed ? 'btn-primary' : ''}" data-action="approve-pr-gated" data-pr="${esc(pr.id)}" ${gate.allowed ? '' : 'disabled'}>Approve</button>
           </div>
@@ -139,23 +139,23 @@ export function renderExceptionCockpitPanel(dashboard = {}, state = {}) {
       </div>
       <div class="panel-body">
         ${cockpit.exceptionQueue.length > 0
-          ? `<div class="alert-list" style="margin-bottom:10px;">${cockpit.exceptionQueue.map((ex) => `
+          ? `<div class="alert-list u-mb-3">${cockpit.exceptionQueue.map((ex) => `
               <div class="alert-item alert-danger">
                 <div><strong>${esc(ex.id)}</strong> · ${esc(ex.exceptionReason)} ${renderProvenanceBadge(ex.provenanceBadge)}</div>
                 <span class="pill pill-danger">${esc(ex.blockerPriority || 'HIGH')}</span>
               </div>`).join('')}</div>`
-          : '<div class="section-sub" style="margin-bottom:8px;">Очередь исключений (Needs You / UNKNOWN_EFFECT / Бюджет) пуста.</div>'}
-        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+          : '<div class="section-sub u-mb-2">Очередь исключений (Needs You / UNKNOWN_EFFECT / Бюджет) пуста.</div>'}
+        <div class="u-row-wrap u-gap-3 u-mb-3">
           ${laneHtml}
         </div>
-        <div class="sub-box" style="margin-bottom:8px;">
-          <div style="font-weight:600;margin-bottom:4px;">PR Approve H/B/M/S Gate</div>
+        <div class="sub-box u-mb-2">
+          <div class="u-semi u-mb-1">PR Approve H/B/M/S Gate</div>
           ${prRowsHtml}
         </div>
         ${cockpit.bugs.length > 0 || skillsRows.length > 0 ? `
-          <div style="display:flex;gap:10px;flex-wrap:wrap;">
-            ${cockpit.bugs.length > 0 ? `<div class="sub-box" style="flex:1;"><strong>BUGS / IMPROVEMENTS</strong>${cockpit.bugs.map((b) => `<div class="section-sub">${esc(b.id || b.bugId)} · ${esc(b.priority || '')} · <strong>${esc(b.status)}</strong></div>`).join('')}</div>` : ''}
-            ${skillsRows.length > 0 ? `<div class="sub-box" style="flex:1;"><strong>4-Stage Skill Quarantine (ctxpack=${ctxPackActiveIds.size})</strong>${skillsRows.map((s) => `<div class="section-sub">${esc(s.id)} · <span class="pill ${s.scan.blocked ? 'pill-danger' : 'pill-ok'}">${esc(s.effectiveStage)}</span></div>`).join('')}</div>` : ''}
+          <div class="u-row-wrap u-gap-3">
+            ${cockpit.bugs.length > 0 ? `<div class="sub-box u-flex-grow"><strong>BUGS / IMPROVEMENTS</strong>${cockpit.bugs.map((b) => `<div class="section-sub">${esc(b.id || b.bugId)} · ${esc(b.priority || '')} · <strong>${esc(b.status)}</strong></div>`).join('')}</div>` : ''}
+            ${skillsRows.length > 0 ? `<div class="sub-box u-flex-grow"><strong>4-Stage Skill Quarantine (ctxpack=${ctxPackActiveIds.size})</strong>${skillsRows.map((s) => `<div class="section-sub">${esc(s.id)} · <span class="pill ${s.scan.blocked ? 'pill-danger' : 'pill-ok'}">${esc(s.effectiveStage)}</span></div>`).join('')}</div>` : ''}
           </div>` : ''}
       </div>
     </div>

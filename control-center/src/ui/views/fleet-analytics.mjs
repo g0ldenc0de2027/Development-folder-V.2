@@ -62,7 +62,7 @@ export function renderFleetAnalyticsSummaryBar(usage = {}, state = {}) {
         </div>
       </div>
       <div class="panel-body">
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;">
+        <div class="u-grid-cards">
           <div class="sub-box">${renderModelLeaderboardSvg(leaderboard, state.leaderboardMetric || 'tokens')}</div>
           <div class="sub-box">${renderChannelDonutSvg(byChannel)}</div>
           <div class="sub-box">${renderDailyChartSvg(dailySeries)}</div>

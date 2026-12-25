@@ -18,15 +18,15 @@ function renderReader(r, loading, err) {
   const clashTotal = Number(r.contradictionsTotal ?? contradictions.length);
   const clashMore = Boolean(r.contradictionsTruncated) ? '+' : '';
   const clashHtml = contradictions.length
-    ? `<div class="alert-item alert-warn" style="margin-bottom:6px"><div><strong>Возможные противоречия (${fmtNum(clashTotal)}${clashMore}):</strong> ${contradictions.map((c) => `<button type="button" class="btn btn-sm" data-action="kb-local-read" data-record-id="${esc(c.id)}">${esc(c.id)}</button> (${esc(c.reason)})`).join(' · ')}</div></div>`
+    ? `<div class="alert-item alert-warn u-mb-2"><div><strong>Возможные противоречия (${fmtNum(clashTotal)}${clashMore}):</strong> ${contradictions.map((c) => `<button type="button" class="btn btn-sm" data-action="kb-local-read" data-record-id="${esc(c.id)}">${esc(c.id)}</button> (${esc(c.reason)})`).join(' · ')}</div></div>`
     : '';
-  return `<div class="panel" style="margin-top:10px" data-kb-reader="open" data-trust="untrusted">
+  return `<div class="panel u-mt-3" data-kb-reader="open" data-trust="untrusted">
 <div class="panel-head"><div><div class="panel-title">${esc(rec.title)}</div><div class="section-sub mono">${esc(rec.id)} · ${esc(kLabel(rec.kind))} · ${esc(rec.path)}${rec.contentSha256 ? ` · ${esc(String(rec.contentSha256).slice(0, 10))}` : ''}</div></div>
 <div class="inline-actions">${freshPill(rec.freshnessStatus)}<span class="pill">untrusted</span><button class="btn btn-sm" data-action="kb-local-promote-fill" data-record-id="${esc(rec.id)}">↗ Promote</button><button class="btn btn-sm" data-action="kb-local-reader-close">✕</button></div></div>
-<div class="panel-body">${clashHtml}${ents.length ? `<div class="inline-actions" style="flex-wrap:wrap;gap:6px;margin-bottom:6px">${entityChips(ents)}</div>` : ''}
-${rels.length ? `<div class="section-sub mono" style="margin-bottom:6px">${rels.map((x) => `${esc(x.from)} —[${esc(x.rel)}]→ ${esc(x.to)}`).join('<br />')}</div>` : ''}
-${backlinks.length ? `<div class="inline-actions" style="flex-wrap:wrap;gap:6px;margin-bottom:6px"><span class="kpi-label">Backlinks:</span>${backlinks.slice(0, 12).map((b) => `<button class="btn btn-sm" data-action="kb-local-read" data-record-id="${esc(b.id)}" title="${esc(`${b.title}${b.idfScore ? ` · IDF ${b.idfScore}` : ''}${b.sharedFiles?.length ? ` · файлы: ${b.sharedFiles.join(', ')}` : ''}`)}">${b.derivedFrom ? '★ ' : ''}${esc(b.id)}</button>`).join('')}</div>` : ''}
-<pre class="mono" style="margin:0;padding:10px;max-height:320px;overflow:auto;white-space:pre-wrap;font-size:12px">${esc(r.content || '')}</pre>${r.truncated ? '<div class="section-sub">Показаны первые 64 КиБ.</div>' : ''}</div></div>`;
+<div class="panel-body">${clashHtml}${ents.length ? `<div class="inline-actions u-wrap u-gap-2 u-mb-2">${entityChips(ents)}</div>` : ''}
+${rels.length ? `<div class="section-sub mono u-mb-2">${rels.map((x) => `${esc(x.from)} —[${esc(x.rel)}]→ ${esc(x.to)}`).join('<br />')}</div>` : ''}
+${backlinks.length ? `<div class="inline-actions u-wrap u-gap-2 u-mb-2"><span class="kpi-label">Backlinks:</span>${backlinks.slice(0, 12).map((b) => `<button class="btn btn-sm" data-action="kb-local-read" data-record-id="${esc(b.id)}" title="${esc(`${b.title}${b.idfScore ? ` · IDF ${b.idfScore}` : ''}${b.sharedFiles?.length ? ` · файлы: ${b.sharedFiles.join(', ')}` : ''}`)}">${b.derivedFrom ? '★ ' : ''}${esc(b.id)}</button>`).join('')}</div>` : ''}
+<pre class="mono u-pre-box">${esc(r.content || '')}</pre>${r.truncated ? '<div class="section-sub">Показаны первые 64 КиБ.</div>' : ''}</div></div>`;
 }
 
 export function renderLocalKbSecondBrainPanel(loc = {}, state = {}) {
@@ -52,9 +52,9 @@ export function renderLocalKbSecondBrainPanel(loc = {}, state = {}) {
   const clashPill = clashTotal > 0 ? `<span class="pill pill-warn">Конфликтов: ${fmtNum(clashTotal)}${clashTrunc ? '+' : ''}</span>` : '';
   return `<div class="panel" data-kb-brain-panel="local">
 <div class="panel-head"><div><div class="panel-title">Второй мозг · Граф и свежесть KB2</div><div class="section-sub">Покрытие: <b>${esc(g.coveragePct ?? 0)}%</b> · Сирот: <b>${fmtNum(g.orphanCount || 0)}</b> · Узлов: <b>${fmtNum(g.entitiesCount || 0)}</b> · Связей: <b>${fmtNum(g.relationsCount || 0)}</b> · Пересмотр: <span class="mono">${esc(f.nextRecheckUtc ? String(f.nextRecheckUtc).slice(0, 10) : '—')}</span></div></div><div class="inline-actions">${clashPill}${freshBadge}</div></div>
-<div class="panel-body">${top.length ? `<div class="inline-actions" style="flex-wrap:wrap;gap:6px;margin-bottom:8px">${entityChips(top, true)}</div>` : ''}
-<div class="inline-actions" style="flex-wrap:wrap;gap:6px;margin-bottom:8px"><input class="input" style="flex:1;min-width:180px" id="kb-local-filter" placeholder="Фильтр записей..." value="${esc(state.kbLocalFilter || '')}" /><button class="btn btn-sm" data-action="kb-local-filter-apply">Найти</button>${chips}</div>
-<div class="table-wrap" style="max-height:280px;overflow:auto"><table class="cc-table"><thead><tr><th>Запись</th><th>Тип</th><th>Свежесть</th><th>Граф</th><th></th></tr></thead><tbody>
+<div class="panel-body">${top.length ? `<div class="inline-actions u-wrap u-gap-2 u-mb-2">${entityChips(top, true)}</div>` : ''}
+<div class="inline-actions u-wrap u-gap-2 u-mb-2"><input class="input u-flex-200" id="kb-local-filter" placeholder="Фильтр записей..." value="${esc(state.kbLocalFilter || '')}" /><button class="btn btn-sm" data-action="kb-local-filter-apply">Найти</button>${chips}</div>
+<div class="table-wrap u-scroll-y-lg"><table class="cc-table"><thead><tr><th>Запись</th><th>Тип</th><th>Свежесть</th><th>Граф</th><th></th></tr></thead><tbody>
 ${filtered.length ? filtered.map((r) => `<tr><td><b>${esc(r.title)}</b><div class="section-sub mono">${esc(r.id)}</div></td><td><span class="pill">${esc(kLabel(r.kind))}</span></td><td>${freshPill(r.freshnessStatus)}</td><td class="mono section-sub">${fmtNum(r.entitiesCount || 0)}/${fmtNum(r.relationsCount || 0)}</td><td><button class="btn btn-sm ${activeId === r.id ? 'btn-primary' : ''}" data-action="kb-local-read" data-record-id="${esc(r.id)}">Открыть</button></td></tr>`).join('') : '<tr><td colspan="5" class="section-sub">Ничего не найдено.</td></tr>'}
 </tbody></table></div>${renderReader(state.kbLocalReader, state.kbLocalReaderLoading, state.kbLocalReaderError)}</div></div>`;
 }
