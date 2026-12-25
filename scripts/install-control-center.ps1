@@ -299,6 +299,8 @@ try {
 $itemsToCopy = @(
     'plugin.json',
     'mcp_config.json',
+    'hooks.json',
+    'rules',
     'package.json',
     'package-lock.json',
     'capabilities.json',

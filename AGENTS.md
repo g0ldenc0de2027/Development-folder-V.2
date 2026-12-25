@@ -28,6 +28,7 @@
 - Не объявляй проверку успешной, если она пропущена, неприменима или завершилась с ошибкой.
 - Перед PR запусти docs/github-workflow.md команды. CI запускается на каждом PR без path filters.
 - Не помещай секреты, реальные пользовательские данные, локальные базы и абсолютные личные пути в Git.
+- Автофиксация в Журнале улучшений (`T-540`): локальные `L1`-фиксы записывай через `app_improvement_journal_action(action="record_fast_fix")` (или `node control-center/scripts/improvement-journal-cli.mjs record-fast-fix`), а находки cross-review/аудитов (`WorkBuddy`/`Codex`/`MiMo`/`DeepSeek`/`ZCode`/`Qoder`) — через `import_audit_findings` (или `import-audit --vendor <v> --model <m> --stdin`). Сбои `quality-gate` и тестовых команд пишутся автоматически и закрываются через `record_fix_outcome`.
 - Новые зависимости должны иметь проверенный источник, поддерживаемую версию, lockfile и обоснование; предпочтительны security updates.
 
 ## Очистка собственных временных артефактов

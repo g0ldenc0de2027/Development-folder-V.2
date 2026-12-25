@@ -103,6 +103,7 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
     'src/ui/app.mjs',
     'scripts/build-ui.mjs',
     'scripts/todo-cli.mjs',
+    'scripts/improvement-journal-cli.mjs',
     'scripts/install-fleet-mcp.mjs',
     'scripts/zcode-cli.mjs',
     'design-system/generate.mjs',

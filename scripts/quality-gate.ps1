@@ -957,8 +957,56 @@ console.log(`DESIGN-ENGINE-SELF-GATE=PASS cssBytes=${cssBytes} schemes=18 templa
     Write-Output 'NOT COVERED: template baseline has no selected product stack; Control Center, Desktop, and Orchestrator Node contours are covered by their own test/build gates.'
 }
 catch {
-    [Console]::Error.WriteLine('QUALITY-GATE=FAIL: ' + $_.Exception.Message)
+    $gateFailureMessage = $_.Exception.Message
+    [Console]::Error.WriteLine('QUALITY-GATE=FAIL: ' + $gateFailureMessage)
     $gateExit = 1
+    if ($env:DF_SKIP_JOURNAL_HOOK -ne '1' -and $env:CI -ne 'true') {
+        try {
+            $tempPrefix = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+            $customTempPrefix = if ($temporaryBaseRoot) { [IO.Path]::GetFullPath($temporaryBaseRoot).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar } else { '' }
+            $resolvedRepo = if ($repoRoot) { [IO.Path]::GetFullPath($repoRoot) } else { '' }
+            $isTempRepo = $resolvedRepo -and (
+                $resolvedRepo.StartsWith($tempPrefix, [StringComparison]::OrdinalIgnoreCase) -or
+                ($customTempPrefix -and $resolvedRepo.StartsWith($customTempPrefix, [StringComparison]::OrdinalIgnoreCase))
+            )
+            $journalDataDir = if ($env:DF_CONTROL_DATA_DIR) {
+                $env:DF_CONTROL_DATA_DIR
+            } elseif ($env:PLUGIN_DATA) {
+                $env:PLUGIN_DATA
+            } else {
+                $candData = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.gemini\antigravity\plugin_data\df-control-center'
+                if (Test-Path -LiteralPath $candData -PathType Container) { $candData } else { '' }
+            }
+            $journalCli = if ($resolvedRepo) { Join-Path $resolvedRepo 'control-center/scripts/improvement-journal-cli.mjs' } else { '' }
+            if (-not $isTempRepo -and $journalDataDir -and $journalCli -and (Test-Path -LiteralPath $journalCli -PathType Leaf)) {
+                $nodeBin = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($null -ne $nodeBin) {
+                    $msgB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$gateFailureMessage))
+                    $psi = [Diagnostics.ProcessStartInfo]::new($nodeBin.Source)
+                    $psi.UseShellExecute = $false
+                    $psi.CreateNoWindow = $true
+                    $psi.RedirectStandardOutput = $true
+                    $psi.RedirectStandardError = $true
+                    foreach ($arg in @($journalCli, 'record-gate-failure', '--data-dir', $journalDataDir, '--gate', 'quality-gate', '--project-id', 'v2:main', '--message-b64', $msgB64)) {
+                        [void]$psi.ArgumentList.Add($arg)
+                    }
+                    $proc = [Diagnostics.Process]::Start($psi)
+                    if ($null -ne $proc) {
+                        $null = $proc.StandardOutput.ReadToEndAsync()
+                        $null = $proc.StandardError.ReadToEndAsync()
+                        if (-not $proc.WaitForExit(8000)) {
+                            try { $proc.Kill($true) } catch { $null = $_ }
+                        }
+                        $proc.Dispose()
+                    }
+                }
+            }
+        } catch {
+            if ($env:DF_JOURNAL_HOOK_DEBUG -eq '1') {
+                [Console]::Error.WriteLine('[journal-hook] ' + $_.Exception.Message)
+            }
+        }
+    }
 }
 finally {
     if ($temporaryRootCreated) {
