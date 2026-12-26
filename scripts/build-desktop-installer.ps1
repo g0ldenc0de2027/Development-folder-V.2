@@ -122,7 +122,7 @@ try {
                 }
             }
             if (Test-Path -LiteralPath $ccDesignSystemDir -PathType Container) {
-                foreach ($item in @(Get-ChildItem -LiteralPath $ccDesignSystemDir -Recurse -File -ErrorAction SilentlyContinue)) {
+                foreach ($item in @(Get-ChildItem -LiteralPath $ccDesignSystemDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/]design-system[\\/]dist[\\/]' })) {
                     $watchedUiInputs.Add($item)
                 }
             }
@@ -137,10 +137,17 @@ try {
             $prevNpmPy = $env:npm_config_python
             Remove-Item Env:npm_config_python -ErrorAction SilentlyContinue
             try {
-                & npm --prefix $ccRoot run ds:generate | Out-Host
-                if ($LASTEXITCODE -ne 0) { throw "INSTALLER_DS_GENERATE_FAILED:$LASTEXITCODE" }
-                & npm --prefix $ccRoot run build | Out-Host
-                if ($LASTEXITCODE -ne 0) { throw "INSTALLER_UI_BUILD_FAILED:$LASTEXITCODE" }
+                if ($Json) {
+                    & npm --prefix $ccRoot run ds:generate 2>&1 | ForEach-Object { [Console]::Error.WriteLine($_) }
+                    if ($LASTEXITCODE -ne 0) { throw "INSTALLER_DS_GENERATE_FAILED:$LASTEXITCODE" }
+                    & npm --prefix $ccRoot run build 2>&1 | ForEach-Object { [Console]::Error.WriteLine($_) }
+                    if ($LASTEXITCODE -ne 0) { throw "INSTALLER_UI_BUILD_FAILED:$LASTEXITCODE" }
+                } else {
+                    & npm --prefix $ccRoot run ds:generate | Out-Host
+                    if ($LASTEXITCODE -ne 0) { throw "INSTALLER_DS_GENERATE_FAILED:$LASTEXITCODE" }
+                    & npm --prefix $ccRoot run build | Out-Host
+                    if ($LASTEXITCODE -ne 0) { throw "INSTALLER_UI_BUILD_FAILED:$LASTEXITCODE" }
+                }
             } finally {
                 if ($null -ne $prevNpmPy) { $env:npm_config_python = $prevNpmPy }
             }
