@@ -294,6 +294,73 @@ export async function handleAppClickMiscAction(action, btn, ev, deps = {}) {
     render();
     return true;
   }
+  if (action === 'ds-v3-vg-preset') {
+    const isSlop = btn.dataset.preset === 'slop';
+    state.dsV3VgHtml = isSlop
+      ? '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;font-size:16px}.wide{width:920px}.tiny{width:20px;height:20px}</style></head><body><div class="wide"><p>TODO: replace draft copy</p><button class="btn-primary tiny">A</button><button class="btn-primary tiny">B</button></div></body></html>'
+      : '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;font-family:sans-serif;font-size:16px}main{padding:24px}h1{font-size:44px;margin:0 0 12px}.btn-primary{display:inline-block;padding:12px 20px;min-height:44px;border:1px solid currentColor}.btn-primary:focus{outline:2px solid currentColor}</style></head><body><main><h1>Соберите бренд из одного кода</h1><p>Шесть форматов без шаблонов.</p><button class="btn-primary" type="button">Запустить проверку</button></main></body></html>';
+    state.dsV3VgReport = null;
+    state.dsV3BlindReview = null;
+    render();
+    return true;
+  }
+  if (action === 'ds-v3-run-vg') {
+    const getEl = (id) => (typeof document === 'object' && document?.getElementById ? document.getElementById(id) : null);
+    const htmlSnippet = getEl('ds-v3-vg-html')?.value ?? state.dsV3VgHtml ?? '';
+    const matrixMode = getEl('ds-v3-vg-matrix')?.value || state.dsV3VgMatrix || 'quick';
+    state.dsV3VgHtml = htmlSnippet;
+    state.dsV3VgMatrix = matrixMode;
+    const reqSeq = (Number(state.dsV3VgReqSeq || 0) + 1);
+    state.dsV3VgReqSeq = reqSeq;
+    state.dsV3BlindReview = null;
+    const res = await transport.callTool('app_design_system_action', {
+      action: 'run_visual_gate_v2',
+      htmlSnippet,
+      matrixMode,
+      surfaceMode: state.dsV3SurfaceMode || 'persuade',
+      modality: state.dsV3Modality || 'website',
+    });
+    if (state.dsV3VgReqSeq !== reqSeq) return true;
+    const s = res?.structuredContent ?? res;
+    if (res?.isError === true || s?.error) {
+      state.dsV3VgReport = s?.status ? s : null;
+      state.dsV3BlindReview = null;
+      addToast(String(s?.error || s?.message || 'Ошибка Visual Gate v2').slice(0, 120), 'err');
+      render();
+      return true;
+    }
+    state.dsV3VgReport = s;
+    state.dsV3BlindReview = null;
+    addToast(`CDP Visual Gate v2: ${s?.status || 'DONE'} (${s?.score ?? '—'}/100)`, s?.status === 'PASS' ? 'ok' : 'err');
+    render();
+    return true;
+  }
+  if (action === 'ds-v3-blind-review') {
+    const visualReport = state.dsV3VgReport;
+    const reviewerProvider = document.getElementById('ds-v3-reviewer-provider')?.value || state.dsV3ReviewerProvider || 'workbuddy';
+    state.dsV3ReviewerProvider = reviewerProvider;
+    if (!visualReport) {
+      addToast('Сначала запустите CDP-проверку', 'err');
+      return true;
+    }
+    const res = await transport.callTool('app_design_system_action', {
+      action: 'run_blind_finish_review',
+      visualReport,
+      reviewerProvider,
+      reviewerRole: 'finish-reviewer',
+      surfaceMode: state.dsV3SurfaceMode || 'persuade',
+      modality: state.dsV3Modality || 'website',
+    });
+    const s = res?.structuredContent ?? res;
+    state.dsV3BlindReview = s;
+    if (res?.isError === true || s?.ok === false) {
+      addToast(String(s?.error || s?.status || 'Слепой ревьюер недоступен').slice(0, 120), 'err');
+    } else {
+      addToast(`Вердикт ${reviewerProvider}: ${s?.verdict?.verdict || 'DONE'}`);
+    }
+    render();
+    return true;
+  }
 
   // Project analytics & plan actions
   if (action === 'open-project-analytics') {

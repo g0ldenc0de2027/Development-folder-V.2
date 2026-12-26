@@ -49,6 +49,7 @@ const READ_ACTIONS_BY_TOOL = Object.freeze({
     'lint_copy',
     'get_context_slice',
     'get_studio_v3_status',
+    'get_visual_gate_v2_status',
   ]),
   app_mimo_desktop_gateway: Object.freeze(['contacts', 'reply']),
   app_kb_action: Object.freeze(['recall', 'reflect', 'local_read', 'graph', 'radar', 'brief', 'contradiction_check', 'vault_inspect', 'vault_discover', 'inbox_list']),
