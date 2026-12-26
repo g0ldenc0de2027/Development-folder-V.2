@@ -322,15 +322,22 @@ function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INS
     let stdout = '';
     let stderr = '';
     let settled = false;
-    let guardTriggered = false;
+    let forcedTermination = null;
+    let waitingForTaskkill = false;
+    let timer = null;
     const finish = (res) => {
       if (settled) return;
       settled = true;
       resolve(res);
     };
     const killTree = (reasonText, exitCode) => {
+      if (forcedTermination) return;
+      forcedTermination = { reasonText, exitCode };
+      if (timer) clearTimeout(timer);
       if (process.platform === 'win32' && child.pid) {
+        waitingForTaskkill = true;
         execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 4000 }, () => {
+          waitingForTaskkill = false;
           finish({ ok: false, stdout, stderr: reasonText, exitCode });
         });
       } else {
@@ -346,16 +353,14 @@ function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INS
       shell: false,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       killTree(stderr ? `TIMEOUT: ${stderr.slice(0, 120)}` : 'TIMEOUT', 124);
     }, timeoutMs);
     child.stdout?.on('data', (chunk) => {
       if (stdout.length < 262144) stdout += String(chunk);
-      if (!guardTriggered && checkLoop) {
+      if (!forcedTermination && checkLoop) {
         const tripReason = checkLoop(chunk);
         if (tripReason) {
-          guardTriggered = true;
-          clearTimeout(timer);
           killTree(`LOOP_GUARD: ${tripReason}`, 125);
         }
       }
@@ -365,11 +370,21 @@ function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INS
       if (err?.code !== 'EPIPE' && !stderr) stderr = err?.message || 'STDIN_ERROR';
     });
     child.on('error', (err) => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
+      if (forcedTermination) {
+        if (waitingForTaskkill) return;
+        finish({ ok: false, stdout, stderr: forcedTermination.reasonText, exitCode: forcedTermination.exitCode });
+        return;
+      }
       finish({ ok: false, stdout, stderr: err?.message || 'SPAWN_ERROR', exitCode: 127 });
     });
     child.on('close', (code) => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
+      if (forcedTermination) {
+        if (waitingForTaskkill) return;
+        finish({ ok: false, stdout, stderr: forcedTermination.reasonText, exitCode: forcedTermination.exitCode });
+        return;
+      }
       finish({ ok: code === 0, stdout, stderr, exitCode: typeof code === 'number' ? code : 1 });
     });
     if (stdin) child.stdin?.write(stdin, 'utf8');

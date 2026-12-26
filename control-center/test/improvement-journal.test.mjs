@@ -631,6 +631,18 @@ test('T-563: MiMo invocation sets loopGuard & defaultCliExecutor kills runaway N
   assert.equal(actorRes.exitCode, 125);
   assert.match(actorRes.stderr, /LOOP_GUARD:.*forbidden_subagent_spawn/);
 
+  // 2b. Immediate-exit race: close(1) firing before taskkill callback must NOT clobber exitCode 125
+  const raceRes = await defaultCliExecutor({
+    cmd: process.execPath,
+    args: ['-e', `process.stdout.write(${JSON.stringify(JSON.stringify({ type: 'tool_use', part: { tool: 'actor', state: { input: { operation: { action: 'spawn' } } } } }) + '\n')}, () => process.exit(1));`],
+    stdin: '',
+    closeStdin: true,
+    loopGuard: inv.loopGuard,
+  }, { timeoutMs: 12000 });
+  assert.equal(raceRes.ok, false);
+  assert.equal(raceRes.exitCode, 125);
+  assert.match(raceRes.stderr, /LOOP_GUARD:.*forbidden_subagent_spawn/);
+
   // 3. Exceeding maxSteps (step_finish x8) -> killed immediately with exitCode 125
   const stepsRes = await defaultCliExecutor(makeEmitter(Array.from({ length: 9 }, () => ({
     type: 'step_finish', part: { reason: 'tool-calls' },
@@ -638,6 +650,18 @@ test('T-563: MiMo invocation sets loopGuard & defaultCliExecutor kills runaway N
   assert.equal(stepsRes.ok, false);
   assert.equal(stepsRes.exitCode, 125);
   assert.match(stepsRes.stderr, /LOOP_GUARD:.*max_steps_exceeded/);
+
+  // 3b. TIMEOUT under taskkill must preserve exitCode 124 and TIMEOUT stderr
+  const timeoutRes = await defaultCliExecutor({
+    cmd: process.execPath,
+    args: ['-e', 'setTimeout(() => {}, 15000);'],
+    stdin: '',
+    closeStdin: true,
+    loopGuard: inv.loopGuard,
+  }, { timeoutMs: 180 });
+  assert.equal(timeoutRes.ok, false);
+  assert.equal(timeoutRes.exitCode, 124);
+  assert.match(timeoutRes.stderr, /TIMEOUT/);
 
   // 4. runFleetPrompt maps exitCode 125 to CLI_LOOP_GUARD
   const fleetRes = await runFleetPrompt({
