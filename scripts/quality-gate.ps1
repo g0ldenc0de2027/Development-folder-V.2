@@ -9,11 +9,28 @@ param(
     [string]$TemporaryRoot = [System.IO.Path]::GetTempPath(),
     [string]$ToolCacheRoot = [IO.Path]::Combine([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData), 'DevelopmentFolderV2', 'tools'),
     [ValidateRange(1, 16)][int]$MaxParallel = [Math]::Min(8, [Math]::Max(1, [Environment]::ProcessorCount)),
+    [ValidateRange(0, 16)][int]$SuiteShardIndex = 0,
+    [ValidateRange(1, 16)][int]$SuiteShardTotal = 1,
+    [switch]$SuitesOnly,
+    [switch]$SkipRegressionSuites,
     [switch]$ObserveFirstGoTest
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if ($SuitesOnly -and $SkipRegressionSuites) {
+    throw 'QUALITY-GATE: -SuitesOnly and -SkipRegressionSuites are mutually exclusive'
+}
+if ($SkipRegressionSuites -and $SuiteShardTotal -gt 1) {
+    throw 'QUALITY-GATE: -SkipRegressionSuites cannot be combined with -SuiteShardTotal > 1'
+}
+if ($SuiteShardTotal -gt 1 -and ($SuiteShardIndex -lt 1 -or $SuiteShardIndex -gt $SuiteShardTotal)) {
+    throw "QUALITY-GATE: SuiteShardIndex ($SuiteShardIndex) must be within 1..$SuiteShardTotal"
+}
+if ($SuiteShardTotal -eq 1 -and $SuiteShardIndex -notin @(0, 1)) {
+    throw "QUALITY-GATE: SuiteShardIndex ($SuiteShardIndex) must be 0 or 1 when SuiteShardTotal is 1"
+}
 
 $repoRoot = if ([string]::IsNullOrWhiteSpace($RepositoryRoot)) {
     (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -502,6 +519,26 @@ function Invoke-RegressionSuitePool {
     Write-Output ("PASS: all {0} parallel regression suites passed (workers={1}; wall={2:N1}s)" -f $Suites.Count, $Concurrency, $poolStopwatch.Elapsed.TotalSeconds)
 }
 
+function Select-RegressionSuiteShard {
+    param(
+        [Parameter(Mandatory)][object[]]$Suites,
+        [Parameter(Mandatory)][ValidateRange(1, 16)][int]$ShardIndex,
+        [Parameter(Mandatory)][ValidateRange(1, 16)][int]$ShardTotal
+    )
+    if ($ShardIndex -gt $ShardTotal) {
+        throw "QUALITY-GATE: ShardIndex ($ShardIndex) must be <= ShardTotal ($ShardTotal)"
+    }
+    $selected = [Collections.Generic.List[object]]::new()
+    for ($i = 0; $i -lt $Suites.Count; $i++) {
+        $round = [int][Math]::Floor($i / $ShardTotal)
+        $slot = if (($round % 2) -eq 0) { $i % $ShardTotal } else { ($ShardTotal - 1) - ($i % $ShardTotal) }
+        if (($slot + 1) -eq $ShardIndex) {
+            $selected.Add($Suites[$i])
+        }
+    }
+    return @($selected)
+}
+
 try {
     $null = Get-Command git -ErrorAction Stop
     Assert-TemporaryRootOutsideRepository
@@ -523,6 +560,7 @@ try {
     Import-Module (Join-Path $PSScriptRoot 'lib/GitIdentity.psm1') -Force
     $null = Assert-GitWorktreeEnvironment -RepositoryRoot $repoRoot -HookContext
 
+    $pwsh = (Get-Command pwsh -ErrorAction Stop).Source
     Write-Output 'QUALITY-GATE: validating configuration and PowerShell syntax'
     $configRoot = Join-Path $repoRoot 'config'
     $jsonFiles = @(Get-ChildItem -LiteralPath $configRoot -Filter '*.json' -File -Recurse | Sort-Object FullName)
@@ -555,6 +593,8 @@ try {
     }
     Write-Output ("PASS: JSON manifests and {0} PowerShell files parsed" -f $scriptFiles.Count)
     $gateChecks.Add(@{ name = 'ps-syntax'; status = 'PASS'; required = $true })
+
+    if (-not $SuitesOnly) {
 
     $gitBinDir = Split-Path -Parent (Split-Path -Parent (Get-Command git).Source)
     $shExe = Join-Path $gitBinDir 'bin/sh.exe'
@@ -667,7 +707,6 @@ try {
     Write-Output ("QUALITY-GATE-TIMING: stage=zero-escape-static ms={0}" -f $swStage.ElapsedMilliseconds)
 
     Write-Output 'QUALITY-GATE: running regression checks'
-    $pwsh = (Get-Command pwsh -ErrorAction Stop).Source
     & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'tests/quality-gate-regressions.ps1') -TempRoot $temporaryRoot
     $testExit = $LASTEXITCODE
     if ($testExit -ne 0) {
@@ -682,18 +721,17 @@ try {
     & $pwsh -NoLogo -NoProfile -File (Join-Path $repoRoot 'scripts/kb.ps1') check
     if ($LASTEXITCODE -ne 0) { throw 'Knowledge integrity check failed' }
     $gateChecks.Add(@{ name = 'kb-check'; status = 'PASS'; required = $true })
+    }
 
-    $manifest = Get-Content -LiteralPath (Join-Path $repoRoot 'config/security/tools.json') -Raw | ConvertFrom-Json
-    $actionlint = Get-PinnedExecutable -Tool $manifest.tools.actionlint -Name 'actionlint' -CacheRoot $toolCacheRoot
-    $gitleaks = Get-PinnedExecutable -Tool $manifest.tools.gitleaks -Name 'gitleaks' -CacheRoot $toolCacheRoot
-    $gitleaksArchive = Join-Path (Join-Path $toolCacheRoot 'gitleaks') ($manifest.tools.gitleaks.sha256.ToLowerInvariant() + '.zip')
-
+    $manifest = $null
+    $actionlint = $null
+    $gitleaks = $null
+    $gitleaksArchive = ''
     $tempRootArgs = @('-TempRoot', $temporaryRoot)
-    $secretScanArgs = @('-GitleaksPath', $gitleaks, '-GitleaksArchivePath', $gitleaksArchive, '-TempRoot', $temporaryRoot)
     # Empirical Longest-Processing-Time-First (LPT) order (heavy suites first, keeping df-cli before kb-regressions).
     $parallelSuites = @(
         @{ Script = 'tests/df-cli-regressions.ps1'; Args = @() }
-        @{ Script = 'tests/git-object-secret-scan-regressions.ps1'; Args = $secretScanArgs }
+        @{ Script = 'tests/git-object-secret-scan-regressions.ps1'; Args = @() }
         @{ Script = 'tests/kb-regressions.ps1'; Args = $tempRootArgs }
         @{ Script = 'tests/task-worktree-regressions.ps1'; Args = $tempRootArgs; IsolateConsole = $true }
         @{ Script = 'tests/ide-cache-regressions.ps1'; Args = $tempRootArgs }
@@ -765,9 +803,42 @@ try {
             throw ('QUALITY-GATE: uncovered checks script(s): ' + ($uncoveredChecks -join ', '))
         }
     }
-    Write-Output ("QUALITY-GATE: running {0} regression suites (MaxParallel={1})" -f $parallelSuites.Count, $MaxParallel)
-    Invoke-RegressionSuitePool -PwshPath $pwsh -Suites $parallelSuites -Concurrency $MaxParallel -SuiteTempRoot $temporaryRoot -ReplaceTempRoot $temporaryRoot
-    $gateChecks.Add(@{ name = 'regression-suites'; status = 'PASS'; required = $true })
+    $selectedSuites = if ($SkipRegressionSuites) {
+        @()
+    } elseif ($SuiteShardTotal -gt 1) {
+        @(Select-RegressionSuiteShard -Suites $parallelSuites -ShardIndex $SuiteShardIndex -ShardTotal $SuiteShardTotal)
+    } else {
+        @($parallelSuites)
+    }
+    $needsSecretScanTool = @($selectedSuites | Where-Object { $_.Name -ceq 'git-object-secret-scan-regressions.ps1' }).Count -gt 0
+    # Always ensure pinned gitleaks exists in $toolCacheRoot (task-worktree-regressions pre-commit hooks invoke scan-git-objects.ps1).
+    $manifest = Get-Content -LiteralPath (Join-Path $repoRoot 'config/security/tools.json') -Raw | ConvertFrom-Json
+    $gitleaks = Get-PinnedExecutable -Tool $manifest.tools.gitleaks -Name 'gitleaks' -CacheRoot $toolCacheRoot
+    $gitleaksArchive = Join-Path (Join-Path $toolCacheRoot 'gitleaks') ($manifest.tools.gitleaks.sha256.ToLowerInvariant() + '.zip')
+    if ($SkipRegressionSuites) {
+        Write-Output 'QUALITY-GATE: regression suite pool delegated to sharded CI jobs (-SkipRegressionSuites)'
+    } else {
+        if ($selectedSuites.Count -eq 0) {
+            throw "QUALITY-GATE: shard $SuiteShardIndex/$SuiteShardTotal selected 0 suites"
+        }
+        if ($needsSecretScanTool) {
+            $secretScanArgs = @('-GitleaksPath', $gitleaks, '-GitleaksArchivePath', $gitleaksArchive, '-TempRoot', $temporaryRoot)
+            foreach ($s in $selectedSuites) {
+                if ($s.Name -ceq 'git-object-secret-scan-regressions.ps1') {
+                    $s.Args = $secretScanArgs
+                }
+            }
+        }
+        if ($SuiteShardTotal -gt 1) {
+            Write-Output ("QUALITY-GATE: running {0}/{1} regression suites (shard {2}/{3}; MaxParallel={4})" -f $selectedSuites.Count, $parallelSuites.Count, $SuiteShardIndex, $SuiteShardTotal, $MaxParallel)
+        } else {
+            Write-Output ("QUALITY-GATE: running {0} regression suites (MaxParallel={1})" -f $selectedSuites.Count, $MaxParallel)
+        }
+        Invoke-RegressionSuitePool -PwshPath $pwsh -Suites $selectedSuites -Concurrency $MaxParallel -SuiteTempRoot $temporaryRoot -ReplaceTempRoot $temporaryRoot
+        $gateChecks.Add(@{ name = 'regression-suites'; status = 'PASS'; required = $true })
+    }
+
+    if (-not $SuitesOnly) {
 
     $orchPkg = Join-Path $repoRoot 'orchestrator/package.json'
     $desktopPkg = Join-Path $repoRoot 'desktop/package.json'
@@ -850,6 +921,15 @@ console.log(`DESIGN-ENGINE-SELF-GATE=PASS cssBytes=${cssBytes} schemes=18 templa
     }
 
     Write-Output 'QUALITY-GATE: validating GitHub Actions workflow'
+    if ($null -eq $manifest) {
+        $manifest = Get-Content -LiteralPath (Join-Path $repoRoot 'config/security/tools.json') -Raw | ConvertFrom-Json
+    }
+    if ($null -eq $actionlint) {
+        $actionlint = Get-PinnedExecutable -Tool $manifest.tools.actionlint -Name 'actionlint' -CacheRoot $toolCacheRoot
+    }
+    if ($null -eq $gitleaks) {
+        throw 'QUALITY-GATE: gitleaks executable was not initialized'
+    }
     Invoke-NativeChecked -Executable $actionlint -Arguments @('-no-color') -Label 'actionlint'
     Write-Output 'PASS: actionlint'
     $gateChecks.Add(@{ name = 'actionlint'; status = 'PASS'; required = $true })
@@ -956,6 +1036,7 @@ console.log(`DESIGN-ENGINE-SELF-GATE=PASS cssBytes=${cssBytes} schemes=18 templa
     Invoke-NativeChecked -Executable (Get-Command git).Source -Arguments @('--no-pager','diff', '--check') -Label 'unstaged diff check'
     Invoke-NativeChecked -Executable (Get-Command git).Source -Arguments @('--no-pager','diff', '--cached', '--check') -Label 'staged diff check'
     $gateChecks.Add(@{ name = 'gitleaks-and-diff'; status = 'PASS'; required = $true })
+    }
 
     Import-Module (Join-Path $PSScriptRoot 'lib/StudioWorkflow.psm1') -Force
     $aggResult = Test-DfGateChecksAggregate -Checks @($gateChecks)

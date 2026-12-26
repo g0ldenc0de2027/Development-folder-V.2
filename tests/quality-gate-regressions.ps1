@@ -695,7 +695,7 @@ function Assert-PinnedDownloadGate([string]$Text) {
             throw 'Quality gate must not replace protected command resolution through a provider assignment'
         }
     }
-    $expectedGateScriptSha256 = '3E41803000A063B3186516441D26607F629D02404BE0BCEBD4E65CFE7903E24D'
+    $expectedGateScriptSha256 = 'E7A23851F6EEFC5A1D3757785ACAFE7A3E951C98C64F744FF0BCCED5C3DE0276'
     $normalizedGateScript = $Text -replace "`r`n", "`n"
     $actualGateScriptSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedGateScript)))
     if ($actualGateScriptSha256 -cne $expectedGateScriptSha256) {
@@ -1968,3 +1968,71 @@ if ($LASTEXITCODE -ne 0 -or $v2Json.status -cne 'pass' -or $v2Json.adr01.autonom
     throw 'T-430: verify-v2-readiness.ps1 must pass and keep v2.0 extensions honestly DRAFT / NOT READY'
 }
 Write-Output 'PASS: T-430 LPT queue order, MaxParallel=8 scaling, and v2.0 fail-closed readiness gate verified'
+
+# T-562: Sharded Hosted CI quality-gate invariants (fail-closed flags, snake LPT partition, workflow aggregator)
+$qgScriptPath = Join-Path $repoRoot 'scripts/quality-gate.ps1'
+& $pwshExe -NoLogo -NoProfile -File $qgScriptPath -SuitesOnly -SkipRegressionSuites 2>&1 | Out-Null
+if ($LASTEXITCODE -eq 0) {
+    throw 'T-562: -SuitesOnly -SkipRegressionSuites must fail closed'
+}
+& $pwshExe -NoLogo -NoProfile -File $qgScriptPath -SuitesOnly -SuiteShardIndex 5 -SuiteShardTotal 4 2>&1 | Out-Null
+if ($LASTEXITCODE -eq 0) {
+    throw 'T-562: -SuiteShardIndex 5 -SuiteShardTotal 4 must fail closed'
+}
+& $pwshExe -NoLogo -NoProfile -File $qgScriptPath -SkipRegressionSuites -SuiteShardTotal 4 -SuiteShardIndex 1 2>&1 | Out-Null
+if ($LASTEXITCODE -eq 0) {
+    throw 'T-562: -SkipRegressionSuites with -SuiteShardTotal > 1 must fail closed'
+}
+
+$qgAst = [System.Management.Automation.Language.Parser]::ParseFile($qgScriptPath, [ref]$null, [ref]$null)
+$shardFnAst = $qgAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Select-RegressionSuiteShard' }, $true)
+if ($null -eq $shardFnAst) {
+    throw 'T-562: Select-RegressionSuiteShard helper missing from scripts/quality-gate.ps1'
+}
+$suiteMatches = [regex]::Matches($qualityGateSource, "@\{\s*Script\s*=\s*'tests/([^']+\.ps1)'")
+$allRegisteredSuites = @($suiteMatches | ForEach-Object { [pscustomobject]@{ Name = $_.Groups[1].Value } })
+if ($allRegisteredSuites.Count -lt 30) {
+    throw "T-562: expected >=30 registered suites, got $($allRegisteredSuites.Count)"
+}
+$shardScript = [scriptblock]::Create($shardFnAst.Extent.Text)
+. $shardScript
+$seenSuites = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+$top4Shards = @{}
+for ($shard = 1; $shard -le 4; $shard++) {
+    $part = @(Select-RegressionSuiteShard -Suites $allRegisteredSuites -ShardIndex $shard -ShardTotal 4)
+    if ($part.Count -lt 9 -or $part.Count -gt 10) {
+        throw "T-562: shard $shard/4 size $($part.Count) out of expected 9..10 range (total=$($allRegisteredSuites.Count))"
+    }
+    foreach ($item in $part) {
+        if (-not $seenSuites.Add($item.Name)) {
+            throw "T-562: duplicate suite $($item.Name) across shards"
+        }
+        for ($t = 0; $t -lt 4; $t++) {
+            if ($item.Name -ceq $allRegisteredSuites[$t].Name) {
+                $top4Shards[$shard] = $item.Name
+            }
+        }
+    }
+}
+if ($seenSuites.Count -ne $allRegisteredSuites.Count) {
+    throw "T-562: shard union ($($seenSuites.Count)) != total suites ($($allRegisteredSuites.Count))"
+}
+if ($top4Shards.Count -ne 4) {
+    throw "T-562: top 4 heaviest suites must map to 4 distinct shards (got $($top4Shards.Count))"
+}
+if (
+    $qgWorkflowText -notmatch '(?m)^  quality-gate-core:\s*$' -or
+    -not $qgWorkflowText.Contains("'-SkipRegressionSuites'") -or
+    $qgWorkflowText -notmatch '(?m)^  quality-gate-suites:\s*$' -or
+    $qgWorkflowText -notmatch 'shard:\s*\[1,\s*2,\s*3,\s*4\]' -or
+    -not $qgWorkflowText.Contains("'-SuitesOnly'") -or
+    -not $qgWorkflowText.Contains("'-SuiteShardTotal', '4'") -or
+    $qgWorkflowText -notmatch '(?m)^  quality-gate:\s*$' -or
+    $qgWorkflowText -notmatch 'needs:\s*\[quality-gate-core,\s*quality-gate-suites\]' -or
+    -not $qgWorkflowText.Contains('CORE_RESULT:') -or
+    -not $qgWorkflowText.Contains('SUITES_RESULT:') -or
+    -not $qgWorkflowText.Contains('PR_HEAD_SHA: $env:PR_HEAD_SHA')
+) {
+    throw 'T-562: quality-gate.yml sharding topology or aggregator contract is incomplete'
+}
+Write-Output ("PASS: T-562 4-shard LPT partition ({0} suites, disjoint+exhaustive, top-4 spread) and workflow aggregator verified" -f $allRegisteredSuites.Count)

@@ -23,10 +23,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  quality-gate:
-    name: quality-gate
+  quality-gate-core:
+    name: quality-gate-core
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -193,14 +193,147 @@ jobs:
             }
           }
 
-          $firstGoArgs = @()
+          $firstGoArgs = @('-SkipRegressionSuites')
           if ("${{ github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && toJSON(inputs.observe_first_go_test) == 'true' && 'observe' || 'normal' }}" -ceq 'observe') {
-            $firstGoArgs = @('-ObserveFirstGoTest')
+            $firstGoArgs += '-ObserveFirstGoTest'
           }
           & $pwshExecutable -NoLogo -NoProfile -File ./scripts/quality-gate.ps1 @firstGoArgs
           if ($LASTEXITCODE -ne 0) {
             throw "quality-gate.ps1 failed with exit code $LASTEXITCODE"
           }
+
+  quality-gate-suites:
+    name: quality-gate-suites (${{ matrix.shard }}/4)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout exact event revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select project Node
+        shell: pwsh
+        run: ./scripts/github/select-ci-node.ps1 target
+
+      - name: Verify target Node and SQLite
+        shell: pwsh
+        run: node scripts/verify-ci-node.mjs target
+
+      - name: Install and verify pinned PowerShell
+        id: install_pwsh
+        shell: pwsh
+        run: |
+          $runtimePolicy = Get-Content -LiteralPath config/runtime-support.json -Raw | ConvertFrom-Json
+          $ciPowerShell = $runtimePolicy.ci.powerShell
+          Write-Output ("Runner bootstrap PowerShell={0}" -f $PSVersionTable.PSVersion)
+          $minimumVersion = [version]$runtimePolicy.powerShell.minimumVersion
+          $requiredVersion = [version]$ciPowerShell.version
+          $expectedAsset = "PowerShell-$($ciPowerShell.version)-win-x64.zip"
+          $expectedUrl = "https://github.com/PowerShell/PowerShell/releases/download/v$($ciPowerShell.version)/$expectedAsset"
+          if (
+            $requiredVersion -lt $minimumVersion -or
+            $requiredVersion.Major -ne [int]$runtimePolicy.powerShell.major -or
+            $requiredVersion.Minor -ne [int]$runtimePolicy.powerShell.minor -or
+            $ciPowerShell.asset -ne $expectedAsset -or
+            $ciPowerShell.downloadUrl -ne $expectedUrl -or
+            $ciPowerShell.sha256 -notmatch '^[0-9A-Fa-f]{64}$'
+          ) {
+            throw 'Pinned CI PowerShell policy is invalid or below the project minimum'
+          }
+
+          $archivePath = Join-Path $env:RUNNER_TEMP $ciPowerShell.asset
+          $installPath = Join-Path $env:RUNNER_TEMP "pwsh-$($ciPowerShell.version)-x64"
+          & ./scripts/github/download-ci-powershell.ps1 -Uri $ciPowerShell.downloadUrl -Destination $archivePath -Sha256 $ciPowerShell.sha256
+          Expand-Archive -LiteralPath $archivePath -DestinationPath $installPath -Force
+          $pwshExecutable = Join-Path $installPath 'pwsh.exe'
+          if (-not (Test-Path -LiteralPath $pwshExecutable -PathType Leaf)) {
+            throw 'Pinned PowerShell executable was not found in the verified archive'
+          }
+
+          $installedVersionText = (& $pwshExecutable -NoLogo -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' | Out-String).Trim()
+          $versionCheckExitCode = $LASTEXITCODE
+          if ($versionCheckExitCode -ne 0 -or [version]$installedVersionText -ne $requiredVersion) {
+            throw "Pinned PowerShell version verification failed; expected $requiredVersion, found $installedVersionText"
+          }
+          Write-Output ("Pinned CI PowerShell={0}; archive SHA-256 verified" -f $installedVersionText)
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $installPath -Encoding utf8
+          & $pwshExecutable -NoLogo -NoProfile -File ./scripts/verify-runtime.ps1 -Mode ci
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Run regression suite shard ${{ matrix.shard }}/4
+        if: ${{ !cancelled() && steps.install_pwsh.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $runtimePolicy = Get-Content -LiteralPath config/runtime-support.json -Raw | ConvertFrom-Json
+          $pwshExecutable = Join-Path $env:RUNNER_TEMP "pwsh-$($runtimePolicy.ci.powerShell.version)-x64/pwsh.exe"
+          if (-not (Test-Path -LiteralPath $pwshExecutable -PathType Leaf)) {
+            throw 'Pinned PowerShell executable is missing from RUNNER_TEMP'
+          }
+          $env:PATH = (Split-Path -Parent $pwshExecutable) + ';' + $env:PATH
+          & node (Join-Path $env:GITHUB_WORKSPACE 'control-center/design-system/generate.mjs') --check
+          if ($LASTEXITCODE -ne 0) {
+            & node (Join-Path $env:GITHUB_WORKSPACE 'control-center/design-system/generate.mjs')
+            if ($LASTEXITCODE -ne 0) {
+              throw "design-system generate failed with exit code $LASTEXITCODE"
+            }
+          }
+          $shardArgs = @('-SuitesOnly', '-SuiteShardIndex', '${{ matrix.shard }}', '-SuiteShardTotal', '4')
+          if ("${{ github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && toJSON(inputs.observe_first_go_test) == 'true' && 'observe' || 'normal' }}" -ceq 'observe') {
+            $shardArgs += '-ObserveFirstGoTest'
+          }
+          & $pwshExecutable -NoLogo -NoProfile -File ./scripts/quality-gate.ps1 @shardArgs
+          if ($LASTEXITCODE -ne 0) {
+            throw "quality-gate.ps1 shard ${{ matrix.shard }}/4 failed with exit code $LASTEXITCODE"
+          }
+
+  quality-gate:
+    name: quality-gate
+    runs-on: windows-2025
+    needs: [quality-gate-core, quality-gate-suites]
+    if: ${{ !cancelled() }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Verify all quality-gate shards passed
+        shell: pwsh
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_TEST_SHA: ${{ github.sha }}
+          CORE_RESULT: ${{ needs.quality-gate-core.result }}
+          SUITES_RESULT: ${{ needs.quality-gate-suites.result }}
+        run: |
+          if ($env:PR_HEAD_SHA) {
+            Write-Output "PR_HEAD_SHA: $env:PR_HEAD_SHA"
+            Write-Output "PR_BASE_SHA: $env:PR_BASE_SHA"
+            Write-Output "EVENT_TEST_SHA: $env:EVENT_TEST_SHA"
+            $summary = @"
+          ## Quality gate shard summary
+          - PR head SHA: $env:PR_HEAD_SHA
+          - PR base SHA: $env:PR_BASE_SHA
+          - Tested merge-result SHA: $env:EVENT_TEST_SHA
+          - quality-gate-core: $env:CORE_RESULT
+          - quality-gate-suites (1..4/4): $env:SUITES_RESULT
+          "@
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summary
+          }
+          Write-Output "quality-gate-core=$env:CORE_RESULT; quality-gate-suites=$env:SUITES_RESULT"
+          if ($env:CORE_RESULT -cne 'success' -or $env:SUITES_RESULT -cne 'success') {
+            throw "QUALITY-GATE-AGGREGATE=FAIL: core=$env:CORE_RESULT suites=$env:SUITES_RESULT"
+          }
+          Write-Output 'QUALITY-GATE-AGGREGATE=PASS'
 
   control-center-ci:
     name: control-center-ci
