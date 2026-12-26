@@ -361,6 +361,86 @@ export async function handleAppClickMiscAction(action, btn, ev, deps = {}) {
     render();
     return true;
   }
+  if (action === 'ds-v3-photo-compile') {
+    const getEl = (id) => (typeof document === 'object' && document?.getElementById ? document.getElementById(id) : null);
+    const photoSubject = getEl('ds-v3-photo-subject')?.value ?? state.dsV3PhotoSubject ?? '';
+    const photoPreset = getEl('ds-v3-photo-preset')?.value || state.dsV3PhotoPreset || 'editorial-studio-key';
+    const photoAspect = getEl('ds-v3-photo-aspect')?.value || state.dsV3PhotoAspect || '4:5';
+    state.dsV3PhotoSubject = photoSubject;
+    state.dsV3PhotoPreset = photoPreset;
+    state.dsV3PhotoAspect = photoAspect;
+    const res = await transport.callTool('app_design_system_action', {
+      action: 'compile_photo_prompt',
+      photoSubject,
+      photoPreset,
+      photoAspect,
+      dna: state.dsV3ActiveDna || undefined,
+    });
+    const s = res?.structuredContent ?? res;
+    if (res?.isError === true || s?.ok === false) {
+      addToast(String(s?.error || s?.message || 'Ошибка сборки Prompt-as-Code').slice(0, 120), 'err');
+      return true;
+    }
+    state.dsV3PhotoResult = s;
+    addToast(`Prompt-as-Code готов (${photoPreset}, ${photoAspect})`);
+    render();
+    return true;
+  }
+  if (action === 'ds-v3-logo-preset') {
+    const isBad = btn.dataset.preset === 'bad';
+    state.dsV3LogoSvg = isBad
+      ? '<svg xmlns="http://www.w3.org/2000/svg"><path d="M2 2L60 60" stroke="#111" stroke-width="0.5"/><rect x="1" y="1" width="10" height="10" fill="#e11"/><rect x="2" y="2" width="10" height="10" fill="#1e1"/><rect x="3" y="3" width="10" height="10" fill="#11e"/><rect x="4" y="4" width="10" height="10" fill="#ee1"/></svg>'
+      : '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="8" y="8" width="48" height="48" rx="8" fill="#11161C"/><path d="M22 42V22h12c7 0 11 4 11 10s-4 10-11 10H22z" fill="#F3F5F7"/></svg>';
+    state.dsV3LogoResult = null;
+    render();
+    return true;
+  }
+  if (action === 'ds-v3-logo-audit') {
+    const getEl = (id) => (typeof document === 'object' && document?.getElementById ? document.getElementById(id) : null);
+    const svgSource = getEl('ds-v3-logo-svg')?.value ?? state.dsV3LogoSvg ?? '';
+    state.dsV3LogoSvg = svgSource;
+    const res = await transport.callTool('app_design_system_action', {
+      action: 'audit_logo_svg',
+      svgSource,
+      brandName: state.dsV3ProjectId || 'brand',
+    });
+    const s = res?.structuredContent ?? res;
+    if (res?.isError === true || s?.error === 'LOGO_SVG_REQUIRED') {
+      state.dsV3LogoResult = s?.blockers ? s : null;
+      addToast(String(s?.error || s?.message || 'Ошибка аудита SVG').slice(0, 120), 'err');
+      render();
+      return true;
+    }
+    state.dsV3LogoResult = s;
+    addToast(`Аудит логотипа: ${s?.ok ? 'PASS' : 'FAIL'} (${s?.score ?? 0}/100)`, s?.ok ? 'ok' : 'err');
+    render();
+    return true;
+  }
+  if (action === 'ds-v3-social-build') {
+    const getEl = (id) => (typeof document === 'object' && document?.getElementById ? document.getElementById(id) : null);
+    const socialFormat = getEl('ds-v3-social-format')?.value || state.dsV3SocialFormat || 'ig_carousel';
+    const carouselParadigm = getEl('ds-v3-social-paradigm')?.value || state.dsV3SocialParadigm || 'specimen-journal';
+    const packTitle = getEl('ds-v3-social-title')?.value ?? state.dsV3SocialTitle ?? '';
+    state.dsV3SocialFormat = socialFormat;
+    state.dsV3SocialParadigm = carouselParadigm;
+    state.dsV3SocialTitle = packTitle;
+    const res = await transport.callTool('app_design_system_action', {
+      action: 'build_social_pack',
+      socialFormat,
+      carouselParadigm,
+      packTitle,
+      dna: state.dsV3ActiveDna || undefined,
+    });
+    const s = res?.structuredContent ?? res;
+    if (res?.isError === true || !s?.validation) {
+      addToast(String(s?.error || s?.message || 'Ошибка сборки пакета соцсетей').slice(0, 120), 'err');
+      return true;
+    }
+    state.dsV3SocialResult = s;
+    addToast(`Пакет ${socialFormat}: ${s?.ok ? 'PASS' : 'FAIL'} (${s?.validation?.score ?? 0}/100)`, s?.ok ? 'ok' : 'err');
+    render();
+    return true;
+  }
 
   // Project analytics & plan actions
   if (action === 'open-project-analytics') {

@@ -29,6 +29,19 @@ import {
   runBlindFinishReview,
   runCdpVisualGate,
 } from '../../design-system/cdp-visual-gate.mjs';
+import {
+  CAROUSEL_PARADIGMS_8,
+  LOGO_PARADIGMS,
+  PHOTO_STYLE_PRESETS,
+  SOCIAL_FORMATS,
+  auditLogoSvgCraft,
+  buildSocialSlidePack,
+  compilePhotoPromptSpec,
+} from '../../design-system/creative-studio-logic.mjs';
+import {
+  buildMediaDispatchPlan,
+  exportSocialPackArtifacts,
+} from '../../design-system/creative-studio-runner.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DS_ROOT = path.resolve(THIS_DIR, '..', '..', 'design-system');
@@ -88,6 +101,9 @@ export function createDesignSystemModule() {
                 'get_visual_gate_v2_status',
                 'run_visual_gate_v2',
                 'run_blind_finish_review',
+                'compile_photo_prompt',
+                'audit_logo_svg',
+                'build_social_pack',
               ],
             },
             findingId: { type: 'string', pattern: FINDING_ID.source, maxLength: 64 },
@@ -114,6 +130,16 @@ export function createDesignSystemModule() {
             visualReport: { type: 'object', additionalProperties: true },
             reviewerProvider: { type: 'string', enum: ['workbuddy', 'codex', 'kimi', 'deepseek', 'zcode', 'qoder', 'mimo'] },
             reviewerRole: { type: 'string', enum: ['finish-reviewer', 'motion-reviewer'] },
+            photoSubject: { type: 'string', maxLength: 600 },
+            photoPreset: { type: 'string', maxLength: 64 },
+            photoAspect: { type: 'string', enum: ['1:1', '4:5', '3:2', '16:9', '9:16'] },
+            mediaProvider: { type: 'string', enum: ['nano-banana', 'minimax-mmx', 'openai-image', 'flux-fal', 'comfyui-local'] },
+            svgSource: { type: 'string', maxLength: 32768 },
+            brandName: { type: 'string', maxLength: 80 },
+            socialFormat: { type: 'string', enum: ['ig_carousel', 'reels_cover', 'youtube_thumb', 'tg_vk_post', 'appstore_panorama', 'deck_16x9'] },
+            carouselParadigm: { type: 'string', maxLength: 64 },
+            packTitle: { type: 'string', maxLength: 140 },
+            slides: { type: 'array', maxItems: 12, items: { type: 'object', additionalProperties: true } },
             layer: { type: 'string', enum: ['primitive', 'semantic', 'component'] },
             category: { type: 'string', enum: ['foundation', 'input', 'feedback', 'navigation', 'data', 'ai-native'] },
             maturity: { type: 'string', enum: ['draft', 'experimental', 'candidate', 'stable', 'deprecated'] },
@@ -375,6 +401,40 @@ export function createDesignSystemModule() {
             return { action, doesNotDo: DOES_NOT_DO, ...review };
           }
 
+          if (action === 'compile_photo_prompt') {
+            const photoSpec = compilePhotoPromptSpec({
+              dna: args?.dna || null,
+              subject: args?.photoSubject || args?.query || '',
+              presetId: args?.photoPreset || 'editorial-studio-key',
+              aspect: args?.photoAspect || '4:5',
+              providerId: args?.mediaProvider || 'nano-banana',
+              locale: args?.locale || 'ru',
+              seed: args?.seed || '',
+            });
+            if (!photoSpec.ok) {
+              return { action, doesNotDo: DOES_NOT_DO, ...photoSpec };
+            }
+            const dispatchPlan = buildMediaDispatchPlan({ photoSpec });
+            return { action, doesNotDo: DOES_NOT_DO, ...photoSpec, dispatchPlan };
+          }
+
+          if (action === 'audit_logo_svg') {
+            const audit = auditLogoSvgCraft(args?.svgSource || '', { brandName: args?.brandName || '' });
+            return { action, doesNotDo: DOES_NOT_DO, ...audit };
+          }
+
+          if (action === 'build_social_pack') {
+            const pack = buildSocialSlidePack({
+              dna: args?.dna || null,
+              formatId: args?.socialFormat || 'ig_carousel',
+              paradigmId: args?.carouselParadigm || 'specimen-journal',
+              title: args?.packTitle || args?.query || '',
+              slides: args?.slides || [],
+              locale: args?.locale || 'ru',
+            });
+            return { action, doesNotDo: DOES_NOT_DO, ...pack, exportAvailable: typeof exportSocialPackArtifacts === 'function' };
+          }
+
           throw new Error(`UNSUPPORTED_DESIGN_SYSTEM_ACTION:${action}`);
         },
       },
@@ -478,6 +538,12 @@ export function createDesignSystemModule() {
           browserName: cdpBrowser.name,
           widthsQuick: 3,
           widthsFull: 8,
+        },
+        creativeWave3: {
+          photoPresets: PHOTO_STYLE_PRESETS,
+          logoParadigms: LOGO_PARADIGMS,
+          socialFormats: SOCIAL_FORMATS,
+          carouselParadigms: CAROUSEL_PARADIGMS_8,
         },
       };
       return {

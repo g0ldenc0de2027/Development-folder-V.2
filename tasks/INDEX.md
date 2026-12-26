@@ -486,3 +486,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-569 | done | T-569 — 100% ds:audit UI Coverage (app.mjs / app-helpers.mjs) & desktop/package-lock.json Sync | [T-569-ds-audit-100pct-and-desktop-lock.md](T-569-ds-audit-100pct-and-desktop-lock.md) |
 | T-570 | done | T-570 — DF Design Studio v3.0 Wave 1: Design DNA v2, Priority Resolver, Direction Dealer, Look Ledger, Steering & RU/EN Copy-Lint | [T-570-design-studio-v3-wave1-core.md](T-570-design-studio-v3-wave1-core.md) |
 | T-571 | done | T-571 — DF Design Studio v3.0 Wave 2: Live Chrome/Edge CDP Visual Gate v2 & Blind Cross-AI Finish Reviewer | [T-571-design-studio-v3-wave2-cdp-visual-gate.md](T-571-design-studio-v3-wave2-cdp-visual-gate.md) |
+| T-572 | done | T-572 — DF Design Studio v3.0 Wave 3: Photo Prompt-as-Code, Logo/SVG Craft & Social/App Store/Deck Factory | [T-572-design-studio-v3-wave3-multimodal-creative.md](T-572-design-studio-v3-wave3-multimodal-creative.md) |
