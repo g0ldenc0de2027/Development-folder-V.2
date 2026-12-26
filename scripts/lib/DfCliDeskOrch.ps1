@@ -125,7 +125,7 @@ switch ($commandKey) {
 
     'approve' {
         Import-Module (Join-Path $dfScriptsRoot 'lib/OperatorDesk.psm1') -Force
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('ConfirmStep2', 'Json') -ValueFlags @('DataRoot', 'ThreadId', 'GateType', 'Decision', 'OperationKey', 'TargetSha256', 'MsgId', 'PermitId', 'Rationale', 'OwnerDecisionsPath')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('ConfirmStep2', 'Json') -ValueFlags @('DataRoot', 'ProjectRoot', 'ThreadId', 'GateType', 'Decision', 'OperationKey', 'TargetSha256', 'MsgId', 'PermitId', 'Rationale', 'OwnerDecisionsPath')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         foreach ($req in @('ThreadId', 'GateType', 'OperationKey', 'TargetSha256')) {
             if (-not $parsed.Values.Contains($req)) { Fail "DF_APPROVE_MISSING:$req" }
@@ -142,6 +142,7 @@ switch ($commandKey) {
         if ($parsed.Values.Contains('PermitId')) { $appArgs['PermitId'] = [string]$parsed.Values['PermitId'] }
         if ($parsed.Values.Contains('Rationale')) { $appArgs['Rationale'] = [string]$parsed.Values['Rationale'] }
         if ($parsed.Values.Contains('OwnerDecisionsPath')) { $appArgs['OwnerDecisionsPath'] = [string]$parsed.Values['OwnerDecisionsPath'] }
+        if ($parsed.Values.Contains('ProjectRoot')) { $appArgs['ProjectRoot'] = [string]$parsed.Values['ProjectRoot'] }
         if ($parsed.Switches['ConfirmStep2']) { $appArgs['ConfirmStep2'] = $true }
         $res = Invoke-DfDeskApprove @appArgs
         Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
@@ -442,7 +443,7 @@ switch ($commandKey) {
                 break
             }
             'approve' {
-                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('ConfirmStep2', 'Json') -ValueFlags @('DataRoot', 'ThreadId', 'GateType', 'Decision', 'OperationKey', 'TargetSha256', 'MsgId', 'PermitId', 'Rationale', 'OwnerDecisionsPath')
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('ConfirmStep2', 'Json') -ValueFlags @('DataRoot', 'ProjectRoot', 'ThreadId', 'GateType', 'Decision', 'OperationKey', 'TargetSha256', 'MsgId', 'PermitId', 'Rationale', 'OwnerDecisionsPath')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 foreach ($req in @('ThreadId', 'GateType', 'OperationKey', 'TargetSha256')) {
                     if (-not $parsed.Values.Contains($req)) { Fail "DF_APPROVE_MISSING:$req" }
@@ -459,6 +460,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('PermitId')) { $appArgs['PermitId'] = [string]$parsed.Values['PermitId'] }
                 if ($parsed.Values.Contains('Rationale')) { $appArgs['Rationale'] = [string]$parsed.Values['Rationale'] }
                 if ($parsed.Values.Contains('OwnerDecisionsPath')) { $appArgs['OwnerDecisionsPath'] = [string]$parsed.Values['OwnerDecisionsPath'] }
+                if ($parsed.Values.Contains('ProjectRoot')) { $appArgs['ProjectRoot'] = [string]$parsed.Values['ProjectRoot'] }
                 if ($parsed.Switches['ConfirmStep2']) { $appArgs['ConfirmStep2'] = $true }
                 $res = Invoke-DfDeskApprove @appArgs
                 Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])

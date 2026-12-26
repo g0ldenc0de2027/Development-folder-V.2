@@ -778,9 +778,10 @@ function Invoke-McpArbiterReadQuery {
     param(
         [Parameter(Mandatory)][string]$ProjectRoot,
         [Parameter(Mandatory)][ValidateSet('status', 'tasks', 'budget', 'telemetry')][string]$Mode,
-        [int]$Limit = 25
+        [AllowNull()]$Limit = 25
     )
 
+    $Limit = ConvertTo-McpStrictLimit -Value $Limit
     $safeRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
     $dbPath = Join-Path $safeRoot '.work/arbiter/runtime.sqlite'
     if (-not (Test-Path -LiteralPath $dbPath -PathType Leaf)) {

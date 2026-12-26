@@ -1,6 +1,7 @@
 import { esc } from '../components.mjs';
 import { dfIcon } from '../df-icons.mjs';
 import { registerView } from './registry.mjs';
+import { renderAuditAnalyticsView } from './audit-analytics-view.mjs';
 import {
   evaluateSharedKbPromotionGates,
   IMPROVEMENT_CATEGORIES,
@@ -85,7 +86,14 @@ export function renderImprovementJournalView(dashboard = {}, state = {}) {
     ? `<div class="sub-box df-between df-wrap"><div class="section-sub mono">Ночной аудит${nsTime ? ` (${esc(nsTime)} UTC)` : ''}: живые <b>${esc(ns.shelfware?.totals?.live ?? 0)}</b> · регрессии <b>${esc(ns.shelfware?.totals?.unwired ?? 0)}</b> · новых <b>${esc(ns.seeded?.createdCount ?? 0)}</b> · проверено ИИ <b>${esc(ns.inspection?.inspectedCount ?? 0)}</b>${(ns.inspection?.unavailableCount || 0) > 0 ? ` · недоступно <b>${esc(ns.inspection.unavailableCount)}</b>` : ''}</div><span class="pill ${ns.ok ? 'pill-ok' : 'pill-warn'}">${ns.ok ? 'OK' : 'CHECK'}</span></div>`
     : '';
 
+  const subtab = ui.subtab === 'analytics' ? 'analytics' : 'journal';
+  const subtabBar = `<div class="df-imp-subtabs" role="tablist" aria-label="Разделы журнала улучшений"><button type="button" class="df-imp-subtab ${subtab === 'journal' ? 'is-active' : ''}" role="tab" aria-selected="${subtab === 'journal'}" data-action="imp-subtab" data-subtab="journal">${dfIcon('clipboard-check', { size: 12 })} Журнал находок</button><button type="button" class="df-imp-subtab ${subtab === 'analytics' ? 'is-active' : ''}" role="tab" aria-selected="${subtab === 'analytics'}" data-action="imp-subtab" data-subtab="analytics">${dfIcon('bar-chart', { size: 12 })} Статистика аудитов</button></div>`;
+  if (subtab === 'analytics') {
+    return `<div class="df-min-page" data-improvement-journal="v1"><div class="df-min-head"><div><h2 class="df-h2 df-inline-ico">${dfIcon('sparkles')} Журнал улучшений</h2><div class="section-sub">Статистика и динамика аудитов по проектам.</div></div></div>${subtabBar}${renderAuditAnalyticsView(dashboard, state)}</div>`;
+  }
+
   return `<div class="df-min-page" data-improvement-journal="v1"><div class="df-min-head"><div><h2 class="df-h2 df-inline-ico">${dfIcon('sparkles')} Журнал улучшений</h2><div class="section-sub">Fast-Fix сразу на месте · серьёзное и аудиты → фильтр БЗ (0 ток.) → слепой трибунал ИИ → память KB2 / Общая БЗ.</div></div><div class="df-row-gap df-wrap">${schedPill}<button type="button" class="btn btn-sm btn-primary" data-action="imp-run-nightly" ${ui.nightlyBusy ? 'disabled' : ''}>${dfIcon('moon', { size: 12 })} ${ui.nightlyBusy ? 'Аудит...' : 'Ночной аудит (Free)'}</button><button type="button" class="btn btn-sm" data-action="imp-run-shelfware">${dfIcon('search', { size: 12 })} Аудит модулей</button><button type="button" class="btn btn-sm" data-action="imp-seed-shelfware">${dfIcon('database', { size: 12 })} Внести в Журнал</button><button type="button" class="btn btn-sm" data-action="imp-toggle-add">${dfIcon('plus', { size: 12 })} Находка</button><button type="button" class="btn btn-sm" data-action="imp-toggle-import">${dfIcon('file-code', { size: 12 })} Импорт аудита ИИ</button></div></div>`
+    + subtabBar
     + nightlyBanner
     + (ui.shelfwareSummary && !nightlyBanner ? `<div class="sub-box df-between df-wrap"><div class="section-sub mono">No-Shelfware: живые <b>${esc(ui.shelfwareSummary.totals?.live ?? 0)}</b> · спящие <b>${esc(ui.shelfwareSummary.totals?.sleeping ?? 0)}</b> · регрессии <b>${esc(ui.shelfwareSummary.totals?.unwired ?? 0)}</b> · мёртвые UI-кнопки <b>${esc(ui.shelfwareSummary.totals?.deadUiActions ?? 0)}</b></div><span class="pill ${ui.shelfwareSummary.status === 'pass' ? 'pill-ok' : 'pill-warn'}">${ui.shelfwareSummary.status === 'pass' ? 'PASS' : 'CHECK'}</span></div>` : '')
     + `<div class="kpi-grid"><div class="kpi-card"><div class="kpi-label">Всего записей</div><div class="kpi-value mono">${esc(stats.total)}</div></div><div class="kpi-card"><div class="kpi-label">Fast-Fix (L1)</div><div class="kpi-value mono df-text-ok">${esc(stats.fastFixed)}</div></div><div class="kpi-card"><div class="kpi-label">Ждут решения</div><div class="kpi-value mono">${esc(stats.awaitingDecision)}</div></div><div class="kpi-card"><div class="kpi-label">Инспекции / В БЗ</div><div class="kpi-value mono">${esc(stats.inspectionsCount)} / ${esc(kbCount)}</div></div></div>`
@@ -112,6 +120,72 @@ export async function handleImprovementJournalAction(action, btn, deps = {}) {
     if (sc?.item) { ui.selectedId = id; ui.selectedDetail = sc.item; }
   };
 
+  if (action === 'imp-subtab') {
+    ui.subtab = btn?.dataset?.subtab === 'analytics' ? 'analytics' : 'journal';
+    render?.();
+    return true;
+  }
+  if (action === 'audit-select-project' || action === 'audit-refresh-analytics') {
+    const projectId = String(btn?.dataset?.projectId || ui.auditProjectId || document.getElementById('audit-project-select')?.value || 'all');
+    ui.auditProjectId = projectId;
+    if (action === 'audit-refresh-analytics') ui.auditBusy = true;
+    render?.();
+    try {
+      if (!transport?.callTool) return true;
+      const res = await transport.callTool('app_improvement_journal_action', { action: 'get_audit_analytics', projectId: projectId === 'all' ? '' : projectId });
+      const sc = res?.structuredContent || res;
+      if (sc?.ok === false || res?.isError) {
+        if (action === 'audit-select-project') ui.auditDetail = null;
+        addToast?.(sc?.guidance || sc?.error || sc?.code || 'Не удалось загрузить статистику аудитов', 'err');
+      } else {
+        ui.auditDetail = sc;
+        if (action === 'audit-refresh-analytics') {
+          await refreshDashboard?.(true);
+          addToast?.('Статистика аудитов обновлена');
+        }
+      }
+    } catch (err) {
+      if (action === 'audit-select-project') ui.auditDetail = null;
+      addToast?.(`Ошибка загрузки статистики аудитов: ${err?.message || err}`, 'err');
+    } finally {
+      if (action === 'audit-refresh-analytics') ui.auditBusy = false;
+      render?.();
+    }
+    return true;
+  }
+  if (action === 'audit-export-report') {
+    const projectId = String(btn?.dataset?.projectId || ui.auditProjectId || document.getElementById('audit-project-select')?.value || 'all');
+    const format = String(btn?.dataset?.format || 'html');
+    try {
+      if (!transport?.callTool) { addToast?.('Транспорт недоступен для экспорта отчёта', 'err'); return true; }
+      const res = await transport.callTool('app_improvement_journal_action', { action: 'export_audit_report', projectId: projectId === 'all' ? '' : projectId, format });
+      const sc = res?.structuredContent || res;
+      if (sc?.ok === false || res?.isError) {
+        addToast?.(sc?.guidance || sc?.error || sc?.code || 'Ошибка экспорта отчёта', 'err');
+        return true;
+      }
+      const report = sc?.report && typeof sc.report === 'object' ? sc.report : sc;
+      const raw = report?.content ?? sc?.content ?? sc?.markdown ?? sc?.html ?? sc?.json ?? (Array.isArray(res?.content) ? res.content.find((c) => c?.type === 'text')?.text : undefined);
+      const content = typeof raw === 'string' ? raw : (raw != null ? JSON.stringify(raw, null, 2) : '');
+      if (!content) { addToast?.('Отчёт пуст', 'err'); return true; }
+      const mime = report?.mime || ({ html: 'text/html;charset=utf-8', markdown: 'text/markdown;charset=utf-8', json: 'application/json;charset=utf-8' }[format] || 'text/plain;charset=utf-8');
+      const ext = report?.ext || ({ html: 'html', markdown: 'md', json: 'json' }[format] || 'txt');
+      const filename = String(report?.filename || sc?.filename || `audit-report.${ext}`).replace(/[\\/]/g, '_');
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      addToast?.(`Отчёт сформирован: ${filename}`);
+    } catch (err) {
+      addToast?.(`Ошибка экспорта отчёта: ${err?.message || err}`, 'err');
+    }
+    return true;
+  }
   if (action === 'imp-toggle-add') { ui.openForm = ui.openForm === 'add' ? '' : 'add'; render?.(); return true; }
   if (action === 'imp-run-nightly') {
     if (ui.nightlyBusy) return true;

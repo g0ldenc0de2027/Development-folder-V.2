@@ -17,6 +17,7 @@
     "control-center/src/core/code-graph-parser.mjs",
     "control-center/src/core/improvement-journal-logic.mjs",
     "control-center/src/core/commercial-ideas-logic.mjs",
-    "control-center/src/core/df-studio-mcp-catalog.mjs"
+    "control-center/src/core/df-studio-mcp-catalog.mjs",
+    "control-center/src/core/audit-analytics-logic.mjs"
   ]
 }

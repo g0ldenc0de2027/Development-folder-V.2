@@ -57,7 +57,9 @@ const READ_ACTIONS_BY_TOOL = Object.freeze({
   app_cache_engine_action: Object.freeze(['status']),
   app_token_craft_guard_config: Object.freeze(['get']),
   app_fleet_accounts: Object.freeze(['list']),
-  app_improvement_journal_action: Object.freeze(['list', 'get', 'stats', 'preview_kb_promotion']),
+  app_improvement_journal_action: Object.freeze([
+    'list', 'get', 'stats', 'preview_kb_promotion', 'list_audit_runs', 'get_audit_analytics', 'export_audit_report',
+  ]),
   app_commercial_idea_action: Object.freeze(['list', 'get', 'stats', 'get_thresholds']),
 });
 

@@ -5,7 +5,7 @@
 
 **Редакция пакета и редакции файлов.** Версия в policy-lock описывает набор закреплённых файлов. Редакция в заголовке описывает конкретный файл: в данном снимке индекс и модуль 06 имеют редакцию 0.6.0, остальные шесть модулей — 0.5.1. Это не требует выравнивания заголовков: целостность подтверждают совпадающие SHA-256 всех восьми файлов. Версию продукта этот пакет не задаёт.
 
-**Актуальные счётчики реестра:** `41 MCP`, `32 KB`, `22 CLI`, `9 профилей`.
+**Актуальные счётчики реестра:** `41 MCP`, `40 KB`, `22 CLI`, `9 профилей`.
 
 | Правило | Механизм / свидетельство (`KB` и `V2 1.0.0-v3.27`) | Охват и честный пробел |
 |---|---|---|
@@ -20,16 +20,23 @@
 | 9 *(черновик)* | `AGENTS.md`, `df agents sync --DryRun`, `docs/local-knowledge.md`, локальные skills в `.agents/` / `.gemini/` | Черновой статус сохранён до отдельного утверждения владельцем; автоматической установки/валидации сторонних маркетплейс-плагинов нет |
 | 10 *(черновик)* | `.gitignore`, `.worktrees/`, fail-closed очистка в `df task gc` и `df kb inbox`, запрет age-based удаления | Черновой статус сохранён до отдельного утверждения владельцем; внешние каталоги и `refs/backup/*`/`stash`/`inbox` не удаляются автоматически |
 | 11 *(черновик)* | Версионированные CLI/JSON-контракты (`df`, `kb.ps1`), `df-mcp` (41 инструмент), `Test-CleanJson`, параметризованный SQLite | Черновой статус сохранён; прикладные шаблоны БД/worker-сервисов конкретных стеков подключаются через `df profile` |
-| 12 | `.githooks/pre-commit`, `.githooks/pre-push`, `scripts/github/verify-settings.ps1`, `merge-reviewed-pr.ps1`, tag ruleset `v*`, `df backup` + ECDSA P-256 | Активный ruleset для `main` и `v*`, fail-closed squash preflight, подписанный release bundle. Локальный admin остаётся корнем доверия (no-App модель) |
+| 12 | `.githooks/pre-commit`, `.githooks/pre-push`, `scripts/github/verify-settings.ps1`, `merge-reviewed-pr.ps1`, tag ruleset `v*`, `df backup run` / `verify` / `restore` / `drill` + ECDSA P-256 | Активный ruleset для `main` и `v*`, fail-closed squash preflight, подписанный release bundle и восстановление с проверкой пина ключа (`-RequirePinnedKey`). Локальный admin остаётся корнем доверия (no-App модель) |
 | 13 | `spec/ТЗ.md`, `spec/СОСТОЯНИЕ.md`, `df task index/audit`, `Project Viewer` DORA/progress/forecast, `df handover preview` | Честное разделение `READY` (`V3`) и `DRAFT / NOT READY` (`v2.0`), детерминированный прогноз без обещаний без evidence |
 | 14 | `gitleaks` all-object stream (`NUL-to-LF`), pinned archive SHA-256, NTFS ACL, PII scanner (`kb-pii.py`), zip-bomb/XXE guards в `kb ingest`, ECDSA P-256 key pinning | Высокое покрытие контрольной плоскости и хранилища знаний. Облачный HSM и автоматический security-watch daemon остаются в backlog (`NOT COVERED`) |
 | 15 | Канон `RULES 0.6.0` (логические свойства вёрстки, fallback-стеки по письменностям, `ar`/`hi`/`bn` метрики, расширение 30–40%), `Project Viewer` i18n-матрица **87 × 10 = 870** ключей (10 локалей, `ar` RTL), `RadarScout Studio` 10 локалей, `Control Center` (оформленное исключение `A4`) | Все 10 локалей проверены матрицей в `Project Viewer` и `RadarScout Studio`; документация `V2` синхронизирована на RU/EN; автоматическая проверка типографики `hi`/`bn` на произвольных новых UI внедряется через профиль проекта |
 | 16 | `df help`, `docs/QUICK-START.md`, `docs/QUICK-START-AGENT.md`, `docs/studio-v3-guide.{ru,en}.md`, `docs/local-knowledge.md`, `control-center/README.md`, `tests/df-docs-and-gc-regressions.ps1` | Полный двуязычный RU/EN комплект и regression-проверка паритета `df help` и конфигов; внешние видео/скриншоты обновляются вручную |
 | 17 | `spec/*`, `df spec s2` (`STOP_ASSUMPTION_CARD` / `AUTO_PROCEED`), `[OWNER-GATE]` журналы решений | Фиксация альтернатив и решений обязательна процессуально; автоматического блокировщика архитектурных развилок вне `SpecEngine` нет |
 | 18 | `spec/ТЗ.md`, `spec/СОСТОЯНИЕ.md`, `df spec lint/converge`, `tests/fixtures/spec-golden/` | Scoped READY проверяется lint/S2-гейтом до реализации; универсальная проверка бизнес-логики произвольного приложения вне контрактов — `NOT COVERED` |
-| 19 | `knowledge/records/donor-index.md`, `docs/local-knowledge.md`, правило нулевого импорта кода/prompts/assets доноров | Происхождение и идеи фиксируются вручную с проверкой ревизий; автоматического AST-детектора заимствований по внешнему GitHub нет |
+| 19 | `docs/orchestrator-v2-blueprint.md` (§2 матрица доноров), `spec/design-system.md` (§5 provenance), `docs/local-knowledge.md`, правило нулевого импорта кода/prompts/assets доноров | Происхождение и идеи фиксируются вручную с проверкой ревизий; автоматического AST-детектора заимствований по внешнему GitHub нет |
 | 20 | `knowledge/records/*-research.md`, уровни R0–R3, независимые аудит-роли, `df handover cleanroom` | Включено для архитектурных и релизных решений; автоматический учёт участия внешних экспертов отсутствует |
 
 Полнота пакета: `rules/policy-lock.json` (schema 2) закрепляет **8 канонических файлов** (`rules/RULES.md` + `rules/modules/01..07*.md`).
 `scripts/kb.ps1 check` сверяет каждый байт по SHA-256; `scripts/kb.ps1 doctor` / `df doctor` проверяет свежесть локального снимка относительно общей БЗ (`policyDrift`).
 Никакая строка этой карты не подтверждает будущую capability до её реализации и испытания.
+
+## Disaster Recovery: Restore Procedure
+
+1. **Создание архивов.** `StudioBackup` (`Invoke-DfBackupRun`; CLI `df backup run`) сохраняет `StudioBackup`-архив с SHA-256 sidecar; живые SQLite-БД передаются через `df backup run -SqlitePaths <name=path,...>` (прокидывается в `Invoke-DfBackupRun -SqliteDbSnapshots`, online `VACUUM INTO`), а подпись — через `-SigningKeyPath <pem>` (приватный ключ хранится вне Git).
+2. **Проверка и восстановление.** `df backup verify|restore|drill` и `StudioBackup` (`Test-DfBackupArchive`, `Restore-DfBackupArchive`, `Test-DfBackupRestoreDrill`) поддерживают `-RequirePinnedKey` (и `-PublicKeyPath` / `-ExpectedKeyFingerprint`): неподписанный или чуждый ключ архив отклоняется до извлечения; sidecar SHA-256, zip-slip/zip-bomb и манифест проверяются fail-closed.
+3. **Drill verification.** `df backup drill -ProjectRoot <dir> [-RequirePinnedKey]` / `Test-DfBackupRestoreDrill` разворачивает архив в одноразовый staging, сверяет восстановленную БЗ (`integrity=pass`), `rpoTargetOk`, `sqliteCovered`, `excludedSqliteCount`, `diff` (`added`/`deleted` и их счётчики) и при `-Strict` падает с `BACKUP_DRILL_SNAPSHOT_DRIFT` при расхождении.
+4. **Ручной rollback.** При `swapping`/`rollback_required` в `.df-restore-journal-*.json` остановите writers и вручную верните сохранённый каталог `prev` (`.df-restore-prev-*`, `previousBackupDir` при `-KeepPrevious`) либо `.df-restore-failed-*` на место target; для отката установки/обновления используйте сохранённые backup-каталоги `.run.*` / `prev`, предварительно сверив их содержимое и журнал. Не удаляйте такие каталоги автоматически до завершения сверки.

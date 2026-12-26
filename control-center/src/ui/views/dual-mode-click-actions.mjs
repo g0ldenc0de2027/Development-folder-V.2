@@ -111,6 +111,8 @@ export function bindDualModeFormListeners({ state, transport, refreshDashboard, 
       state.impJournal = state.impJournal || {};
       state.impJournal.filterTrack = el.value;
       render?.();
+    } else if (el.id === 'audit-project-select') {
+      await handleImprovementJournalAction('audit-select-project', { dataset: { projectId: el.value } }, { state, transport, refreshDashboard, render, addToast });
     } else if (el.id === 'dfmcp-target') {
       state.dfMcp = state.dfMcp || {};
       state.dfMcp.targetId = el.value;
@@ -224,6 +226,16 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
     render();
     return true;
   }
+  if (action === 'open-audit-analytics') {
+    state.viewMode = 'advanced';
+    state.operatorMode = false;
+    state.createProjectMode = false;
+    state.specStudioMode = false;
+    state.impJournal = { ...(state.impJournal || {}), subtab: 'analytics' };
+    setActiveTab?.('improvement-journal');
+    render?.();
+    return true;
+  }
   if (action === 'open-ds-quick') {
     state.dsQuickModalOpen = true;
     render();
@@ -264,7 +276,7 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
   if (action.startsWith('cg-')) {
     return await handleCodeGraphAction(action, btn, { state, transport, refreshDashboard, render, addToast });
   }
-  if (action.startsWith('imp-')) {
+  if (action.startsWith('imp-') || action.startsWith('audit-')) {
     return await handleImprovementJournalAction(action, btn, { state, transport, refreshDashboard, render, addToast });
   }
   if (action.startsWith('ci-')) {
