@@ -20,6 +20,8 @@ import { runShelfwareAudit } from '../core/shelfware-audit-bridge.mjs';
 import { redactSecrets } from '../core/redaction.mjs';
 
 import { exportAuditReport } from '../core/audit-analytics-logic.mjs';
+import { runCombineAudit, verifyAuditFindingsAgainstDisk } from '../core/audit-harvester.mjs';
+import { computeVendorPrecisionScoreboard, runFaultInjectionRecallEval } from '../core/audit-verifier-logic.mjs';
 
 const countSchema = { type: 'integer', minimum: 0, maximum: 100000000 };
 const countFields = { p0: countSchema, p1: countSchema, p2: countSchema, p3: countSchema };
@@ -27,6 +29,7 @@ const countFields = { p0: countSchema, p1: countSchema, p2: countSchema, p3: cou
 const SUPPORTED_ACTIONS = [
   'record_audit_run', 'list_audit_runs', 'get_audit_analytics', 'export_audit_report',
   'diff_audit_runs', 'suppress_audit_finding', 'list_audit_suppressions', 'revoke_audit_suppression', 'reconcile_ci_gate',
+  'run_combine_audit', 'verify_audit_findings', 'get_vendor_scoreboard',
   'list', 'get', 'stats', 'kb_check', 'preview_kb_promotion',
   'add_finding', 'record_fast_fix', 'import_audit_findings',
   'run_ai_inspection', 'update_status', 'record_fix_outcome',
@@ -195,6 +198,9 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
             ttlDays: { type: 'integer', minimum: 1, maximum: 365 },
             includeRevoked: { type: 'boolean' },
             passedSuites: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 120 } },
+            profile: { type: 'string', enum: ['A1', 'A2', 'A3'] },
+            maxShards: { type: 'integer', minimum: 1, maximum: 8 },
+            projectDir: { type: 'string', maxLength: 500 },
             manifest: { type: 'object', additionalProperties: true },
             commitSha: { type: 'string', maxLength: 128 },
             auditLevel: { type: 'string', maxLength: 64 },
@@ -304,6 +310,37 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
             return withStore(roots, journal => {
               const res = journal.reconcileGreenCiGate(args);
               return { ok: true, ...res, stats: journal.getStats() };
+            });
+          }
+          if (action === 'run_combine_audit') {
+            const pDir = String(args?.projectDir || roots?.v2Root || '').trim();
+            if (!pDir) return recoverable('PROJECT_DIR_REQUIRED', 'Укажите каталог проекта для запуска аудита.');
+            const res = await runCombineAudit({
+              profile: args?.profile || 'A1',
+              projectDir: pDir,
+              projectId: args?.projectId || 'v2:main',
+              projectName: args?.projectName || 'Development folder V.2',
+              roots,
+              cliExecutor,
+              maxShards: args?.maxShards || 3,
+            });
+            await cfgStore?.appendOperatorAudit?.('run_combine_audit', args?.projectId || 'v2:main', `profile=${res.profile};shards=${res.shardStats.completed}/${res.shardStats.planned}`);
+            return res;
+          }
+          if (action === 'verify_audit_findings') {
+            const pDir = String(args?.projectDir || roots?.v2Root || '').trim();
+            if (!pDir) return recoverable('PROJECT_DIR_REQUIRED', 'Укажите каталог проекта для проверки находок.');
+            const verification = await verifyAuditFindingsAgainstDisk(args?.findings || [], { projectDir: pDir });
+            return { ok: true, ...verification };
+          }
+          if (action === 'get_vendor_scoreboard') {
+            return withStore(roots, journal => {
+              const rawRuns = journal.listAuditRuns({ projectId: args?.projectId || '', limit: 50 });
+              const runsWithFindings = rawRuns.map(r => journal.getAuditRun(r.id)).filter(Boolean);
+              const suppressions = journal.listAuditSuppressions({ projectId: args?.projectId || '' });
+              const vendors = computeVendorPrecisionScoreboard(runsWithFindings, suppressions);
+              const recallEval = runFaultInjectionRecallEval();
+              return { ok: true, vendors, recallEval, recallEvalMode: 'synthetic_selftest', runsAnalyzed: runsWithFindings.length };
             });
           }
           if (action === 'stats') {

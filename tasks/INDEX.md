@@ -479,3 +479,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-562 | done | T-562 — Shard Hosted CI quality-gate Across 4 Parallel Runners | [T-562-shard-hosted-quality-gate.md](T-562-shard-hosted-quality-gate.md) |
 | T-563 | done | T-563 — Xiaomi MiMo Infinite-Loop / Hang Guard (Live Config + Runtime Circuit Breaker) | [T-563-mimo-loop-guard.md](T-563-mimo-loop-guard.md) |
 | T-564 | done | T-564 — DF Quality Combine Wave 1: Audit Analytics v2, SARIF 2.1.0, Redaction v2 & Journal Escalation | [T-564-quality-combine-wave1.md](T-564-quality-combine-wave1.md) |
+| T-565 | done | T-565 — DF Quality Combine Wave 2: Unified 7-AI Harness, Layer 0 Harvester, Evidence Verifier & Vendor Scoreboard | [T-565-quality-combine-wave2.md](T-565-quality-combine-wave2.md) |

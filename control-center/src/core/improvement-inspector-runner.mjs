@@ -317,7 +317,110 @@ function createNdjsonLoopGuard(loopGuard) {
   };
 }
 
-function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INSPECTOR_TIMEOUT_MS, loopGuard = null } = {}) {
+export function buildAuditShardInvocation(inspector, prompt, { cwd = '', pluginRoot = '', maxTurns = 8 } = {}) {
+  const safeTurns = Math.max(2, Math.min(20, Math.round(Number(maxTurns) || 8)));
+  const idleTimeoutMs = 90000;
+  switch (inspector?.id) {
+    case 'workbuddy':
+      return {
+        cmd: 'codebuddy',
+        args: ['-p', '--model', inspector.model, '--max-turns', String(safeTurns), '--output-format', 'stream-json', prompt],
+        stdin: '',
+        closeStdin: true,
+        idleTimeoutMs,
+      };
+    case 'mimo':
+      return {
+        cmd: 'mimo',
+        args: ['run', '-m', inspector.model, '--agent', 'plan', '--format', 'json', prompt],
+        stdin: '',
+        closeStdin: true,
+        idleTimeoutMs,
+        loopGuard: { maxSteps: safeTurns, maxSameToolLoop: 4, forbidSubagentSpawn: true },
+      };
+    case 'deepseek':
+      return {
+        cmd: 'dsh',
+        args: ['--profile', 'headless', '--permission-mode', 'read-only', '--approval-policy', 'never', '--json', '-'],
+        stdin: prompt,
+        closeStdin: true,
+        idleTimeoutMs,
+      };
+    case 'kimi':
+      return {
+        cmd: 'kimi',
+        args: ['-m', inspector.model, '-p', prompt, '--output-format', 'text'],
+        stdin: '',
+        closeStdin: true,
+        idleTimeoutMs,
+      };
+    case 'codex':
+      return {
+        cmd: 'codex',
+        args: [
+          'exec', '--skip-git-repo-check', '-s', 'read-only', '-m', inspector.model,
+          '-c', 'model_reasoning_effort="low"',
+          '-c', 'mcp_servers.node_repl.enabled=false',
+          '-c', 'mcp_servers.kb_obsidian.enabled=false',
+          '--ephemeral', '-',
+        ],
+        stdin: prompt,
+        closeStdin: true,
+        idleTimeoutMs,
+      };
+    case 'zcode':
+      if (!pluginRoot) return null;
+      return {
+        cmd: process.execPath,
+        args: [path.join(pluginRoot, 'scripts', 'zcode-cli.mjs'), '-p', prompt, '--mode', 'plan', '--cwd', cwd || process.cwd(), '--json'],
+        stdin: '',
+        closeStdin: true,
+        idleTimeoutMs,
+      };
+    case 'qoder':
+      return {
+        cmd: 'qodercli',
+        args: [
+          '-p', '--no-session-persistence', '-m', inspector.model,
+          '--reasoning-effort', 'max', '--permission-mode', 'dont_ask',
+          '--disallowed-tools', 'Edit,Write,Bash', '-w', cwd || process.cwd(), '-o', 'json', prompt,
+        ],
+        stdin: '',
+        closeStdin: true,
+        idleTimeoutMs,
+      };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Safely removes `.mimocode` plan residue left by `mimo.exe` inside a workspace directory.
+ */
+export function cleanupMimoResidue(cwd) {
+  if (!cwd) return false;
+  try {
+    const base = path.resolve(cwd);
+    const dir = path.join(base, '.mimocode');
+    if (!fsSync.existsSync(dir)) return false;
+    const st = fsSync.lstatSync(dir);
+    if (!st.isDirectory() || st.isSymbolicLink()) return false;
+    const plansDir = path.join(dir, 'plans');
+    if (fsSync.existsSync(plansDir)) {
+      const pst = fsSync.lstatSync(plansDir);
+      if (pst.isDirectory() && !pst.isSymbolicLink()) {
+        fsSync.rmSync(plansDir, { recursive: true, force: true });
+      }
+    }
+    const remaining = fsSync.readdirSync(dir);
+    if (remaining.length === 0) fsSync.rmdirSync(dir);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INSPECTOR_TIMEOUT_MS, idleTimeoutMs = 0, loopGuard = null, onProgress = null } = {}) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -325,6 +428,12 @@ function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INS
     let forcedTermination = null;
     let waitingForTaskkill = false;
     let timer = null;
+    let idleTimer = null;
+    const startedAt = Date.now();
+    const clearTimers = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+    };
     const finish = (res) => {
       if (settled) return;
       settled = true;
@@ -333,7 +442,7 @@ function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INS
     const killTree = (reasonText, exitCode) => {
       if (forcedTermination) return;
       forcedTermination = { reasonText, exitCode };
-      if (timer) clearTimeout(timer);
+      clearTimers();
       if (process.platform === 'win32' && child.pid) {
         waitingForTaskkill = true;
         execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 4000 }, () => {
@@ -344,6 +453,13 @@ function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INS
         try { child.kill('SIGTERM'); } catch { /* ignore kill error */ }
         finish({ ok: false, stdout, stderr: reasonText, exitCode });
       }
+    };
+    const resetIdleTimer = () => {
+      if (!idleTimeoutMs || idleTimeoutMs <= 0 || forcedTermination) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        killTree(`IDLE_TIMEOUT: no output for ${idleTimeoutMs}ms`, 126);
+      }, idleTimeoutMs);
     };
     const checkLoop = createNdjsonLoopGuard(loopGuard);
     const child = spawn(cmd, args, {
@@ -356,8 +472,13 @@ function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INS
     timer = setTimeout(() => {
       killTree(stderr ? `TIMEOUT: ${stderr.slice(0, 120)}` : 'TIMEOUT', 124);
     }, timeoutMs);
+    resetIdleTimer();
     child.stdout?.on('data', (chunk) => {
       if (stdout.length < 262144) stdout += String(chunk);
+      resetIdleTimer();
+      if (typeof onProgress === 'function') {
+        try { onProgress({ stage: 'stream', bytes: stdout.length, elapsedMs: Date.now() - startedAt }); } catch { /* ignore */ }
+      }
       if (!forcedTermination && checkLoop) {
         const tripReason = checkLoop(chunk);
         if (tripReason) {
@@ -365,12 +486,15 @@ function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INS
         }
       }
     });
-    child.stderr?.on('data', (chunk) => { if (stderr.length < 65536) stderr += String(chunk); });
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < 65536) stderr += String(chunk);
+      resetIdleTimer();
+    });
     child.stdin?.on('error', (err) => {
       if (err?.code !== 'EPIPE' && !stderr) stderr = err?.message || 'STDIN_ERROR';
     });
     child.on('error', (err) => {
-      if (timer) clearTimeout(timer);
+      clearTimers();
       if (forcedTermination) {
         if (waitingForTaskkill) return;
         finish({ ok: false, stdout, stderr: forcedTermination.reasonText, exitCode: forcedTermination.exitCode });
@@ -379,7 +503,7 @@ function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INS
       finish({ ok: false, stdout, stderr: err?.message || 'SPAWN_ERROR', exitCode: 127 });
     });
     child.on('close', (code) => {
-      if (timer) clearTimeout(timer);
+      clearTimers();
       if (forcedTermination) {
         if (waitingForTaskkill) return;
         finish({ ok: false, stdout, stderr: forcedTermination.reasonText, exitCode: forcedTermination.exitCode });
@@ -392,10 +516,17 @@ function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INS
   });
 }
 
-export async function defaultCliExecutor(inv, { cwd = '', timeoutMs = DEFAULT_INSPECTOR_TIMEOUT_MS } = {}) {
+export async function defaultCliExecutor(inv, { cwd = '', timeoutMs = DEFAULT_INSPECTOR_TIMEOUT_MS, onProgress = null } = {}) {
   const resolved = resolveWindowsCliInvocation(inv.cmd, inv.args);
-  if (inv.closeStdin || inv.stdin || inv.loopGuard || process.platform === 'win32') {
-    return runWithStdin(resolved.cmd, resolved.args, { stdin: inv.stdin || '', cwd, timeoutMs, loopGuard: inv.loopGuard || null });
+  if (inv.closeStdin || inv.stdin || inv.loopGuard || inv.idleTimeoutMs || process.platform === 'win32') {
+    return runWithStdin(resolved.cmd, resolved.args, {
+      stdin: inv.stdin || '',
+      cwd,
+      timeoutMs,
+      idleTimeoutMs: Number(inv.idleTimeoutMs) || 0,
+      loopGuard: inv.loopGuard || null,
+      onProgress,
+    });
   }
   try {
     const res = await execFileAsync(resolved.cmd, resolved.args, {

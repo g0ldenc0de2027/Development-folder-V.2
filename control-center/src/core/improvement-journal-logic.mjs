@@ -366,10 +366,11 @@ export function parseAuditFindingsPayload(rawPayload, defaults = {}) {
     const title = normalizeTextField(obj.title || obj.summary || obj.message || '', 240);
     if (!title || title.length < 4) return null;
     const description = normalizeTextField(obj.description || obj.details || obj.rationale || title, 2000);
+    const singleFile = String(obj.filePath || obj.file_path || obj.file || '').trim();
     const files = Array.isArray(obj.filePaths)
       ? obj.filePaths.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 12)
-      : (typeof obj.file === 'string' && obj.file.trim() ? [obj.file.trim()] : []);
-    return {
+      : (singleFile ? [singleFile] : []);
+    const finding = {
       projectId: String(obj.projectId || defaultProjectId).trim(),
       projectName: String(obj.projectName || defaultProjectName).trim(),
       title,
@@ -381,6 +382,13 @@ export function parseAuditFindingsPayload(rawPayload, defaults = {}) {
       finderVendor: normalizeVendor(obj.finderVendor || defaultVendor),
       finderModel: normalizeTextField(obj.finderModel || defaultModel, 120),
     };
+    const rawLineStart = Number(obj.lineStart ?? obj.line_start);
+    if (Number.isInteger(rawLineStart) && rawLineStart > 0) finding.lineStart = rawLineStart;
+    const rawLineEnd = Number(obj.lineEnd ?? obj.line_end);
+    if (Number.isInteger(rawLineEnd) && rawLineEnd > 0) finding.lineEnd = rawLineEnd;
+    const rawSymbol = String(obj.symbol || '').trim().slice(0, 120);
+    if (rawSymbol) finding.symbol = rawSymbol;
+    return finding;
   };
 
   if (Array.isArray(rawPayload)) {
