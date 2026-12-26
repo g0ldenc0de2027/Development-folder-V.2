@@ -4,7 +4,7 @@
  */
 
 export const FLEET_MCP_TARGETS = Object.freeze([
-  Object.freeze({ id: 'antigravity', label: 'Antigravity', format: 'json', rootKey: 'mcpServers', relConfigPath: '.gemini/antigravity/mcp_config.json', detectDir: '.gemini/antigravity', supportsAutoWrite: true }),
+  Object.freeze({ id: 'antigravity', label: 'Antigravity', format: 'json', rootKey: 'mcpServers', relConfigPath: '.gemini/config/mcp_config.json', detectDir: '.gemini/config', supportsAutoWrite: true }),
   Object.freeze({ id: 'codex', label: 'Codex CLI', format: 'toml', rootKey: 'mcp_servers', relConfigPath: '.codex/config.toml', detectDir: '.codex', supportsAutoWrite: true }),
   Object.freeze({ id: 'claude-code', label: 'Claude Code', format: 'json', rootKey: 'mcpServers', relConfigPath: '.claude.json', detectDir: '.claude', supportsAutoWrite: true }),
   Object.freeze({ id: 'cursor', label: 'Cursor', format: 'json', rootKey: 'mcpServers', relConfigPath: '.cursor/mcp.json', detectDir: '.cursor', supportsAutoWrite: true }),

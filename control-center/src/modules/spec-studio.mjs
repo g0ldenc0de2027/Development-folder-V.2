@@ -114,18 +114,37 @@ async function loadAcceptanceTexts(projectDir) {
   }
 }
 
-async function loadLatestBaseline(projectDir) {
+async function scanBaselines(projectDir) {
   const baseDir = resolveProjectRelFile(projectDir, 'spec/baselines');
   try {
     const dirs = (await fs.readdir(baseDir, { withFileTypes: true }))
       .filter((e) => e.isDirectory() && /^BL-\d+$/i.test(e.name))
       .map((e) => e.name)
-      .sort();
-    if (!dirs.length) return null;
-    return await readJsonSafe(path.join(baseDir, dirs[dirs.length - 1], 'manifest.json'), null);
-  } catch {
-    return null;
+      .sort((a, b) => Number(a.replace(/\D+/g, '')) - Number(b.replace(/\D+/g, '')));
+    if (!dirs.length) return { maxNum: 0, latestDir: '', manifest: null, corrupt: false };
+    const latestDir = dirs[dirs.length - 1];
+    const maxNum = dirs.reduce((m, d) => {
+      const n = Number(String(d).replace(/\D+/g, ''));
+      return Number.isSafeInteger(n) && n > m ? n : m;
+    }, 0);
+    const manifest = await readJsonSafe(path.join(baseDir, latestDir, 'manifest.json'), null);
+    const valid = Boolean(
+      manifest
+      && typeof manifest === 'object'
+      && String(manifest.baselineId || '') === latestDir
+      && typeof manifest.specSha256 === 'string'
+      && manifest.specSha256.length >= 16,
+    );
+    return { maxNum, latestDir, manifest: valid ? manifest : null, corrupt: !valid };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { maxNum: 0, latestDir: '', manifest: null, corrupt: false };
+    return { maxNum: 0, latestDir: '', manifest: null, corrupt: true };
   }
+}
+
+async function loadLatestBaseline(projectDir) {
+  const scan = await scanBaselines(projectDir);
+  return scan.manifest;
 }
 
 async function loadCrList(projectDir) {
@@ -659,12 +678,31 @@ export function createSpecStudioModule() {
               return recoverable('G4_BLOCKERS_REMAIN', `Нельзя утвердить Baseline G4: score ${lint.score}/${lint.minScore}, BLOCKER=${lint.counts.BLOCKER}, ERROR=${lint.counts.ERROR}.`, { lint });
             }
             const ir = compileSpecToIr(specText, { projectId: path.basename(projectDir).toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 48) || 'project', profile: riskEval.effectiveProfile, acceptanceTexts: acc });
-            const prevBaseline = await loadLatestBaseline(projectDir);
-            const nextNum = prevBaseline?.baselineId ? (Number(String(prevBaseline.baselineId).replace(/\D+/g, '')) + 1) : 1;
-            const baselineId = `BL-${String(nextNum).padStart(4, '0')}`;
-            const manifest = buildBaselineManifest(ir, { baselineId, approver: args.approver || 'owner', riskProfile: riskEval.effectiveProfile });
-            await writeJsonAtomic(resolveProjectRelFile(projectDir, `spec/baselines/${baselineId}/manifest.json`), manifest);
+            let baselineId = '';
+            let manifest = null;
+            for (let attempt = 0; attempt < 5; attempt += 1) {
+              const baselineScan = await scanBaselines(projectDir);
+              if (baselineScan.corrupt) {
+                return recoverable('BASELINE_CORRUPT', `Последний манифест baseline (${baselineScan.latestDir || 'spec/baselines'}) нечитаем или повреждён. Восстановите его перед утверждением нового G4.`);
+              }
+              const nextNum = baselineScan.maxNum + 1;
+              const candidateId = `BL-${String(nextNum).padStart(4, '0')}`;
+              const candDir = resolveProjectRelFile(projectDir, `spec/baselines/${candidateId}`);
+              await fs.mkdir(path.dirname(candDir), { recursive: true });
+              try {
+                await fs.mkdir(candDir, { recursive: false });
+                baselineId = candidateId;
+                break;
+              } catch (err) {
+                if (err?.code === 'EEXIST' && attempt < 4) continue;
+                throw err;
+              }
+            }
+            if (!baselineId) return recoverable('BASELINE_CONFLICT', 'Не удалось зарезервировать уникальный номер baseline из-за параллельного запуска.');
+            manifest = buildBaselineManifest(ir, { baselineId, approver: args.approver || 'owner', riskProfile: riskEval.effectiveProfile });
+            // Publish spec-ir first and manifest last so readers never observe a half-written baseline.
             await writeJsonAtomic(resolveProjectRelFile(projectDir, `spec/baselines/${baselineId}/spec-ir.v1.json`), ir);
+            await writeJsonAtomic(resolveProjectRelFile(projectDir, `spec/baselines/${baselineId}/manifest.json`), manifest);
             await writeJsonAtomic(resolveProjectRelFile(projectDir, 'spec/spec-ir.v1.json'), ir);
             await ctx?.store?.appendOperatorAudit?.('spec_studio_approve_g4', path.basename(projectDir), `baseline=${baselineId};sha=${ir.specSha256.slice(0, 12)}`);
             return { ok: true, baselineId, snapshot: await buildSnapshot(projectDir, ctx) };

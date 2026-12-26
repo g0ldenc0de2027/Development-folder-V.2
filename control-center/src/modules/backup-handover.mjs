@@ -46,13 +46,25 @@ function getBackupSettings(cfg) {
 export function backupScriptArgs(args = {}, settings = {}) {
   const flags = [];
   const rawPaths = Array.isArray(args.sqlitePaths) ? args.sqlitePaths : settings.sqlitePaths;
-  const paths = (Array.isArray(rawPaths) ? rawPaths : [])
-    .map((p) => String(p || '').trim())
-    .filter((p) => p && p.length <= 512 && !p.includes('\0') && !p.includes(','))
-    .slice(0, 16);
+  if (Array.isArray(rawPaths)) {
+    if (rawPaths.length > 16) {
+      throw new Error('BACKUP_SQLITE_PATHS_LIMIT_EXCEEDED');
+    }
+    const paths = [];
+    for (const raw of rawPaths) {
+      const p = String(raw ?? '').trim();
+      if (!p || p.length > 512 || p.includes('\0')) {
+        throw new Error('BACKUP_SQLITE_PATH_INVALID');
+      }
+      if (p.includes(',')) {
+        throw new Error('BACKUP_SQLITE_PATH_COMMA_FORBIDDEN');
+      }
+      paths.push(p);
+    }
+    if (paths.length) flags.push('-SqlitePaths', paths.join(','));
+  }
   const pinnedKey = settings.requirePinnedKey === true && typeof settings.signingKeyPath === 'string' && settings.signingKeyPath.trim();
   const key = String((pinnedKey ? settings.signingKeyPath : (args.signingKeyPath ?? settings.signingKeyPath)) || '').trim();
-  if (paths.length) flags.push('-SqlitePaths', paths.join(','));
   if (key && key.length <= 512 && !key.includes('\0')) flags.push('-SigningKeyPath', key);
   if (args.requirePinnedKey === true || settings.requirePinnedKey === true) flags.push('-RequirePinnedKey');
   return flags;
