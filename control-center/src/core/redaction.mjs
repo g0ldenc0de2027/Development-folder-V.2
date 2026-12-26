@@ -4,9 +4,12 @@ import path from 'node:path';
 const REDACTION_PATTERNS = [
   { re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, repl: '[REDACTED_PRIVATE_KEY]' },
   { re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*/g, repl: '[REDACTED_PRIVATE_KEY]' },
+  { re: /\bgithub_pat_[A-Za-z0-9_]{16,}/g, repl: '[REDACTED_GH_TOKEN]' },
   { re: /\bgh[pousr]_[A-Za-z0-9_]{12,}/g, repl: '[REDACTED_GH_TOKEN]' },
   { re: /\bsk_live_[A-Za-z0-9]{16,}/g, repl: '[REDACTED_STRIPE_KEY]' },
+  { re: /\bsk-proj-[A-Za-z0-9_-]{16,}/g, repl: '[REDACTED_API_KEY]' },
   { re: /\bsk-[A-Za-z0-9_-]{16,}/g, repl: '[REDACTED_API_KEY]' },
+  { re: /\bhf_[A-Za-z0-9]{20,}/g, repl: '[REDACTED_HF_TOKEN]' },
   { re: /\bxox[baprs]-[A-Za-z0-9-]{10,}/g, repl: '[REDACTED_SLACK_TOKEN]' },
   { re: /\bglpat-[A-Za-z0-9_-]{16,}/g, repl: '[REDACTED_GITLAB_TOKEN]' },
   { re: /\bnpm_[A-Za-z0-9]{20,}/g, repl: '[REDACTED_NPM_TOKEN]' },
@@ -18,6 +21,8 @@ const REDACTION_PATTERNS = [
   { re: /((?:Set-)?Cookie\s*:\s*)[^\r\n]+/gi, repl: '$1[REDACTED_COOKIE]' },
   { re: /((?:x-codeium-csrf-token|x-antigravity-csrf-token|ANTIGRAVITY_CSRF_TOKEN)\s*[:=]\s*["']?)[^\s"';,}]+/gi, repl: '$1[REDACTED_CSRF]' },
   { re: /((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql):\/\/)[^\s"'`<>]+/gi, repl: '$1[REDACTED_CONNECTION_URI]' },
+  { re: /(\b[A-Za-z0-9_-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PWD|API[_-]?KEY|PRIVATE[_-]?KEY|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN)["']?\s*[:=]\s*)"(?:\\.|[^"\\\r\n])*(?:"|$)/gi, repl: '$1"[REDACTED]"' },
+  { re: /(\b[A-Za-z0-9_-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PWD|API[_-]?KEY|PRIVATE[_-]?KEY|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN)["']?\s*[:=]\s*)'(?:\\.|[^'\\\r\n])*(?:'|$)/gi, repl: "$1'[REDACTED]'" },
   { re: /(\b[A-Za-z0-9_-]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PWD|API[_-]?KEY|PRIVATE[_-]?KEY|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN)["']?\s*[:=]\s*["']?)[^\s"';\r\n,}]+/gi, repl: '$1[REDACTED]' },
 ];
 
