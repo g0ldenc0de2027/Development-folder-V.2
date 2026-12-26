@@ -250,6 +250,7 @@ function Invoke-CleanGit {
     $start.Environment['GIT_CONFIG_GLOBAL'] = $emptyConfig
     $start.Environment['GIT_TERMINAL_PROMPT'] = '0'
     $start.Environment['GCM_INTERACTIVE'] = 'never'
+    $start.Environment['LC_ALL'] = 'C'
     if (-not [string]::IsNullOrWhiteSpace($IndexFile)) { $start.Environment['GIT_INDEX_FILE'] = $IndexFile }
     $process = [Diagnostics.Process]::new()
     $readCancellation = [Threading.CancellationTokenSource]::new()

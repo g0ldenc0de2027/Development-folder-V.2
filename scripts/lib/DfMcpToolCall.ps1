@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -13,6 +13,36 @@ function ConvertTo-McpStrictBool {
         if ($Value -ieq 'false') { return $false }
     }
     throw ('MCP_INVALID_BOOL:' + $Name)
+}
+
+function ConvertTo-McpStrictLimit {
+    param(
+        [AllowNull()]$Value,
+        [ValidateRange(1, 100)][int]$Minimum = 1,
+        [ValidateRange(1, 100)][int]$Maximum = 100
+    )
+    if ($null -eq $Value -or $Value -is [bool]) { throw 'MCP_INVALID_LIMIT' }
+    if ($Minimum -gt $Maximum) { throw 'MCP_INVALID_LIMIT' }
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [int16] -or $Value -is [byte] -or $Value -is [sbyte] -or
+        $Value -is [uint16] -or $Value -is [uint32] -or $Value -is [uint64]) {
+        try { $number = [long]$Value } catch { throw 'MCP_INVALID_LIMIT' }
+    } elseif ($Value -is [double] -or $Value -is [single] -or $Value -is [decimal]) {
+        try { $asDouble = [double]$Value } catch { throw 'MCP_INVALID_LIMIT' }
+        if ([double]::IsNaN($asDouble) -or [double]::IsInfinity($asDouble) -or
+            $asDouble -ne [Math]::Truncate($asDouble)) {
+            throw 'MCP_INVALID_LIMIT'
+        }
+        if ($asDouble -lt $Minimum -or $asDouble -gt $Maximum) { throw 'MCP_INVALID_LIMIT' }
+        return [int]$asDouble
+    } elseif ($Value -is [string]) {
+        $text = $Value.Trim()
+        if ($text -cnotmatch '\A[0-9]{1,9}\z') { throw 'MCP_INVALID_LIMIT' }
+        try { $number = [long]::Parse($text, [Globalization.CultureInfo]::InvariantCulture) } catch { throw 'MCP_INVALID_LIMIT' }
+    } else {
+        throw 'MCP_INVALID_LIMIT'
+    }
+    if ($number -lt $Minimum -or $number -gt $Maximum) { throw 'MCP_INVALID_LIMIT' }
+    return [int]$number
 }
 
 function Get-McpWorktreeStatus {
@@ -899,12 +929,8 @@ function Invoke-McpToolCall {
 
             'orch_tasks' {
                 $lim = 25
-                if ($argsDict.Contains('limit') -and $null -ne $argsDict['limit']) {
-                    $parsedLim = 0
-                    if (-not [int]::TryParse([string]$argsDict['limit'], [ref]$parsedLim) -or $parsedLim -lt 1 -or $parsedLim -gt 500) {
-                        throw 'MCP_INVALID_LIMIT'
-                    }
-                    $lim = $parsedLim
+                if ($argsDict.Contains('limit')) {
+                    $lim = ConvertTo-McpStrictLimit -Value $argsDict['limit']
                 }
                 Invoke-McpArbiterReadQuery -ProjectRoot $projectRoot -Mode 'tasks' -Limit $lim
                 break
@@ -917,12 +943,8 @@ function Invoke-McpToolCall {
 
             'orch_telemetry' {
                 $lim = 25
-                if ($argsDict.Contains('limit') -and $null -ne $argsDict['limit']) {
-                    $parsedLim = 0
-                    if (-not [int]::TryParse([string]$argsDict['limit'], [ref]$parsedLim) -or $parsedLim -lt 1 -or $parsedLim -gt 500) {
-                        throw 'MCP_INVALID_LIMIT'
-                    }
-                    $lim = $parsedLim
+                if ($argsDict.Contains('limit')) {
+                    $lim = ConvertTo-McpStrictLimit -Value $argsDict['limit']
                 }
                 Invoke-McpArbiterReadQuery -ProjectRoot $projectRoot -Mode 'telemetry' -Limit $lim
                 break

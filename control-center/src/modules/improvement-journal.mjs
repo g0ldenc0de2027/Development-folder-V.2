@@ -19,7 +19,13 @@ import { openImprovementJournalStore } from '../core/improvement-journal-store.m
 import { runShelfwareAudit } from '../core/shelfware-audit-bridge.mjs';
 import { redactSecrets } from '../core/redaction.mjs';
 
+import { exportAuditReport } from '../core/audit-analytics-logic.mjs';
+
+const countSchema = { type: 'integer', minimum: 0, maximum: 100000000 };
+const countFields = { p0: countSchema, p1: countSchema, p2: countSchema, p3: countSchema };
+
 const SUPPORTED_ACTIONS = [
+  'record_audit_run', 'list_audit_runs', 'get_audit_analytics', 'export_audit_report',
   'list', 'get', 'stats', 'kb_check', 'preview_kb_promotion',
   'add_finding', 'record_fast_fix', 'import_audit_findings',
   'run_ai_inspection', 'update_status', 'record_fix_outcome',
@@ -176,6 +182,29 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
           additionalProperties: false,
           properties: {
             action: { type: 'string', enum: SUPPORTED_ACTIONS },
+            format: { type: 'string', enum: ['markdown', 'html', 'json'] },
+            commitSha: { type: 'string', maxLength: 128 },
+            auditLevel: { type: 'string', maxLength: 64 },
+            scopeSummary: { type: 'string', maxLength: 2000 },
+            notes: { type: 'string', maxLength: 4000 },
+            vendors: { type: 'array', maxItems: 100, items: { type: 'string', maxLength: 100 } },
+            ...countFields,
+            counts: { type: 'object', additionalProperties: false, properties: countFields },
+            findings: {
+              type: 'array', maxItems: 2000,
+              items: {
+                type: 'object', additionalProperties: false, required: ['severity'],
+                properties: {
+                  fingerprint: { type: 'string', maxLength: 512 },
+                  severity: { type: 'string', enum: ['P0', 'P1', 'P2', 'P3'] },
+                  category: { type: 'string', maxLength: 128 },
+                  title: { type: 'string', maxLength: 500 },
+                  filePath: { type: 'string', maxLength: 500 },
+                  status: { type: 'string', maxLength: 64 },
+                  vendor: { type: 'string', maxLength: 100 },
+                },
+              },
+            },
             id: { type: 'string', maxLength: 32 },
             projectId: { type: 'string', maxLength: 120 },
             projectName: { type: 'string', maxLength: 160 },
@@ -209,6 +238,24 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
           const { roots, store: cfgStore } = ctx;
           const action = String(args?.action || '');
 
+          if (action === 'record_audit_run') {
+            return withStore(roots, journal => ({ ok: true, run: journal.recordAuditRun(args) }));
+          }
+          if (action === 'list_audit_runs') {
+            return withStore(roots, journal => ({ ok: true, runs: journal.listAuditRuns(args) }));
+          }
+          if (action === 'get_audit_analytics' || action === 'export_audit_report') {
+            return withStore(roots, journal => {
+              const analytics = journal.getAuditAnalytics(args);
+              if (action === 'get_audit_analytics') return { ok: true, ...analytics };
+              const report = exportAuditReport({
+                projectName: analytics.latestRun?.projectName, projectId: analytics.selectedProjectId,
+                runs: analytics.runs.map(run => run.findings ? run : journal.getAuditRun(run.id)),
+                delta: analytics.delta, format: args.format, redactFn: redactSecrets,
+              });
+              return { ok: true, report };
+            });
+          }
           if (action === 'stats') {
             return withStore(roots, (journal) => ({ ok: true, stats: journal.getStats(), roster: INSPECTOR_ROSTER }));
           }
@@ -659,7 +706,11 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
     ],
 
     async getSummary(ctx) {
-      const { stats, items } = withStore(ctx.roots, (journal) => ({
+      const { stats, items, auditAnalytics } = withStore(ctx.roots, (journal) => ({
+        auditAnalytics: {
+          portfolio: journal.getAuditAnalytics().portfolio,
+          recentRuns: journal.listAuditRuns({ limit: 50 }),
+        },
         stats: journal.getStats(),
         items: journal.query({ limit: 120 }),
       }));
@@ -688,6 +739,7 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
         data: {
           stats,
           items,
+          auditAnalytics,
           selectedDefaultId: items[0]?.id || '',
           roster: INSPECTOR_ROSTER,
           nightlySchedule: readNightlyScheduleStatus(),

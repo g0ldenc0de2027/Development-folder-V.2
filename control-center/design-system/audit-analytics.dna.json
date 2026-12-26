@@ -1,0 +1,50 @@
+{
+  "$schema": "../../contracts/design.dna.v1.schema.json",
+  "schema_id": "design.dna.v1",
+  "project_id": "audit-analytics",
+  "archetype": "telemetry-finops",
+  "direction_lock": true,
+  "axes": {
+    "domain_mood": ["analytical", "high-contrast", "verifiable"],
+    "grid": {
+      "system": "canvas-plus-inspector-drawer",
+      "columns_desktop": 16,
+      "max_nav_depth": 3
+    },
+    "density": "compact",
+    "typography": {
+      "display_family": "Inter Variable",
+      "ui_family": "IBM Plex Sans",
+      "mono_family": "JetBrains Mono",
+      "tabular_nums": true,
+      "scale_ratio": 1.125
+    },
+    "color": {
+      "space": "oklch",
+      "neutral_hue": 220,
+      "neutral_chroma": 0.008,
+      "accent_hue": 286,
+      "themes": ["light", "dark", "high-contrast"]
+    },
+    "surfaces": {
+      "elevation_model": "tonal-plus-hairline",
+      "glass_chrome": "none",
+      "max_card_nesting_depth": 2
+    },
+    "iconography": {
+      "library": "df-stroke-24",
+      "stroke_width_px": 1.75,
+      "allow_emoji_in_ui": false
+    },
+    "motion": {
+      "view_transitions": true,
+      "starting_style": true,
+      "anchor_positioning": true,
+      "reduced_motion_fallback": true
+    }
+  },
+  "portfolio_fingerprint": {
+    "vector_hash": "e2e65909d98714d926a0e45b8acfb98604b452b5dc4db721878f0dc22d9931d0",
+    "max_similarity": 0
+  }
+}

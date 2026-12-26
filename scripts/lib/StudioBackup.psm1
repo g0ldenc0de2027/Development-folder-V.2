@@ -1302,10 +1302,15 @@ function Test-DfBackupRestoreDrill {
             createdAtSkewSec     = $createdAtSkewSec
             freshnessStatus      = $freshnessStatus
             rpoMismatchPaths     = @($rpoMismatchPaths)
+            addedCount           = @($added | Where-Object { $null -ne $_ }).Count
+            deletedCount         = @($deleted | Where-Object { $null -ne $_ }).Count
             diff                 = [ordered]@{
-                added    = @($added)
-                modified = @($modified)
-                deleted  = @($deleted)
+                added         = @($added | Where-Object { $null -ne $_ })
+                addedCount    = @($added | Where-Object { $null -ne $_ }).Count
+                modified      = @($modified | Where-Object { $null -ne $_ })
+                modifiedCount = @($modified | Where-Object { $null -ne $_ }).Count
+                deleted       = @($deleted | Where-Object { $null -ne $_ })
+                deletedCount  = @($deleted | Where-Object { $null -ne $_ }).Count
             }
             rtoMs                = $timer.ElapsedMilliseconds
             restoredFileCount    = $verified.verifiedFiles

@@ -1,0 +1,68 @@
+{
+  "$schema": "../../contracts/design.uispec.v1.schema.json",
+  "schema_id": "design.uispec.v1",
+  "project_id": "audit-analytics",
+  "direction_lock_id": "telemetry-finops",
+  "archetype": "telemetry-finops",
+  "rights_status": "local-svg",
+  "locales": ["ru", "en", "zh-Hans", "hi", "es", "ar", "fr", "bn", "pt-BR", "de"],
+  "declared_states": [
+    "default",
+    "hover",
+    "active",
+    "focus-visible",
+    "disabled",
+    "loading",
+    "empty",
+    "error",
+    "success",
+    "offline",
+    "stale",
+    "rate-limited"
+  ],
+  "routes": [
+    {
+      "id": "journal-audit-analytics",
+      "path": "/engineering/improvement-journal/analytics",
+      "nav_depth": 3,
+      "card_nesting_depth": 2,
+      "zones": [
+        {
+          "zone_id": "analytics-toolbar",
+          "primary_cta_count": 1,
+          "primary_cta_label": "Экспорт отчёта",
+          "components": ["segmented-control", "tabs", "primary-button", "settings-panel"]
+        },
+        {
+          "zone_id": "health-kpi-strip",
+          "primary_cta_count": 0,
+          "components": ["kpi-metric-strip", "empty-state", "error-recovery-card"]
+        },
+        {
+          "zone_id": "charts-grid",
+          "primary_cta_count": 0,
+          "components": ["bdi-isolate", "empty-state", "error-recovery-card"]
+        },
+        {
+          "zone_id": "delta-table",
+          "primary_cta_count": 0,
+          "components": ["virtualized-table", "empty-state"]
+        }
+      ]
+    },
+    {
+      "id": "minimal-audit-kpi",
+      "path": "/minimal/audit-kpi",
+      "nav_depth": 2,
+      "card_nesting_depth": 1,
+      "zones": [
+        {
+          "zone_id": "audit-kpi-card",
+          "primary_cta_count": 1,
+          "primary_cta_label": "Открыть статистику",
+          "components": ["kpi-metric-strip", "primary-button", "empty-state"]
+        }
+      ]
+    }
+  ]
+}

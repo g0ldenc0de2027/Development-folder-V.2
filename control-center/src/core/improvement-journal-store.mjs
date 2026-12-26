@@ -15,7 +15,36 @@ import {
 } from './improvement-journal-logic.mjs';
 import { createWalValve, withImmediateTransaction } from './sqlite-wal-valve.mjs';
 
+import { redactSecrets } from './redaction.mjs';
+
+import { auditCounts, auditFingerprint, buildProjectAuditPortfolio, computeAuditHealthScore, redactAuditText } from './audit-analytics-logic.mjs';
+
+const AUDIT_COLUMNS = `id, seq, project_id AS projectId, project_name AS projectName,
+  commit_sha AS commitSha, audit_level AS auditLevel, scope_summary AS scopeSummary,
+  health_score AS healthScore, health_grade AS healthGrade, p0_count AS p0Count,
+  p1_count AS p1Count, p2_count AS p2Count, p3_count AS p3Count, total_findings AS totalFindings,
+  vendors_json AS vendorsJson, notes, created_at_utc AS createdAtUtc`;
+
+function hydrateAudit({ vendorsJson, ...row }) {
+  return { ...row, counts: auditCounts(row), vendors: safeJsonParse(vendorsJson, []) };
+}
+
+const auditText = value => redactAuditText(redactSecrets(String(value ?? '').trim()));
+
 const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS audit_runs (
+  id TEXT PRIMARY KEY, seq INTEGER UNIQUE, project_id TEXT, project_name TEXT, commit_sha TEXT,
+  audit_level TEXT, scope_summary TEXT, health_score INTEGER, health_grade TEXT,
+  p0_count INTEGER, p1_count INTEGER, p2_count INTEGER, p3_count INTEGER, total_findings INTEGER,
+  vendors_json TEXT, notes TEXT, created_at_utc TEXT
+);
+CREATE TABLE IF NOT EXISTS audit_run_findings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT REFERENCES audit_runs(id),
+  fingerprint TEXT, severity TEXT, category TEXT, title TEXT, file_path TEXT, status TEXT, vendor TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_audit_project ON audit_runs(project_id, created_at_utc DESC, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_runs(created_at_utc DESC, seq DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_findings ON audit_run_findings(run_id, fingerprint);
 CREATE TABLE IF NOT EXISTS improvements (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,
@@ -178,6 +207,67 @@ export class ImprovementJournalStore {
       this.db.close();
       this.db = null;
     }
+  }
+
+  recordAuditRun(input = {}) {
+    const projectId = auditText(input.projectId) || 'v2:main';
+    const findings = input.findings ?? [];
+    if (!Array.isArray(findings)) throw new TypeError('Expected findings array');
+    const { p0, p1, p2, p3, total } = auditCounts(input);
+    const { score, grade } = computeAuditHealthScore({ p0, p1, p2, p3 });
+    const vendors = (input.vendors ?? [...new Set(findings.map(f => f.vendor).filter(Boolean))]).map(auditText);
+    return this.#mutate(() => {
+      const { seq } = this.db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM audit_runs').get();
+      const id = 'AUD-' + String(seq).padStart(4, '0');
+      this.db.prepare(`INSERT INTO audit_runs
+        (id, seq, project_id, project_name, commit_sha, audit_level, scope_summary, health_score,
+         health_grade, p0_count, p1_count, p2_count, p3_count, total_findings, vendors_json, notes, created_at_utc)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        id, seq, projectId, auditText(input.projectName) || projectId, auditText(input.commitSha),
+        auditText(input.auditLevel), auditText(input.scopeSummary), score, grade, p0, p1, p2, p3, total,
+        JSON.stringify(vendors), auditText(input.notes), new Date().toISOString());
+      const insert = this.db.prepare(`INSERT INTO audit_run_findings
+        (run_id, fingerprint, severity, category, title, file_path, status, vendor) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const f of findings) {
+        insert.run(id, auditText(auditFingerprint(f)), auditText(f.severity).toUpperCase(),
+          auditText(f.category), auditText(f.title), auditText(f.filePath), auditText(f.status), auditText(f.vendor));
+      }
+      return this.getAuditRun(id);
+    });
+  }
+
+  listAuditRuns({ projectId = '', limit = 100 } = {}) {
+    const normProjectId = auditText(projectId);
+    const filter = normProjectId ? 'WHERE project_id = ?' : '';
+    const size = Number.isInteger(limit) ? Math.max(1, Math.min(200, limit)) : 100;
+    return this.db.prepare(`SELECT ${AUDIT_COLUMNS} FROM audit_runs ${filter}
+      ORDER BY created_at_utc DESC, seq DESC LIMIT ?`).all(...(normProjectId ? [normProjectId] : []), size).map(hydrateAudit);
+  }
+
+  getAuditRun(id) {
+    const row = this.db.prepare(`SELECT ${AUDIT_COLUMNS} FROM audit_runs WHERE id = ?`).get(id);
+    if (!row) return null;
+    const findings = this.db.prepare(`SELECT fingerprint, severity, category, title, file_path AS filePath,
+      status, vendor FROM audit_run_findings WHERE run_id = ? ORDER BY id`).all(id).map(f => ({ ...f }));
+    return { ...hydrateAudit(row), findings };
+  }
+
+  getAuditAnalytics({ projectId = '' } = {}) {
+    const history = this.db.prepare(`SELECT ${AUDIT_COLUMNS} FROM audit_runs
+      ORDER BY created_at_utc DESC, seq DESC`).all().map(hydrateAudit);
+    const selectedProjectId = auditText(projectId) || history[0]?.projectId || '';
+    const seen = new Map();
+    const runs = [];
+    for (const run of history) {
+      const n = seen.get(run.projectId) ?? 0;
+      seen.set(run.projectId, n + 1);
+      if (n < 2) run.findings = this.getAuditRun(run.id).findings;
+      if (run.projectId === selectedProjectId) runs.push(run);
+    }
+    const portfolio = buildProjectAuditPortfolio(history);
+    const selected = portfolio.find(p => p.projectId === selectedProjectId);
+    return { portfolio, selectedProjectId, runs, latestRun: selected?.latest ?? null,
+      previousRun: selected?.previous ?? null, delta: selected?.delta ?? null, findings: selected?.latest.findings ?? [] };
   }
 
   nextId() {

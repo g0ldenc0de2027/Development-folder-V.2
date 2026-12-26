@@ -112,6 +112,32 @@ export function stripJsoncComments(rawText) {
   return out;
 }
 
+function containsJsoncComments(rawText) {
+  const src = String(rawText || '');
+  let i = 0;
+  let inStr = false;
+  let escaped = false;
+  while (i < src.length) {
+    const ch = src.charAt(i);
+    const next = i + 1 < src.length ? src.charAt(i + 1) : '';
+    if (inStr) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inStr = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && (next === '/' || next === '*')) return true;
+    i += 1;
+  }
+  return false;
+}
+
 function joinWinAware(base, seg) {
   const b = String(base || '').replace(/[\\/]+$/, '');
   if (!b) return seg;
@@ -143,24 +169,34 @@ export function buildDesiredDfMcpEntries({ pluginRoot = '', v2Root = '', dataDir
 
 export function planJsonMcpUpdate(existingText = '', desiredEntries = {}, { format = 'json', rootKey = 'mcpServers', entryFormat = '' } = {}) {
   const raw = String(existingText || '');
+  const warnings = [];
+  if (format === 'jsonc' && containsJsoncComments(raw)) warnings.push('JSONC_COMMENTS_MAY_BE_LOST');
   let parsed = {};
   if (raw.trim().length > 0) {
     try {
       const normalized = format === 'jsonc' ? stripJsoncComments(raw) : raw;
       const obj = JSON.parse(normalized);
       if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
-        return { status: 'parse_error', changedKeys: [], nextContent: '', error: 'CONFIG_ROOT_NOT_OBJECT' };
+        return { status: 'parse_error', changedKeys: [], nextContent: '', error: 'CONFIG_ROOT_NOT_OBJECT', warnings: [] };
       }
       parsed = obj;
     } catch (err) {
-      return { status: 'parse_error', changedKeys: [], nextContent: '', error: err?.message || 'INVALID_JSON' };
+      return { status: 'parse_error', changedKeys: [], nextContent: '', error: err?.message || 'INVALID_JSON', warnings: [] };
     }
   }
 
+  const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
   const rootPair = Object.entries(parsed).find((p) => p.at(0) === rootKey);
-  const currentServers = rootPair && rootPair.at(1) && typeof rootPair.at(1) === 'object' && !Array.isArray(rootPair.at(1))
-    ? rootPair.at(1)
-    : {};
+  if (rootPair && !isPlainObject(rootPair.at(1))) {
+    return { status: 'parse_error', changedKeys: [], nextContent: '', error: `CONFIG_ROOT_KEY_NOT_OBJECT:${rootKey}`, warnings: [] };
+  }
+  if (entryFormat === 'opencode-local' && rootKey !== 'mcpServers') {
+    const legacyPair = Object.entries(parsed).find((p) => p.at(0) === 'mcpServers');
+    if (legacyPair && !isPlainObject(legacyPair.at(1))) {
+      return { status: 'parse_error', changedKeys: [], nextContent: '', error: 'CONFIG_ROOT_KEY_NOT_OBJECT:mcpServers', warnings: [] };
+    }
+  }
+  const currentServers = rootPair ? rootPair.at(1) : {};
   const nextServersMap = new Map(Object.entries(currentServers));
   const changedKeys = [];
   let hadExisting = false;
@@ -188,7 +224,7 @@ export function planJsonMcpUpdate(existingText = '', desiredEntries = {}, { form
   }
 
   if (changedKeys.length === 0 && !cleanedLegacyKey) {
-    return { status: 'already_configured', changedKeys: [], nextContent: raw, error: '' };
+    return { status: 'already_configured', changedKeys: [], nextContent: raw, error: '', warnings: [] };
   }
 
   nextRootMap.set(rootKey, Object.fromEntries(nextServersMap));
@@ -198,6 +234,7 @@ export function planJsonMcpUpdate(existingText = '', desiredEntries = {}, { form
     changedKeys: cleanedLegacyKey && !changedKeys.includes('mcpServers') ? [...changedKeys, 'mcpServers'] : changedKeys,
     nextContent,
     error: '',
+    warnings,
   };
 }
 
@@ -210,10 +247,25 @@ function renderTomlMcpSection(name, entry) {
   return `[mcp_servers.${name}]\ncommand = ${escapeTomlString(entry?.command || '')}\nargs = [${argsList}]\n`;
 }
 
+function normalizeTomlSectionForComparison(lines) {
+  return lines
+    .map((rawLine) => {
+      const line = String(rawLine ?? '').trim();
+      if (line.length === 0 || line.startsWith('#')) return line;
+      const eqIndex = line.indexOf('=');
+      if (eqIndex <= 0) return line;
+      const key = line.slice(0, eqIndex).trim();
+      const value = line.slice(eqIndex + 1).trim();
+      return `${key} = ${value}`;
+    })
+    .join('\n')
+    .trim();
+}
+
 function extractTomlSection(text, sectionName) {
   const escName = String(sectionName || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const headerRe = new RegExp(`^\\[mcp_servers\\.(?:${escName}|"${escName}"|'${escName}')\\]\\s*(?:#.*)?$`);
-  const nextTableRe = /^\[.+\]\s*(?:#.*)?$/;
+  const headerRe = new RegExp(`^\\[\\s*mcp_servers\\s*\\.\\s*(?:${escName}|"${escName}"|'${escName}')\\s*\\]\\s*(?:#.*)?$`);
+  const nextTableRe = /^\[\s*.+\s*\]\s*(?:#.*)?$/;
   const lines = text.split('\n');
   let start = -1;
   let end = lines.length;
@@ -238,8 +290,8 @@ export function planTomlMcpUpdate(existingText = '', desiredEntries = {}) {
     const expectedBlock = renderTomlMcpSection(name, entry).trimEnd();
     const { start, end, lines } = extractTomlSection(content, name);
     if (start >= 0) {
-      const currentBlock = lines.slice(start, end).join('\n').trimEnd();
-      if (currentBlock === expectedBlock) continue;
+      const currentBlockLines = lines.slice(start, end);
+      if (normalizeTomlSectionForComparison(currentBlockLines) === normalizeTomlSectionForComparison(expectedBlock.split('\n'))) continue;
       hadExisting = true;
       const before = lines.slice(0, start);
       const after = lines.slice(end);
