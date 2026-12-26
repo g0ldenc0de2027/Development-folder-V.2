@@ -30,7 +30,7 @@
         {
           "zone_id": "analytics-toolbar",
           "primary_cta_count": 1,
-          "primary_cta_label": "Экспорт отчёта",
+          "primary_cta_label": "Запустить аудит",
           "components": ["segmented-control", "tabs", "primary-button", "settings-panel"]
         },
         {
@@ -44,7 +44,17 @@
           "components": ["bdi-isolate", "empty-state", "error-recovery-card"]
         },
         {
-          "zone_id": "delta-table",
+          "zone_id": "diff-and-evidence",
+          "primary_cta_count": 0,
+          "components": ["virtualized-table", "empty-state"]
+        },
+        {
+          "zone_id": "hotspot-and-waves",
+          "primary_cta_count": 0,
+          "components": ["virtualized-table", "empty-state"]
+        },
+        {
+          "zone_id": "vendor-scoreboard",
           "primary_cta_count": 0,
           "components": ["virtualized-table", "empty-state"]
         }

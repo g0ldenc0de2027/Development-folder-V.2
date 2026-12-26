@@ -2,6 +2,7 @@ import { esc } from '../components.mjs';
 import { dfIcon } from '../df-icons.mjs';
 import { registerView } from './registry.mjs';
 import { renderAuditAnalyticsView } from './audit-analytics-view.mjs';
+import { handleAuditAnalyticsAction } from './audit-analytics-actions.mjs';
 import {
   evaluateSharedKbPromotionGates,
   IMPROVEMENT_CATEGORIES,
@@ -125,14 +126,28 @@ export async function handleImprovementJournalAction(action, btn, deps = {}) {
     render?.();
     return true;
   }
+  if (await handleAuditAnalyticsAction(action, btn, deps)) return true;
   if (action === 'audit-select-project' || action === 'audit-refresh-analytics') {
-    const projectId = String(btn?.dataset?.projectId || ui.auditProjectId || document.getElementById('audit-project-select')?.value || 'all');
+    const doc = typeof document !== 'undefined' ? document : null;
+    const projectId = String(btn?.dataset?.projectId || ui.auditProjectId || doc?.getElementById('audit-project-select')?.value || 'all');
+    const changedProject = action === 'audit-select-project' && ui.auditProjectId !== projectId;
     ui.auditProjectId = projectId;
+    const reqToken = (Number(ui.auditReqToken) || 0) + 1;
+    ui.auditReqToken = reqToken;
+    if (changedProject) {
+      ui.hotspotMap = null;
+      ui.wavePlan = null;
+      ui.traceLinks = null;
+      ui.diffResult = null;
+      ui.vendorScoreboard = null;
+      ui.triageIdx = -1;
+    }
     if (action === 'audit-refresh-analytics') ui.auditBusy = true;
     render?.();
     try {
       if (!transport?.callTool) return true;
       const res = await transport.callTool('app_improvement_journal_action', { action: 'get_audit_analytics', projectId: projectId === 'all' ? '' : projectId });
+      if (ui.auditReqToken !== reqToken) return true;
       const sc = res?.structuredContent || res;
       if (sc?.ok === false || res?.isError) {
         if (action === 'audit-select-project') ui.auditDetail = null;
@@ -145,10 +160,11 @@ export async function handleImprovementJournalAction(action, btn, deps = {}) {
         }
       }
     } catch (err) {
+      if (ui.auditReqToken !== reqToken) return true;
       if (action === 'audit-select-project') ui.auditDetail = null;
       addToast?.(`Ошибка загрузки статистики аудитов: ${err?.message || err}`, 'err');
     } finally {
-      if (action === 'audit-refresh-analytics') ui.auditBusy = false;
+      if (action === 'audit-refresh-analytics' && ui.auditReqToken === reqToken) ui.auditBusy = false;
       render?.();
     }
     return true;

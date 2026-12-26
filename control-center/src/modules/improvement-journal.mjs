@@ -15,12 +15,13 @@ import {
   parseAuditFindingsPayload,
   runKbMemoryFilter,
 } from '../core/improvement-journal-logic.mjs';
-import { openImprovementJournalStore } from '../core/improvement-journal-store.mjs';
+import { openImprovementJournalStore, readCodeGraphEdgesReadOnly } from '../core/improvement-journal-store.mjs';
 import { runShelfwareAudit } from '../core/shelfware-audit-bridge.mjs';
 import { redactSecrets } from '../core/redaction.mjs';
 
-import { exportAuditReport } from '../core/audit-analytics-logic.mjs';
-import { runCombineAudit, verifyAuditFindingsAgainstDisk } from '../core/audit-harvester.mjs';
+import { auditFingerprint, exportAuditReport } from '../core/audit-analytics-logic.mjs';
+import { collectGitChurnMap, runCombineAudit, verifyAuditFindingsAgainstDisk } from '../core/audit-harvester.mjs';
+import { buildAuditTraceLinks, computeHotspotMap, planRemediationWaves } from '../core/audit-remediation-logic.mjs';
 import { computeVendorPrecisionScoreboard, runFaultInjectionRecallEval } from '../core/audit-verifier-logic.mjs';
 
 const countSchema = { type: 'integer', minimum: 0, maximum: 100000000 };
@@ -30,6 +31,7 @@ const SUPPORTED_ACTIONS = [
   'record_audit_run', 'list_audit_runs', 'get_audit_analytics', 'export_audit_report',
   'diff_audit_runs', 'suppress_audit_finding', 'list_audit_suppressions', 'revoke_audit_suppression', 'reconcile_ci_gate',
   'run_combine_audit', 'verify_audit_findings', 'get_vendor_scoreboard',
+  'get_hotspot_map', 'plan_remediation_waves', 'get_audit_trace_links', 'run_live_hygiene',
   'list', 'get', 'stats', 'kb_check', 'preview_kb_promotion',
   'add_finding', 'record_fast_fix', 'import_audit_findings',
   'run_ai_inspection', 'update_status', 'record_fix_outcome',
@@ -200,6 +202,24 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
             passedSuites: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 120 } },
             profile: { type: 'string', enum: ['A1', 'A2', 'A3'] },
             maxShards: { type: 'integer', minimum: 1, maximum: 8 },
+            maxCommits: { type: 'integer', minimum: 10, maximum: 400 },
+            maxFilesPerWave: { type: 'integer', minimum: 1, maximum: 30 },
+            maxItemsPerWave: { type: 'integer', minimum: 1, maximum: 20 },
+            closeStaleBaseline: { type: 'boolean' },
+            prs: {
+              type: 'array', maxItems: 100,
+              items: {
+                type: 'object', additionalProperties: false,
+                properties: {
+                  number: { type: 'integer', minimum: 1 },
+                  title: { type: 'string', maxLength: 240 },
+                  headRefName: { type: 'string', maxLength: 160 },
+                  branch: { type: 'string', maxLength: 160 },
+                  state: { type: 'string', maxLength: 32 },
+                  url: { type: 'string', maxLength: 300 },
+                },
+              },
+            },
             projectDir: { type: 'string', maxLength: 500 },
             manifest: { type: 'object', additionalProperties: true },
             commitSha: { type: 'string', maxLength: 128 },
@@ -342,6 +362,90 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
               const recallEval = runFaultInjectionRecallEval();
               return { ok: true, vendors, recallEval, recallEvalMode: 'synthetic_selftest', runsAnalyzed: runsWithFindings.length };
             });
+          }
+          if (action === 'get_hotspot_map') {
+            const trustedRoot = roots?.v2Root ? path.resolve(roots.v2Root) : '';
+            if (args?.projectDir && (!trustedRoot || path.resolve(String(args.projectDir)) !== trustedRoot)) {
+              return recoverable('UNREGISTERED_PROJECT_DIR', 'Для public-read действия разрешён только зарегистрированный корень проекта.');
+            }
+            const pDir = trustedRoot;
+            const churnRes = pDir ? await collectGitChurnMap(pDir, { maxCommits: args?.maxCommits || 120 }) : { ok: false, churn: {} };
+            const graphEdges = pDir ? readCodeGraphEdgesReadOnly(pDir) : [];
+            return withStore(roots, (journal) => {
+              const analytics = journal.getAuditAnalytics({ projectId: args?.projectId || '' });
+              const items = journal.query({ projectId: args?.projectId || undefined, limit: 200 });
+              const combined = [...(analytics.activeFindings || []), ...items];
+              const map = computeHotspotMap([], {
+                gitChurn: churnRes.churn,
+                graphEdges,
+                findings: combined,
+                limit: args?.limit || 30,
+              });
+              return { ok: true, gitChurnOk: churnRes.ok, graphEdgesCount: graphEdges.length, ...map };
+            });
+          }
+          if (action === 'plan_remediation_waves') {
+            const trustedRoot = roots?.v2Root ? path.resolve(roots.v2Root) : '';
+            if (args?.projectDir && (!trustedRoot || path.resolve(String(args.projectDir)) !== trustedRoot)) {
+              return recoverable('UNREGISTERED_PROJECT_DIR', 'Для public-read действия разрешён только зарегистрированный корень проекта.');
+            }
+            const pDir = trustedRoot;
+            const graphEdges = pDir ? readCodeGraphEdgesReadOnly(pDir) : [];
+            return withStore(roots, (journal) => {
+              const analytics = journal.getAuditAnalytics({ projectId: args?.projectId || '' });
+              const items = journal.query({ projectId: args?.projectId || undefined, limit: 200 });
+              const openItems = items.filter((it) => !['fixed', 'auto_fixed', 'rejected', 'deferred'].includes(it.status));
+              const merged = [];
+              const seenFp = new Set();
+              for (const entry of [...openItems, ...(analytics.activeFindings || [])]) {
+                const fp = String(entry?.fingerprint || auditFingerprint(entry) || '').trim().toLowerCase();
+                if (fp && seenFp.has(fp)) continue;
+                if (fp) seenFp.add(fp);
+                merged.push(entry);
+              }
+              const plan = planRemediationWaves(merged, {
+                graphEdges,
+                maxFilesPerWave: args?.maxFilesPerWave || 8,
+                maxItemsPerWave: args?.maxItemsPerWave || 5,
+              });
+              return { ok: true, sourceCount: merged.length, graphEdgesCount: graphEdges.length, ...plan };
+            });
+          }
+          if (action === 'get_audit_trace_links') {
+            return withStore(roots, (journal) => {
+              const rawRuns = journal.listAuditRuns({ projectId: args?.projectId || '', limit: 30 });
+              const runs = rawRuns.map((r) => journal.getAuditRun(r.id)).filter(Boolean);
+              const items = journal.query({ projectId: args?.projectId || undefined, limit: 200 });
+              const trace = buildAuditTraceLinks({ runs, items, prs: Array.isArray(args?.prs) ? args.prs : [] });
+              return { ok: true, ...trace };
+            });
+          }
+          if (action === 'run_live_hygiene') {
+            const targetProjectId = String(args?.projectId || 'v2:main').trim() || 'v2:main';
+            let activeShelfwareKeys = [];
+            let shelfwareChecked = false;
+            if (args?.closeStaleBaseline) {
+              if (targetProjectId !== 'v2:main') {
+                return recoverable('HYGIENE_PROJECT_UNSUPPORTED', 'Авто-сверка baseline No-Shelfware поддерживается только для v2:main.');
+              }
+              const sw = await runShelfwareAudit(roots);
+              if (!sw?.ok) return recoverable('SHELFWARE_AUDIT_FAILED', sw?.guidance || 'Не удалось проверить baseline No-Shelfware.');
+              shelfwareChecked = true;
+              activeShelfwareKeys = [
+                ...(Array.isArray(sw.regressions) ? sw.regressions : []),
+                ...(Array.isArray(sw.sleeping) ? sw.sleeping : []),
+              ].map((x) => String(x?.id || '').trim()).filter(Boolean);
+            }
+            const res = withStore(roots, (journal) => journal.runLiveHygiene({
+              projectId: targetProjectId,
+              passedSuites: Array.isArray(args?.passedSuites) ? args.passedSuites : [],
+              closeStaleShelfware: Boolean(args?.closeStaleBaseline && shelfwareChecked),
+              activeShelfwareKeys,
+              commitSha: args?.commitSha || '',
+              actor: 'live-hygiene',
+            }));
+            await cfgStore?.appendOperatorAudit?.('run_live_hygiene', res.projectId, `closed=${res.totalClosed}`);
+            return { ok: true, shelfwareChecked, ...res };
           }
           if (action === 'stats') {
             return withStore(roots, (journal) => ({ ok: true, stats: journal.getStats(), roster: INSPECTOR_ROSTER }));
@@ -793,14 +897,25 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
     ],
 
     async getSummary(ctx) {
-      const { stats, items, auditAnalytics } = withStore(ctx.roots, (journal) => ({
-        auditAnalytics: {
-          portfolio: journal.getAuditAnalytics().portfolio,
-          recentRuns: journal.listAuditRuns({ limit: 50 }),
-        },
-        stats: journal.getStats(),
-        items: journal.query({ limit: 120 }),
-      }));
+      const { stats, items, auditAnalytics } = withStore(ctx.roots, (journal) => {
+        const analytics = journal.getAuditAnalytics({ maxRuns: 50 });
+        return {
+          auditAnalytics: {
+            portfolio: analytics.portfolio,
+            selectedProjectId: analytics.selectedProjectId,
+            latestRun: analytics.latestRun,
+            previousRun: analytics.previousRun,
+            delta: analytics.delta,
+            subIndices: analytics.subIndices,
+            counterfactuals: analytics.counterfactuals,
+            sla: analytics.sla,
+            suppressionsCount: Array.isArray(analytics.suppressions) ? analytics.suppressions.length : 0,
+            recentRuns: journal.listAuditRuns({ limit: 50 }),
+          },
+          stats: journal.getStats(),
+          items: journal.query({ limit: 120 }),
+        };
+      });
       const alerts = [];
       const openP0 = items.filter((i) => i.severity === 'P0' && !['fixed', 'auto_fixed', 'rejected', 'deferred'].includes(i.status));
       if (openP0.length > 0) {
