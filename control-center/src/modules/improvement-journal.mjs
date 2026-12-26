@@ -26,6 +26,7 @@ const countFields = { p0: countSchema, p1: countSchema, p2: countSchema, p3: cou
 
 const SUPPORTED_ACTIONS = [
   'record_audit_run', 'list_audit_runs', 'get_audit_analytics', 'export_audit_report',
+  'diff_audit_runs', 'suppress_audit_finding', 'list_audit_suppressions', 'revoke_audit_suppression', 'reconcile_ci_gate',
   'list', 'get', 'stats', 'kb_check', 'preview_kb_promotion',
   'add_finding', 'record_fast_fix', 'import_audit_findings',
   'run_ai_inspection', 'update_status', 'record_fix_outcome',
@@ -182,7 +183,19 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
           additionalProperties: false,
           properties: {
             action: { type: 'string', enum: SUPPORTED_ACTIONS },
-            format: { type: 'string', enum: ['markdown', 'html', 'json'] },
+            format: { type: 'string', enum: ['markdown', 'html', 'json', 'sarif'] },
+            runIdA: { type: 'string', maxLength: 32 },
+            runIdB: { type: 'string', maxLength: 32 },
+            fingerprint: { type: 'string', maxLength: 512 },
+            suppressionId: { type: 'integer', minimum: 1 },
+            kind: { type: 'string', enum: ['false_positive', 'risk_accepted', 'not_useful'] },
+            reason: { type: 'string', maxLength: 600 },
+            evidenceHash: { type: 'string', maxLength: 128 },
+            vendor: { type: 'string', maxLength: 80 },
+            ttlDays: { type: 'integer', minimum: 1, maximum: 365 },
+            includeRevoked: { type: 'boolean' },
+            passedSuites: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 120 } },
+            manifest: { type: 'object', additionalProperties: true },
             commitSha: { type: 'string', maxLength: 128 },
             auditLevel: { type: 'string', maxLength: 64 },
             scopeSummary: { type: 'string', maxLength: 2000 },
@@ -202,6 +215,11 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
                   filePath: { type: 'string', maxLength: 500 },
                   status: { type: 'string', maxLength: 64 },
                   vendor: { type: 'string', maxLength: 100 },
+                  lineStart: { type: 'integer', minimum: 1, maximum: 10000000 },
+                  symbol: { type: 'string', maxLength: 160 },
+                  snippetHash: { type: 'string', maxLength: 128 },
+                  verificationState: { type: 'string', enum: ['VERIFIED', 'UNVERIFIED', 'DISPUTED', 'REFUTED'] },
+                  evidence: { type: 'object', additionalProperties: true },
                 },
               },
             },
@@ -247,13 +265,45 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
           if (action === 'get_audit_analytics' || action === 'export_audit_report') {
             return withStore(roots, journal => {
               const analytics = journal.getAuditAnalytics(args);
+              if (action === 'export_audit_report' && String(args?.projectId || '').trim() && analytics.runs.length === 0) {
+                return recoverable('AUDIT_PROJECT_NOT_FOUND', `История аудитов для проекта "${String(args.projectId).trim()}" не найдена.`);
+              }
               if (action === 'get_audit_analytics') return { ok: true, ...analytics };
               const report = exportAuditReport({
                 projectName: analytics.latestRun?.projectName, projectId: analytics.selectedProjectId,
-                runs: analytics.runs.map(run => run.findings ? run : journal.getAuditRun(run.id)),
+                runs: analytics.runs.slice(0, 50).map(run => run.findings ? run : journal.getAuditRun(run.id)),
                 delta: analytics.delta, format: args.format, redactFn: redactSecrets,
               });
-              return { ok: true, report };
+              return { ok: true, report, truncated: analytics.runs.length > 50, totalRuns: analytics.runs.length };
+            });
+          }
+          if (action === 'diff_audit_runs') {
+            return withStore(roots, journal => {
+              const diff = journal.diffAuditRuns(args?.runIdA, args?.runIdB);
+              if (!diff) return recoverable('AUDIT_RUN_NOT_FOUND', 'Один или оба запуска аудита не найдены.');
+              return { ok: true, ...diff };
+            });
+          }
+          if (action === 'suppress_audit_finding') {
+            return withStore(roots, journal => {
+              const suppression = journal.addAuditSuppression(args);
+              return { ok: true, suppression };
+            });
+          }
+          if (action === 'list_audit_suppressions') {
+            return withStore(roots, journal => ({ ok: true, suppressions: journal.listAuditSuppressions(args) }));
+          }
+          if (action === 'revoke_audit_suppression') {
+            return withStore(roots, journal => {
+              const suppression = journal.revokeAuditSuppression(args?.suppressionId, 'owner');
+              if (!suppression) return recoverable('SUPPRESSION_NOT_FOUND', 'Запись подавления не найдена.');
+              return { ok: true, suppression };
+            });
+          }
+          if (action === 'reconcile_ci_gate') {
+            return withStore(roots, journal => {
+              const res = journal.reconcileGreenCiGate(args);
+              return { ok: true, ...res, stats: journal.getStats() };
             });
           }
           if (action === 'stats') {

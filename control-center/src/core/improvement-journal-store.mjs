@@ -17,19 +17,88 @@ import { createWalValve, withImmediateTransaction } from './sqlite-wal-valve.mjs
 
 import { redactSecrets } from './redaction.mjs';
 
-import { auditCounts, auditFingerprint, buildProjectAuditPortfolio, computeAuditHealthScore, redactAuditText } from './audit-analytics-logic.mjs';
+import {
+  applyActiveSuppressions,
+  auditCounts,
+  auditFingerprint,
+  buildProjectAuditPortfolio,
+  computeAuditDelta,
+  computeAuditHealthScore,
+  computeAuditHealthScoreV2,
+  computeAuditSubIndices,
+  computeCounterfactuals,
+  deduplicateAuditFindings,
+  evaluateAuditSlaMttr,
+  redactAuditText,
+} from './audit-analytics-logic.mjs';
 
 const AUDIT_COLUMNS = `id, seq, project_id AS projectId, project_name AS projectName,
   commit_sha AS commitSha, audit_level AS auditLevel, scope_summary AS scopeSummary,
-  health_score AS healthScore, health_grade AS healthGrade, p0_count AS p0Count,
-  p1_count AS p1Count, p2_count AS p2Count, p3_count AS p3Count, total_findings AS totalFindings,
-  vendors_json AS vendorsJson, notes, created_at_utc AS createdAtUtc`;
+  health_score AS healthScore, health_grade AS healthGrade,
+  health_score_v2 AS healthScoreV2, health_grade_v2 AS healthGradeV2,
+  penalty, manifest_json AS manifestJson, sub_indices_json AS subIndicesJson,
+  p0_count AS p0Count, p1_count AS p1Count, p2_count AS p2Count, p3_count AS p3Count,
+  total_findings AS totalFindings, vendors_json AS vendorsJson, notes, created_at_utc AS createdAtUtc`;
 
-function hydrateAudit({ vendorsJson, ...row }) {
-  return { ...row, counts: auditCounts(row), vendors: safeJsonParse(vendorsJson, []) };
+const SEVERITY_RANK = Object.freeze({ P0: 3, P1: 2, P2: 1, P3: 0 });
+const AUTONOMY_RANK = Object.freeze({ L3: 3, L2: 2, L1: 1 });
+const SUPPRESSION_KINDS = Object.freeze(['false_positive', 'risk_accepted', 'not_useful']);
+
+function hydrateAudit({ vendorsJson, manifestJson, subIndicesJson, ...row }) {
+  const counts = auditCounts(row);
+  const v2Fallback = computeAuditHealthScoreV2(counts);
+  return {
+    ...row,
+    counts,
+    healthScoreV2: Number.isFinite(Number(row.healthScoreV2)) && row.healthScoreV2 !== null ? Number(row.healthScoreV2) : v2Fallback.score,
+    healthGradeV2: row.healthGradeV2 || v2Fallback.grade,
+    penalty: Number.isFinite(Number(row.penalty)) && row.penalty !== null ? Number(row.penalty) : v2Fallback.penalty,
+    manifest: safeJsonParse(manifestJson, {}),
+    subIndices: safeJsonParse(subIndicesJson, {}),
+    vendors: safeJsonParse(vendorsJson, []),
+  };
+}
+
+function hydrateSuppression(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    fingerprint: row.fingerprint,
+    kind: row.kind,
+    actor: row.actor,
+    reason: row.reason,
+    evidenceHash: row.evidence_hash,
+    vendor: row.vendor,
+    createdAtUtc: row.created_at_utc,
+    expiresAtUtc: row.expires_at_utc,
+    revokedAtUtc: row.revoked_at_utc,
+  };
 }
 
 const auditText = value => redactAuditText(redactSecrets(String(value ?? '').trim()));
+const auditIdText = (value, maxLen = 160) => {
+  const s = String(value ?? '').trim().slice(0, maxLen);
+  return /^[A-Za-z0-9._:/-]+$/.test(s) ? s : auditText(s).slice(0, maxLen);
+};
+
+function sanitizeJsonObject(obj, depth = 0, budget = { left: 40 }) {
+  if (depth > 4 || budget.left <= 0 || !obj || typeof obj !== 'object') return {};
+  if (Array.isArray(obj)) {
+    return obj.slice(0, 12).map(item => (typeof item === 'object' && item !== null ? sanitizeJsonObject(item, depth + 1, budget) : (typeof item === 'string' ? auditText(item).slice(0, 240) : item)));
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(obj).slice(0, 16)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    budget.left -= 1;
+    if (budget.left < 0) break;
+    const sk = auditText(k).slice(0, 80);
+    if (typeof v === 'string') out[sk] = auditText(v).slice(0, 240);
+    else if (typeof v === 'number' || typeof v === 'boolean' || v === null) out[sk] = v;
+    else if (typeof v === 'object') out[sk] = sanitizeJsonObject(v, depth + 1, budget);
+  }
+  return out;
+}
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS audit_runs (
@@ -42,6 +111,20 @@ CREATE TABLE IF NOT EXISTS audit_run_findings (
   id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT REFERENCES audit_runs(id),
   fingerprint TEXT, severity TEXT, category TEXT, title TEXT, file_path TEXT, status TEXT, vendor TEXT
 );
+CREATE TABLE IF NOT EXISTS audit_suppressions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  actor TEXT NOT NULL DEFAULT 'owner',
+  reason TEXT NOT NULL,
+  evidence_hash TEXT NOT NULL DEFAULT '',
+  vendor TEXT NOT NULL DEFAULT '',
+  created_at_utc TEXT NOT NULL,
+  expires_at_utc TEXT NOT NULL DEFAULT '',
+  revoked_at_utc TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_audit_supp_proj ON audit_suppressions(project_id, fingerprint);
 CREATE INDEX IF NOT EXISTS idx_audit_project ON audit_runs(project_id, created_at_utc DESC, seq DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_runs(created_at_utc DESC, seq DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_findings ON audit_run_findings(run_id, fingerprint);
@@ -188,12 +271,40 @@ export class ImprovementJournalStore {
     try {
       this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
       this.db.exec(SCHEMA_SQL);
+      this.#ensureAdditiveMigrations();
       this.walValve = createWalValve({ db: this.db, dbPath: this.dbPath });
       this.walValve.init();
     } catch (err) {
       this.close();
       throw err;
     }
+  }
+
+  #ensureAdditiveMigrations() {
+    withImmediateTransaction(this.db, () => {
+      const ensureCols = (table, cols) => {
+        const existing = new Set(this.db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name));
+        for (const [name, ddl] of cols) {
+          if (!existing.has(name)) {
+            this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${ddl}`);
+          }
+        }
+      };
+      ensureCols('audit_runs', [
+        ['manifest_json', "TEXT NOT NULL DEFAULT '{}'"],
+        ['health_score_v2', 'INTEGER'],
+        ['health_grade_v2', "TEXT NOT NULL DEFAULT ''"],
+        ['penalty', 'REAL'],
+        ['sub_indices_json', "TEXT NOT NULL DEFAULT '{}'"],
+      ]);
+      ensureCols('audit_run_findings', [
+        ['line_start', 'INTEGER'],
+        ['symbol', "TEXT NOT NULL DEFAULT ''"],
+        ['snippet_hash', "TEXT NOT NULL DEFAULT ''"],
+        ['verification_state', "TEXT NOT NULL DEFAULT 'UNVERIFIED'"],
+        ['evidence_json', "TEXT NOT NULL DEFAULT '{}'"],
+      ]);
+    });
   }
 
   #mutate(fn) {
@@ -210,34 +321,81 @@ export class ImprovementJournalStore {
   }
 
   recordAuditRun(input = {}) {
-    const projectId = auditText(input.projectId) || 'v2:main';
-    const findings = input.findings ?? [];
-    if (!Array.isArray(findings)) throw new TypeError('Expected findings array');
-    const { p0, p1, p2, p3, total } = auditCounts(input);
+    const projectId = auditIdText(input.projectId, 120) || 'v2:main';
+    const rawFindings = input.findings ?? [];
+    if (!Array.isArray(rawFindings)) throw new TypeError('Expected findings array');
+    const dedupFindings = rawFindings.length > 0 ? deduplicateAuditFindings(rawFindings) : [];
+    const countsSource = dedupFindings.length > 0 ? { findings: dedupFindings } : input;
+    const { p0, p1, p2, p3, total } = auditCounts(countsSource);
     const { score, grade } = computeAuditHealthScore({ p0, p1, p2, p3 });
-    const vendors = (input.vendors ?? [...new Set(findings.map(f => f.vendor).filter(Boolean))]).map(auditText);
+    const v2 = computeAuditHealthScoreV2({ p0, p1, p2, p3 });
+    const subIndices = computeAuditSubIndices(dedupFindings);
+    const rawManifest = input.manifest && typeof input.manifest === 'object' ? input.manifest : {};
+    const manifest = {
+      commitSha: auditIdText(rawManifest.commitSha ?? input.commitSha, 128),
+      dirtyTreeDigest: auditIdText(rawManifest.dirtyTreeDigest, 128),
+      scopeHash: auditIdText(rawManifest.scopeHash, 128),
+      auditProfile: auditIdText(rawManifest.auditProfile ?? input.auditLevel, 64),
+      shardsCompleted: Number.isInteger(rawManifest.shardsCompleted) ? rawManifest.shardsCompleted : 0,
+      shardsTotal: Number.isInteger(rawManifest.shardsTotal) ? rawManifest.shardsTotal : 0,
+      coveredFiles: Array.isArray(rawManifest.coveredFiles)
+        ? rawManifest.coveredFiles.map(p => String(p || '').replace(/\\/g, '/').trim().slice(0, 300)).filter(Boolean).slice(0, 2000)
+        : [],
+      toolVersions: rawManifest.toolVersions && typeof rawManifest.toolVersions === 'object' ? sanitizeJsonObject(rawManifest.toolVersions) : {},
+      rawFindingsCount: rawFindings.length,
+      uniqueFindingsCount: dedupFindings.length,
+    };
+    const vendors = (input.vendors ?? [...new Set(dedupFindings.map(f => f.vendor).filter(Boolean))]).map(auditText);
     return this.#mutate(() => {
       const { seq } = this.db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM audit_runs').get();
       const id = 'AUD-' + String(seq).padStart(4, '0');
       this.db.prepare(`INSERT INTO audit_runs
         (id, seq, project_id, project_name, commit_sha, audit_level, scope_summary, health_score,
-         health_grade, p0_count, p1_count, p2_count, p3_count, total_findings, vendors_json, notes, created_at_utc)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-        id, seq, projectId, auditText(input.projectName) || projectId, auditText(input.commitSha),
-        auditText(input.auditLevel), auditText(input.scopeSummary), score, grade, p0, p1, p2, p3, total,
-        JSON.stringify(vendors), auditText(input.notes), new Date().toISOString());
+         health_grade, health_score_v2, health_grade_v2, penalty, manifest_json, sub_indices_json,
+         p0_count, p1_count, p2_count, p3_count, total_findings, vendors_json, notes, created_at_utc)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        id, seq, projectId, auditText(input.projectName) || projectId, auditIdText(input.commitSha, 128),
+        auditText(input.auditLevel), auditText(input.scopeSummary), score, grade,
+        v2.score, v2.grade, v2.penalty, JSON.stringify(manifest), JSON.stringify(subIndices),
+        p0, p1, p2, p3, total, JSON.stringify(vendors), auditText(input.notes), new Date().toISOString());
       const insert = this.db.prepare(`INSERT INTO audit_run_findings
-        (run_id, fingerprint, severity, category, title, file_path, status, vendor) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
-      for (const f of findings) {
-        insert.run(id, auditText(auditFingerprint(f)), auditText(f.severity).toUpperCase(),
-          auditText(f.category), auditText(f.title), auditText(f.filePath), auditText(f.status), auditText(f.vendor));
+        (run_id, fingerprint, severity, category, title, file_path, status, vendor, line_start, symbol, snippet_hash, verification_state, evidence_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const f of dedupFindings) {
+        const cleanFilePath = auditText(f.filePath ?? f.file_path ?? '');
+        const rawFp = auditFingerprint({
+          fingerprint: f.fingerprint,
+          category: f.category,
+          title: f.title,
+          filePath: cleanFilePath,
+        });
+        const lineStart = Number.isInteger(Number(f.lineStart)) && Number(f.lineStart) > 0 ? Number(f.lineStart) : null;
+        const safeVer = ['VERIFIED', 'UNVERIFIED', 'DISPUTED', 'REFUTED'].includes(String(f.verificationState || '').toUpperCase())
+          ? String(f.verificationState).toUpperCase()
+          : 'UNVERIFIED';
+        const evJson = f.evidence && typeof f.evidence === 'object' ? JSON.stringify(sanitizeJsonObject(f.evidence)) : '{}';
+        insert.run(
+          id,
+          rawFp ? auditText(rawFp) : '',
+          auditIdText(f.severity, 8).toUpperCase(),
+          auditText(f.category),
+          auditText(f.title),
+          cleanFilePath,
+          auditText(f.status),
+          auditText(f.vendor),
+          lineStart,
+          auditText(f.symbol || ''),
+          auditIdText(f.snippetHash || '', 128),
+          safeVer,
+          evJson,
+        );
       }
       return this.getAuditRun(id);
     });
   }
 
   listAuditRuns({ projectId = '', limit = 100 } = {}) {
-    const normProjectId = auditText(projectId);
+    const normProjectId = auditIdText(projectId, 120);
     const filter = normProjectId ? 'WHERE project_id = ?' : '';
     const size = Number.isInteger(limit) ? Math.max(1, Math.min(200, limit)) : 100;
     return this.db.prepare(`SELECT ${AUDIT_COLUMNS} FROM audit_runs ${filter}
@@ -245,29 +403,149 @@ export class ImprovementJournalStore {
   }
 
   getAuditRun(id) {
-    const row = this.db.prepare(`SELECT ${AUDIT_COLUMNS} FROM audit_runs WHERE id = ?`).get(id);
+    const row = this.db.prepare(`SELECT ${AUDIT_COLUMNS} FROM audit_runs WHERE id = ?`).get(auditIdText(id, 32));
     if (!row) return null;
     const findings = this.db.prepare(`SELECT fingerprint, severity, category, title, file_path AS filePath,
-      status, vendor FROM audit_run_findings WHERE run_id = ? ORDER BY id`).all(id).map(f => ({ ...f }));
+      status, vendor, line_start AS lineStart, symbol, snippet_hash AS snippetHash,
+      verification_state AS verificationState, evidence_json AS evidenceJson
+      FROM audit_run_findings WHERE run_id = ? ORDER BY id`).all(row.id).map(({ evidenceJson, ...f }) => ({
+      ...f,
+      evidence: safeJsonParse(evidenceJson, {}),
+    }));
     return { ...hydrateAudit(row), findings };
   }
 
-  getAuditAnalytics({ projectId = '' } = {}) {
+  diffAuditRuns(runIdA, runIdB) {
+    const runA = this.getAuditRun(runIdA);
+    const runB = this.getAuditRun(runIdB);
+    if (!runA || !runB) return null;
+    return { runA, runB, delta: computeAuditDelta(runA, runB) };
+  }
+
+  addAuditSuppression({ projectId = 'v2:main', fingerprint, kind = 'false_positive', actor = 'owner', reason, evidenceHash = '', vendor = '', ttlDays = 30 } = {}) {
+    const safeProject = auditIdText(projectId, 120) || 'v2:main';
+    const safeFp = auditIdText(fingerprint, 512).toLowerCase();
+    const safeKind = String(kind || '').trim().toLowerCase();
+    const safeReason = auditText(reason).slice(0, 600);
+    if (!safeFp) throw new Error('SUPPRESSION_FINGERPRINT_REQUIRED');
+    if (!SUPPRESSION_KINDS.includes(safeKind)) throw new Error(`INVALID_SUPPRESSION_KIND:${safeKind}`);
+    if (!safeReason) throw new Error('SUPPRESSION_REASON_REQUIRED');
+    const days = Number.isFinite(Number(ttlDays)) ? Math.max(1, Math.min(365, Math.round(Number(ttlDays)))) : 30;
+    const nowMs = Date.now();
+    const now = new Date(nowMs).toISOString();
+    const expiresAtUtc = new Date(nowMs + days * 86_400_000).toISOString();
+    return this.#mutate(() => {
+      const res = this.db.prepare(`INSERT INTO audit_suppressions
+        (project_id, fingerprint, kind, actor, reason, evidence_hash, vendor, created_at_utc, expires_at_utc, revoked_at_utc)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '')`).run(
+        safeProject, safeFp, safeKind, auditIdText(actor, 80) || 'owner', safeReason,
+        auditIdText(evidenceHash, 128).toLowerCase(), auditText(vendor).slice(0, 80), now, expiresAtUtc,
+      );
+      const row = this.db.prepare('SELECT * FROM audit_suppressions WHERE id = ?').get(res.lastInsertRowid);
+      return hydrateSuppression(row);
+    });
+  }
+
+  listAuditSuppressions({ projectId = '', includeRevoked = false } = {}) {
+    const where = [];
+    const params = [];
+    const safeProject = auditIdText(projectId, 120);
+    if (safeProject) { where.push('project_id = ?'); params.push(safeProject); }
+    if (!includeRevoked) where.push("revoked_at_utc = ''");
+    const sql = `SELECT * FROM audit_suppressions ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC${includeRevoked ? ' LIMIT 500' : ''}`;
+    return this.db.prepare(sql).all(...params).map(hydrateSuppression);
+  }
+
+  revokeAuditSuppression(id, actor = 'owner') {
+    const numId = Number(id);
+    if (!Number.isInteger(numId) || numId < 1) return null;
+    return this.#mutate(() => {
+      const existing = this.db.prepare('SELECT * FROM audit_suppressions WHERE id = ?').get(numId);
+      if (!existing) return null;
+      if (existing.revoked_at_utc) return hydrateSuppression(existing);
+      const now = new Date().toISOString();
+      this.db.prepare('UPDATE audit_suppressions SET revoked_at_utc = ? WHERE id = ? AND revoked_at_utc = ?')
+        .run(now, numId, '');
+      return hydrateSuppression(this.db.prepare('SELECT * FROM audit_suppressions WHERE id = ?').get(numId));
+    });
+  }
+
+  getAuditAnalytics({ projectId = '', maxRuns = 200 } = {}) {
+    const cap = Number.isInteger(Number(maxRuns)) ? Math.max(1, Math.min(500, Number(maxRuns))) : 200;
+    const requestedProjectId = auditIdText(projectId, 120);
     const history = this.db.prepare(`SELECT ${AUDIT_COLUMNS} FROM audit_runs
-      ORDER BY created_at_utc DESC, seq DESC`).all().map(hydrateAudit);
-    const selectedProjectId = auditText(projectId) || history[0]?.projectId || '';
+      ORDER BY created_at_utc DESC, seq DESC LIMIT ?`).all(cap).map(hydrateAudit);
+    const selectedProjectId = requestedProjectId || history[0]?.projectId || '';
+    const runs = requestedProjectId
+      ? this.db.prepare(`SELECT ${AUDIT_COLUMNS} FROM audit_runs WHERE project_id = ?
+          ORDER BY created_at_utc DESC, seq DESC LIMIT ?`).all(requestedProjectId, cap).map(hydrateAudit)
+      : history.filter(r => r.projectId === selectedProjectId);
     const seen = new Map();
-    const runs = [];
     for (const run of history) {
       const n = seen.get(run.projectId) ?? 0;
       seen.set(run.projectId, n + 1);
       if (n < 2) run.findings = this.getAuditRun(run.id).findings;
-      if (run.projectId === selectedProjectId) runs.push(run);
+    }
+    for (let i = 0; i < Math.min(2, runs.length); i += 1) {
+      if (!runs[i].findings) runs[i].findings = this.getAuditRun(runs[i].id).findings;
     }
     const portfolio = buildProjectAuditPortfolio(history);
-    const selected = portfolio.find(p => p.projectId === selectedProjectId);
-    return { portfolio, selectedProjectId, runs, latestRun: selected?.latest ?? null,
-      previousRun: selected?.previous ?? null, delta: selected?.delta ?? null, findings: selected?.latest.findings ?? [] };
+    const selected = requestedProjectId
+      ? buildProjectAuditPortfolio(runs)[0] ?? null
+      : portfolio.find(p => p.projectId === selectedProjectId) ?? null;
+    const latestFindings = selected?.latest?.findings ?? [];
+    const suppressions = selectedProjectId ? this.listAuditSuppressions({ projectId: selectedProjectId }) : [];
+    const nowUtc = new Date().toISOString();
+    const suppResult = applyActiveSuppressions(latestFindings, suppressions, { nowUtc });
+    const subIndices = computeAuditSubIndices(suppResult.activeFindings);
+    const counterfactuals = computeCounterfactuals(suppResult.activeFindings);
+    const sla = evaluateAuditSlaMttr(this.query({ projectId: selectedProjectId || undefined, limit: 200 }), { nowUtc });
+    return {
+      portfolio,
+      selectedProjectId,
+      runs,
+      latestRun: selected?.latest ?? null,
+      previousRun: selected?.previous ?? null,
+      delta: selected?.delta ?? null,
+      findings: latestFindings,
+      activeFindings: suppResult.activeFindings,
+      suppressedFindings: suppResult.suppressedFindings,
+      suppressions,
+      subIndices,
+      counterfactuals,
+      sla,
+    };
+  }
+
+  reconcileGreenCiGate({ projectId = 'v2:main', passedSuites = [], commitSha = '', actor = 'quality-gate' } = {}) {
+    const safeProj = auditIdText(projectId, 120) || 'v2:main';
+    const suites = (Array.isArray(passedSuites) ? passedSuites : [])
+      .map(s => String(s || '').trim().toLowerCase())
+      .filter(s => s && /^[a-z0-9._-]+\.(?:ps1|mjs|js|test\.mjs)$/.test(s));
+    if (suites.length === 0) return { closedIds: [], count: 0 };
+    const closedStatuses = new Set(['fixed', 'auto_fixed', 'rejected', 'deferred']);
+    return this.#mutate(() => {
+      const openCi = this.db.prepare("SELECT * FROM improvements WHERE project_id = ? AND source_kind = 'ci_gate'").all(safeProj);
+      const closedIds = [];
+      const now = new Date().toISOString();
+      const shaLabel = auditIdText(commitSha, 40);
+      for (const row of openCi) {
+        if (closedStatuses.has(row.status) || row.autonomy_level === 'L3') continue;
+        const hay = `${row.title} ${row.description}`.toLowerCase();
+        const matched = suites.some(s => hay.includes(s));
+        if (!matched) continue;
+        this.db.prepare('UPDATE improvements SET status = ?, updated_at_utc = ?, guard_test = CASE WHEN guard_test = ? THEN ? ELSE guard_test END WHERE id = ?')
+          .run('fixed', now, '', 'scripts/quality-gate.ps1', row.id);
+        this.appendTimeline(row.id, {
+          actor: auditIdText(actor, 80) || 'quality-gate',
+          action: 'auto_resolved_by_ci',
+          summary: `Автозакрыто зелёным прогоном quality-gate${shaLabel ? ` @ ${shaLabel}` : ''}.`,
+          meta: { passedSuites: suites.slice(0, 12), commitSha: shaLabel },
+        });
+        closedIds.push(row.id);
+      }
+      return { closedIds, count: closedIds.length };
+    });
   }
 
   nextId() {
@@ -319,28 +597,45 @@ export class ImprovementJournalStore {
       const existing = this.db.prepare('SELECT * FROM improvements WHERE fingerprint = ?').get(fingerprint);
       if (existing) {
         const nextCount = (Number(existing.repeat_count) || 1) + 1;
-        const nextStatus = input.forceStatus && IMPROVEMENT_STATUSES.includes(input.forceStatus) ? input.forceStatus : existing.status;
+        const sevEscalated = (SEVERITY_RANK[triage.severity] ?? 0) > (SEVERITY_RANK[existing.severity] ?? 0);
+        const autEscalated = (AUTONOMY_RANK[triage.autonomyLevel] ?? 0) > (AUTONOMY_RANK[existing.autonomy_level] ?? 0);
+        const nextSeverity = sevEscalated ? triage.severity : existing.severity;
+        const nextAutonomy = autEscalated ? triage.autonomyLevel : existing.autonomy_level;
+        const nextTrack = (sevEscalated || autEscalated) && ['L2', 'L3'].includes(nextAutonomy) ? 'journal' : existing.track;
+        const reopened = (sevEscalated || autEscalated) && ['fixed', 'auto_fixed', 'rejected', 'deferred'].includes(existing.status);
+        const nextStatus = input.forceStatus && IMPROVEMENT_STATUSES.includes(input.forceStatus)
+          ? input.forceStatus
+          : (reopened ? 'new' : existing.status);
         this.db.prepare(`
           UPDATE improvements
           SET repeat_count = COALESCE(repeat_count, 1) + 1, last_seen_utc = ?, updated_at_utc = ?, status = ?,
+              severity = ?, autonomy_level = ?, track = ?,
               before_metric = CASE WHEN ? != '' THEN ? ELSE before_metric END,
               after_metric = CASE WHEN ? != '' THEN ? ELSE after_metric END,
               guard_test = CASE WHEN ? != '' THEN ? ELSE guard_test END
           WHERE id = ?
         `).run(
-          now, now, nextStatus,
+          now, now, nextStatus, nextSeverity, nextAutonomy, nextTrack,
           normalizeTextField(input.beforeMetric, 200), normalizeTextField(input.beforeMetric, 200),
           normalizeTextField(input.afterMetric, 200), normalizeTextField(input.afterMetric, 200),
           normalizeTextField(input.guardTest, 300), normalizeTextField(input.guardTest, 300),
           existing.id,
         );
+        if (sevEscalated || autEscalated) {
+          this.appendTimeline(existing.id, {
+            actor: input.actor || finderModel || finderVendor || 'system',
+            action: 'severity_escalated',
+            summary: `Эскалация при повторе: ${existing.severity}/${existing.autonomy_level} → ${nextSeverity}/${nextAutonomy}.`,
+            meta: { fromSeverity: existing.severity, toSeverity: nextSeverity, fromAutonomy: existing.autonomy_level, toAutonomy: nextAutonomy },
+          });
+        }
         this.appendTimeline(existing.id, {
           actor: input.actor || finderModel || finderVendor || 'system',
           action: 'repeat_detected',
           summary: `Повторная фиксация находки (×${nextCount}, источник: ${sourceKind}).`,
           meta: { repeatCount: nextCount, sourceKind },
         });
-        return { created: false, deduplicated: true, item: this.getById(existing.id) };
+        return { created: false, deduplicated: true, escalated: sevEscalated || autEscalated, item: this.getById(existing.id) };
       }
 
       const id = this.nextId();
