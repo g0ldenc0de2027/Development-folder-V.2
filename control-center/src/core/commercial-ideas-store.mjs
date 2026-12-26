@@ -2,7 +2,7 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { IDEA_MARKETS, IDEA_STAGES, IDEA_VERDICTS, WTP_STAGES } from './commercial-ideas-logic.mjs';
-import { createWalValve } from './sqlite-wal-valve.mjs';
+import { createWalValve, withImmediateTransaction } from './sqlite-wal-valve.mjs';
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS commercial_ideas (
@@ -77,7 +77,7 @@ export class CommercialIdeasStore {
     fsSync.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     this.db = new DatabaseSync(this.dbPath);
     try {
-      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
+      this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
       this.db.exec(SCHEMA_SQL);
       this.walValve = createWalValve({ db: this.db, dbPath: this.dbPath });
       this.walValve.init();
@@ -85,6 +85,12 @@ export class CommercialIdeasStore {
       this.close();
       throw err;
     }
+  }
+
+  #mutate(fn) {
+    const result = withImmediateTransaction(this.db, fn);
+    this.walValve.maybeCheckpoint();
+    return result;
   }
 
   close() {
@@ -95,6 +101,7 @@ export class CommercialIdeasStore {
   }
 
   allocateNextSeq() {
+    if (!this.db.isTransaction) return this.#mutate(() => this.allocateNextSeq());
     const meta = this.db.prepare("SELECT value FROM commercial_ideas_meta WHERE key = 'next_seq'").get();
     const maxRow = this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS maxSeq FROM commercial_ideas').get();
     const cur = Math.max(Number(meta?.value) || 0, Number(maxRow?.maxSeq) || 0);
@@ -109,11 +116,9 @@ export class CommercialIdeasStore {
     const now = new Date().toISOString();
     const market = IDEA_MARKETS.includes(input.market) ? input.market : 'ru_intl';
     const mvpWeeks = Math.max(1, Math.min(52, Math.round(Number(input.estimatedMvpWeeks) || 4)));
-    let id = '';
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    return this.#mutate(() => {
       const nextSeq = this.allocateNextSeq();
-      id = `IDEA-${String(nextSeq).padStart(4, '0')}`;
+      const id = `IDEA-${String(nextSeq).padStart(4, '0')}`;
       this.db.prepare(`
         INSERT INTO commercial_ideas (
           id, title, hypothesis, target_audience, monetization_model, market,
@@ -130,100 +135,99 @@ export class CommercialIdeasStore {
         now,
         now,
       );
-      this.db.exec('COMMIT');
-    } catch (err) {
-      try { this.db.exec('ROLLBACK'); } catch (rbErr) { if (rbErr && !/no transaction is active/i.test(String(rbErr.message || ''))) throw rbErr; }
-      throw err;
-    }
-    this.walValve.maybeCheckpoint();
-    return this.getById(id);
+      return this.getById(id);
+    });
   }
 
   updateIdea(id, patch = {}) {
-    const cur = this.db.prepare('SELECT * FROM commercial_ideas WHERE id = ?').get(String(id));
-    if (!cur) throw new Error(`IDEA_NOT_FOUND:${id}`);
-    const now = new Date().toISOString();
-    const market = IDEA_MARKETS.includes(patch.market) ? patch.market : cur.market;
-    const mvpWeeks = patch.estimatedMvpWeeks !== undefined
-      ? Math.max(1, Math.min(52, Math.round(Number(patch.estimatedMvpWeeks) || 4)))
-      : cur.estimated_mvp_weeks;
-    this.db.prepare(`
-      UPDATE commercial_ideas
-      SET title = ?, hypothesis = ?, target_audience = ?, monetization_model = ?,
-          market = ?, estimated_mvp_weeks = ?, updated_at_utc = ?
-      WHERE id = ?
-    `).run(
-      patch.title !== undefined ? (clampText(patch.title, 200) || cur.title) : cur.title,
-      patch.hypothesis !== undefined ? clampText(patch.hypothesis, 2000) : cur.hypothesis,
-      patch.targetAudience !== undefined ? clampText(patch.targetAudience, 300) : cur.target_audience,
-      patch.monetizationModel !== undefined ? clampText(patch.monetizationModel, 300) : cur.monetization_model,
-      market,
-      mvpWeeks,
-      now,
-      cur.id,
-    );
-    this.walValve.maybeCheckpoint();
-    return this.getById(cur.id);
+    return this.#mutate(() => {
+      const cur = this.db.prepare('SELECT * FROM commercial_ideas WHERE id = ?').get(String(id));
+      if (!cur) throw new Error(`IDEA_NOT_FOUND:${id}`);
+      const now = new Date().toISOString();
+      const market = IDEA_MARKETS.includes(patch.market) ? patch.market : cur.market;
+      const mvpWeeks = patch.estimatedMvpWeeks !== undefined
+        ? Math.max(1, Math.min(52, Math.round(Number(patch.estimatedMvpWeeks) || 4)))
+        : cur.estimated_mvp_weeks;
+      this.db.prepare(`
+        UPDATE commercial_ideas
+        SET title = ?, hypothesis = ?, target_audience = ?, monetization_model = ?,
+            market = ?, estimated_mvp_weeks = ?, updated_at_utc = ?
+        WHERE id = ?
+      `).run(
+        patch.title !== undefined ? (clampText(patch.title, 200) || cur.title) : cur.title,
+        patch.hypothesis !== undefined ? clampText(patch.hypothesis, 2000) : cur.hypothesis,
+        patch.targetAudience !== undefined ? clampText(patch.targetAudience, 300) : cur.target_audience,
+        patch.monetizationModel !== undefined ? clampText(patch.monetizationModel, 300) : cur.monetization_model,
+        market,
+        mvpWeeks,
+        now,
+        cur.id,
+      );
+      return this.getById(cur.id);
+    });
   }
 
   deleteIdea(id) {
-    const res = this.db.prepare('DELETE FROM commercial_ideas WHERE id = ?').run(String(id));
-    this.walValve.maybeCheckpoint();
-    return res.changes > 0;
+    return this.#mutate(() => {
+      const res = this.db.prepare('DELETE FROM commercial_ideas WHERE id = ?').run(String(id));
+      return res.changes > 0;
+    });
   }
 
   recordRadarEvaluation(id, ev = {}) {
-    const cur = this.db.prepare('SELECT * FROM commercial_ideas WHERE id = ?').get(String(id));
-    if (!cur) throw new Error(`IDEA_NOT_FOUND:${id}`);
-    const now = new Date().toISOString();
-    const verdict = IDEA_VERDICTS.includes(ev.verdict) ? ev.verdict : 'WATCH';
-    const wtp = WTP_STAGES.includes(String(ev.wtpStage || '').toUpperCase()) ? String(ev.wtpStage).toUpperCase() : 'W0';
-    this.db.prepare(`
-      UPDATE commercial_ideas
-      SET stage = 'verdict_ready', verdict = ?, score = ?, wtp_stage = ?,
-          competitor_count = ?, risk_score = ?, radar_mode = ?, radar_card_id = ?,
-          radar_summary_json = ?, mini_tz_markdown = ?, updated_at_utc = ?
-      WHERE id = ?
-    `).run(
-      verdict,
-      Math.max(0, Math.min(100, Math.round(Number(ev.score) || 0))),
-      wtp,
-      Math.max(0, Math.round(Number(ev.competitorCount) || 0)),
-      Math.max(0, Math.min(100, Math.round(Number(ev.riskScore) || 50))),
-      clampText(ev.radarMode, 40),
-      clampText(ev.radarCardId, 120),
-      JSON.stringify(ev.radarSummary || {}),
-      clampText(ev.miniTzMarkdown, 12000),
-      now,
-      cur.id,
-    );
-    this.walValve.maybeCheckpoint();
-    return this.getById(cur.id);
+    return this.#mutate(() => {
+      const cur = this.db.prepare('SELECT * FROM commercial_ideas WHERE id = ?').get(String(id));
+      if (!cur) throw new Error(`IDEA_NOT_FOUND:${id}`);
+      const now = new Date().toISOString();
+      const verdict = IDEA_VERDICTS.includes(ev.verdict) ? ev.verdict : 'WATCH';
+      const wtp = WTP_STAGES.includes(String(ev.wtpStage || '').toUpperCase()) ? String(ev.wtpStage).toUpperCase() : 'W0';
+      this.db.prepare(`
+        UPDATE commercial_ideas
+        SET stage = 'verdict_ready', verdict = ?, score = ?, wtp_stage = ?,
+            competitor_count = ?, risk_score = ?, radar_mode = ?, radar_card_id = ?,
+            radar_summary_json = ?, mini_tz_markdown = ?, updated_at_utc = ?
+        WHERE id = ?
+      `).run(
+        verdict,
+        Math.max(0, Math.min(100, Math.round(Number(ev.score) || 0))),
+        wtp,
+        Math.max(0, Math.round(Number(ev.competitorCount) || 0)),
+        Math.max(0, Math.min(100, Math.round(Number(ev.riskScore) || 50))),
+        clampText(ev.radarMode, 40),
+        clampText(ev.radarCardId, 120),
+        JSON.stringify(ev.radarSummary || {}),
+        clampText(ev.miniTzMarkdown, 12000),
+        now,
+        cur.id,
+      );
+      return this.getById(cur.id);
+    });
   }
 
   transitionStage(id, { stage, watchlistId = '', refusalReason = '' } = {}) {
-    if (!IDEA_STAGES.includes(stage)) throw new Error(`INVALID_IDEA_STAGE:${stage}`);
-    const cur = this.db.prepare('SELECT * FROM commercial_ideas WHERE id = ?').get(String(id));
-    if (!cur) throw new Error(`IDEA_NOT_FOUND:${id}`);
-    const now = new Date().toISOString();
-    this.db.prepare(`
-      UPDATE commercial_ideas
-      SET stage = ?,
-          watchlist_id = CASE WHEN ? != '' THEN ? ELSE watchlist_id END,
-          refusal_reason = CASE WHEN ? != '' THEN ? ELSE refusal_reason END,
-          updated_at_utc = ?
-      WHERE id = ?
-    `).run(
-      stage,
-      clampText(watchlistId, 120),
-      clampText(watchlistId, 120),
-      clampText(refusalReason, 600),
-      clampText(refusalReason, 600),
-      now,
-      cur.id,
-    );
-    this.walValve.maybeCheckpoint();
-    return this.getById(cur.id);
+    return this.#mutate(() => {
+      if (!IDEA_STAGES.includes(stage)) throw new Error(`INVALID_IDEA_STAGE:${stage}`);
+      const cur = this.db.prepare('SELECT * FROM commercial_ideas WHERE id = ?').get(String(id));
+      if (!cur) throw new Error(`IDEA_NOT_FOUND:${id}`);
+      const now = new Date().toISOString();
+      this.db.prepare(`
+        UPDATE commercial_ideas
+        SET stage = ?,
+            watchlist_id = CASE WHEN ? != '' THEN ? ELSE watchlist_id END,
+            refusal_reason = CASE WHEN ? != '' THEN ? ELSE refusal_reason END,
+            updated_at_utc = ?
+        WHERE id = ?
+      `).run(
+        stage,
+        clampText(watchlistId, 120),
+        clampText(watchlistId, 120),
+        clampText(refusalReason, 600),
+        clampText(refusalReason, 600),
+        now,
+        cur.id,
+      );
+      return this.getById(cur.id);
+    });
   }
 
   getById(id) {

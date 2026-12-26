@@ -13,7 +13,7 @@ import {
   normalizeTextField,
   normalizeVendor,
 } from './improvement-journal-logic.mjs';
-import { createWalValve } from './sqlite-wal-valve.mjs';
+import { createWalValve, withImmediateTransaction } from './sqlite-wal-valve.mjs';
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS improvements (
@@ -156,10 +156,21 @@ export class ImprovementJournalStore {
     this.dbPath = path.resolve(dbPath);
     fsSync.mkdirSync(path.dirname(this.dbPath), { recursive: true });
     this.db = new DatabaseSync(this.dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
-    this.db.exec(SCHEMA_SQL);
-    this.walValve = createWalValve({ db: this.db, dbPath: this.dbPath });
-    this.walValve.init();
+    try {
+      this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
+      this.db.exec(SCHEMA_SQL);
+      this.walValve = createWalValve({ db: this.db, dbPath: this.dbPath });
+      this.walValve.init();
+    } catch (err) {
+      this.close();
+      throw err;
+    }
+  }
+
+  #mutate(fn) {
+    const result = withImmediateTransaction(this.db, fn);
+    this.walValve.maybeCheckpoint();
+    return result;
   }
 
   close() {
@@ -187,200 +198,210 @@ export class ImprovementJournalStore {
       JSON.stringify(meta || {}),
       now,
     );
-    this.walValve.maybeCheckpoint();
+    if (!this.db.isTransaction) this.walValve.maybeCheckpoint();
   }
 
   upsertFinding(input = {}) {
-    const now = new Date().toISOString();
-    const projectId = normalizeTextField(input.projectId || 'v2:main', 120) || 'v2:main';
-    const projectName = normalizeTextField(input.projectName || projectId, 160) || projectId;
-    const title = normalizeTextField(input.title, 240);
-    if (!title) throw new Error('IMPROVEMENT_TITLE_REQUIRED');
-    const description = normalizeTextField(input.description || title, 4000);
-    const filePaths = (Array.isArray(input.filePaths) ? input.filePaths : [])
-      .map((f) => String(f || '').trim().slice(0, 300)).filter(Boolean).slice(0, 20);
-    const sourceKind = normalizeTextField(input.sourceKind || 'manual', 48) || 'manual';
-    const finderVendor = normalizeVendor(input.finderVendor || 'unknown');
-    const finderModel = normalizeTextField(input.finderModel || '', 120);
+    return this.#mutate(() => {
+      const now = new Date().toISOString();
+      const projectId = normalizeTextField(input.projectId || 'v2:main', 120) || 'v2:main';
+      const projectName = normalizeTextField(input.projectName || projectId, 160) || projectId;
+      const title = normalizeTextField(input.title, 240);
+      if (!title) throw new Error('IMPROVEMENT_TITLE_REQUIRED');
+      const description = normalizeTextField(input.description || title, 4000);
+      const filePaths = (Array.isArray(input.filePaths) ? input.filePaths : [])
+        .map((f) => String(f || '').trim().slice(0, 300)).filter(Boolean).slice(0, 20);
+      const sourceKind = normalizeTextField(input.sourceKind || 'manual', 48) || 'manual';
+      const finderVendor = normalizeVendor(input.finderVendor || 'unknown');
+      const finderModel = normalizeTextField(input.finderModel || '', 120);
 
-    const triage = classifyFindingTriage({
-      category: input.category,
-      severity: input.severity,
-      title,
-      description,
-      filePaths,
-      sourceKind,
-      requestedTrack: input.track || '',
+      const triage = classifyFindingTriage({
+        category: input.category,
+        severity: input.severity,
+        title,
+        description,
+        filePaths,
+        sourceKind,
+        requestedTrack: input.track || '',
+      });
+      const fingerprint = computeFindingFingerprint({ projectId, category: triage.category, title, filePaths });
+
+      const existing = this.db.prepare('SELECT * FROM improvements WHERE fingerprint = ?').get(fingerprint);
+      if (existing) {
+        const nextCount = (Number(existing.repeat_count) || 1) + 1;
+        const nextStatus = input.forceStatus && IMPROVEMENT_STATUSES.includes(input.forceStatus) ? input.forceStatus : existing.status;
+        this.db.prepare(`
+          UPDATE improvements
+          SET repeat_count = COALESCE(repeat_count, 1) + 1, last_seen_utc = ?, updated_at_utc = ?, status = ?,
+              before_metric = CASE WHEN ? != '' THEN ? ELSE before_metric END,
+              after_metric = CASE WHEN ? != '' THEN ? ELSE after_metric END,
+              guard_test = CASE WHEN ? != '' THEN ? ELSE guard_test END
+          WHERE id = ?
+        `).run(
+          now, now, nextStatus,
+          normalizeTextField(input.beforeMetric, 200), normalizeTextField(input.beforeMetric, 200),
+          normalizeTextField(input.afterMetric, 200), normalizeTextField(input.afterMetric, 200),
+          normalizeTextField(input.guardTest, 300), normalizeTextField(input.guardTest, 300),
+          existing.id,
+        );
+        this.appendTimeline(existing.id, {
+          actor: input.actor || finderModel || finderVendor || 'system',
+          action: 'repeat_detected',
+          summary: `Повторная фиксация находки (×${nextCount}, источник: ${sourceKind}).`,
+          meta: { repeatCount: nextCount, sourceKind },
+        });
+        return { created: false, deduplicated: true, item: this.getById(existing.id) };
+      }
+
+      const id = this.nextId();
+      const initialStatus = input.forceStatus && IMPROVEMENT_STATUSES.includes(input.forceStatus)
+        ? input.forceStatus
+        : (triage.track === 'fast_fix' ? 'auto_fixed' : 'new');
+
+      this.db.prepare(`
+        INSERT INTO improvements (
+          id, fingerprint, project_id, project_name, title, description,
+          category, severity, track, autonomy_level, status, source_kind,
+          finder_vendor, finder_model, file_paths_json, repeat_count,
+          kb_check_json, verdict_json, kb_tier, kb_record_ref,
+          before_metric, after_metric, guard_test,
+          created_at_utc, updated_at_utc, last_seen_utc
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, '{}', '{}', 'journal', '', ?, ?, ?, ?, ?, ?)
+      `).run(
+        id, fingerprint, projectId, projectName, title, description,
+        triage.category, triage.severity, triage.track, triage.autonomyLevel, initialStatus, sourceKind,
+        finderVendor, finderModel, JSON.stringify(filePaths),
+        normalizeTextField(input.beforeMetric, 200),
+        normalizeTextField(input.afterMetric, 200),
+        normalizeTextField(input.guardTest, 300),
+        now, now, now,
+      );
+      this.appendTimeline(id, {
+        actor: input.actor || finderModel || finderVendor || 'system',
+        action: triage.track === 'fast_fix' ? 'fast_fix_logged' : 'finding_recorded',
+        summary: triage.track === 'fast_fix'
+          ? `Локально исправлено на месте (Fast-Fix ${triage.autonomyLevel}).`
+          : `Записано в Журнал улучшений (${triage.severity} · ${triage.autonomyLevel} · ${sourceKind}).`,
+        meta: { reasons: triage.reasons, sourceKind, filePaths },
+      });
+      return { created: true, deduplicated: false, item: this.getById(id) };
     });
-    const fingerprint = computeFindingFingerprint({ projectId, category: triage.category, title, filePaths });
+  }
 
-    const existing = this.db.prepare('SELECT * FROM improvements WHERE fingerprint = ?').get(fingerprint);
-    if (existing) {
-      const nextCount = (Number(existing.repeat_count) || 1) + 1;
-      const nextStatus = input.forceStatus && IMPROVEMENT_STATUSES.includes(input.forceStatus) ? input.forceStatus : existing.status;
+  saveKbCheck(id, kbCheck, actor = 'kb-filter') {
+    return this.#mutate(() => {
+      const item = this.db.prepare('SELECT * FROM improvements WHERE id = ?').get(String(id));
+      if (!item) throw new Error(`IMPROVEMENT_NOT_FOUND:${id}`);
+      const now = new Date().toISOString();
+      const nextStatus = item.status === 'new' && (kbCheck?.alreadyKnown || kbCheck?.hasConflict) ? 'kb_filtered' : item.status;
+      this.db.prepare('UPDATE improvements SET kb_check_json = ?, status = ?, updated_at_utc = ? WHERE id = ?')
+        .run(JSON.stringify(kbCheck || {}), nextStatus, now, item.id);
+      this.appendTimeline(item.id, {
+        actor,
+        action: 'kb_filter_checked',
+        summary: `Фильтр БЗ (0 ток.): совпадений ${kbCheck?.matches?.length || 0}, конфликтов ${kbCheck?.contradictions?.length || 0} → ${kbCheck?.recommendation || 'OK'}.`,
+        meta: { recommendation: kbCheck?.recommendation || 'PROCEED_TO_INSPECTION' },
+      });
+      return this.getById(item.id);
+    });
+  }
+
+  recordInspection(id, insp = {}) {
+    return this.#mutate(() => {
+      const item = this.db.prepare('SELECT * FROM improvements WHERE id = ?').get(String(id));
+      if (!item) throw new Error(`IMPROVEMENT_NOT_FOUND:${id}`);
+      const now = new Date().toISOString();
+      const rawVerdict = String(insp.verdict || 'NEEDS_EVIDENCE').trim().toUpperCase();
+      const safeVerdict = TRIBUNAL_VERDICTS.includes(rawVerdict) ? rawVerdict : 'NEEDS_EVIDENCE';
+      const isUnavailable = Boolean(insp.unavailable);
+      this.db.prepare(`
+        INSERT INTO improvement_inspections (
+          improvement_id, inspector_provider, inspector_vendor, inspector_model,
+          tier, verdict, confidence, rationale, risks_json,
+          tokens_used, cost_usd, blind_prompt_hash, unavailable, created_at_utc
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        item.id,
+        normalizeTextField(insp.inspectorProvider || 'unknown', 64),
+        normalizeVendor(insp.inspectorVendor || insp.inspectorProvider),
+        normalizeTextField(insp.inspectorModel || '', 120),
+        insp.tier === 'heavy' ? 'heavy' : 'cheap',
+        safeVerdict,
+        Number.isFinite(Number(insp.confidence)) ? Math.max(0, Math.min(1, Number(insp.confidence))) : 0.5,
+        normalizeTextField(insp.rationale || '', 1200),
+        JSON.stringify(Array.isArray(insp.risks) ? insp.risks.slice(0, 8) : []),
+        Math.max(0, Math.round(Number(insp.tokensUsed) || 0)),
+        Math.max(0, Number(insp.costUsd) || 0),
+        normalizeTextField(insp.blindPromptHash || '', 64),
+        isUnavailable ? 1 : 0,
+        now,
+      );
+      const verdict = computeTribunalVerdict(this.listInspections(item.id));
+      let nextStatus = item.status;
+      if (!['auto_fixed', 'fixed', 'in_progress'].includes(item.status)) {
+        if (verdict.quorumReached && verdict.verdict === 'APPROVE') nextStatus = 'approved';
+        else if (verdict.quorumReached && verdict.verdict === 'APPROVE_LATER') nextStatus = 'approved_later';
+        else if (verdict.quorumReached && verdict.verdict === 'REJECT') nextStatus = 'rejected';
+        else nextStatus = 'inspecting';
+      }
+      this.db.prepare('UPDATE improvements SET verdict_json = ?, status = ?, updated_at_utc = ? WHERE id = ?')
+        .run(JSON.stringify(verdict), nextStatus, now, item.id);
+      this.appendTimeline(item.id, {
+        actor: `${insp.inspectorProvider || 'inspector'}/${insp.inspectorModel || 'model'}`,
+        action: 'ai_inspection',
+        summary: `Слепая инспекция (${insp.tier || 'cheap'}): ${safeVerdict}${isUnavailable ? ' [недоступен]' : ''} (${Math.round((Number(insp.confidence) || 0) * 100)}%) — ${normalizeTextField(insp.rationale, 180)}`,
+        meta: { verdict: safeVerdict, unavailable: isUnavailable, aggregateVerdict: verdict.verdict, quorumReached: verdict.quorumReached },
+      });
+      return this.getById(item.id);
+    });
+  }
+
+  transitionStatus(id, { status, actor = 'owner', note = '', beforeMetric = '', afterMetric = '', guardTest = '' } = {}) {
+    return this.#mutate(() => {
+      if (!IMPROVEMENT_STATUSES.includes(status)) throw new Error(`INVALID_IMPROVEMENT_STATUS:${status}`);
+      const item = this.db.prepare('SELECT * FROM improvements WHERE id = ?').get(String(id));
+      if (!item) throw new Error(`IMPROVEMENT_NOT_FOUND:${id}`);
+      const now = new Date().toISOString();
       this.db.prepare(`
         UPDATE improvements
-        SET repeat_count = ?, last_seen_utc = ?, updated_at_utc = ?, status = ?,
+        SET status = ?, updated_at_utc = ?,
             before_metric = CASE WHEN ? != '' THEN ? ELSE before_metric END,
             after_metric = CASE WHEN ? != '' THEN ? ELSE after_metric END,
             guard_test = CASE WHEN ? != '' THEN ? ELSE guard_test END
         WHERE id = ?
       `).run(
-        nextCount, now, now, nextStatus,
-        normalizeTextField(input.beforeMetric, 200), normalizeTextField(input.beforeMetric, 200),
-        normalizeTextField(input.afterMetric, 200), normalizeTextField(input.afterMetric, 200),
-        normalizeTextField(input.guardTest, 300), normalizeTextField(input.guardTest, 300),
-        existing.id,
+        status, now,
+        normalizeTextField(beforeMetric, 200), normalizeTextField(beforeMetric, 200),
+        normalizeTextField(afterMetric, 200), normalizeTextField(afterMetric, 200),
+        normalizeTextField(guardTest, 300), normalizeTextField(guardTest, 300),
+        item.id,
       );
-      this.appendTimeline(existing.id, {
-        actor: input.actor || finderModel || finderVendor || 'system',
-        action: 'repeat_detected',
-        summary: `Повторная фиксация находки (×${nextCount}, источник: ${sourceKind}).`,
-        meta: { repeatCount: nextCount, sourceKind },
+      this.appendTimeline(item.id, {
+        actor,
+        action: 'status_changed',
+        summary: `Статус: ${item.status} → ${status}${note ? ` (${normalizeTextField(note, 200)})` : ''}`,
+        meta: { from: item.status, to: status, guardTest: normalizeTextField(guardTest, 200) },
       });
-      return { created: false, deduplicated: true, item: this.getById(existing.id) };
-    }
-
-    const id = this.nextId();
-    const initialStatus = input.forceStatus && IMPROVEMENT_STATUSES.includes(input.forceStatus)
-      ? input.forceStatus
-      : (triage.track === 'fast_fix' ? 'auto_fixed' : 'new');
-
-    this.db.prepare(`
-      INSERT INTO improvements (
-        id, fingerprint, project_id, project_name, title, description,
-        category, severity, track, autonomy_level, status, source_kind,
-        finder_vendor, finder_model, file_paths_json, repeat_count,
-        kb_check_json, verdict_json, kb_tier, kb_record_ref,
-        before_metric, after_metric, guard_test,
-        created_at_utc, updated_at_utc, last_seen_utc
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, '{}', '{}', 'journal', '', ?, ?, ?, ?, ?, ?)
-    `).run(
-      id, fingerprint, projectId, projectName, title, description,
-      triage.category, triage.severity, triage.track, triage.autonomyLevel, initialStatus, sourceKind,
-      finderVendor, finderModel, JSON.stringify(filePaths),
-      normalizeTextField(input.beforeMetric, 200),
-      normalizeTextField(input.afterMetric, 200),
-      normalizeTextField(input.guardTest, 300),
-      now, now, now,
-    );
-    this.appendTimeline(id, {
-      actor: input.actor || finderModel || finderVendor || 'system',
-      action: triage.track === 'fast_fix' ? 'fast_fix_logged' : 'finding_recorded',
-      summary: triage.track === 'fast_fix'
-        ? `Локально исправлено на месте (Fast-Fix ${triage.autonomyLevel}).`
-        : `Записано в Журнал улучшений (${triage.severity} · ${triage.autonomyLevel} · ${sourceKind}).`,
-      meta: { reasons: triage.reasons, sourceKind, filePaths },
+      return this.getById(item.id);
     });
-    return { created: true, deduplicated: false, item: this.getById(id) };
-  }
-
-  saveKbCheck(id, kbCheck, actor = 'kb-filter') {
-    const item = this.db.prepare('SELECT * FROM improvements WHERE id = ?').get(String(id));
-    if (!item) throw new Error(`IMPROVEMENT_NOT_FOUND:${id}`);
-    const now = new Date().toISOString();
-    const nextStatus = item.status === 'new' && (kbCheck?.alreadyKnown || kbCheck?.hasConflict) ? 'kb_filtered' : item.status;
-    this.db.prepare('UPDATE improvements SET kb_check_json = ?, status = ?, updated_at_utc = ? WHERE id = ?')
-      .run(JSON.stringify(kbCheck || {}), nextStatus, now, item.id);
-    this.appendTimeline(item.id, {
-      actor,
-      action: 'kb_filter_checked',
-      summary: `Фильтр БЗ (0 ток.): совпадений ${kbCheck?.matches?.length || 0}, конфликтов ${kbCheck?.contradictions?.length || 0} → ${kbCheck?.recommendation || 'OK'}.`,
-      meta: { recommendation: kbCheck?.recommendation || 'PROCEED_TO_INSPECTION' },
-    });
-    return this.getById(item.id);
-  }
-
-  recordInspection(id, insp = {}) {
-    const item = this.db.prepare('SELECT * FROM improvements WHERE id = ?').get(String(id));
-    if (!item) throw new Error(`IMPROVEMENT_NOT_FOUND:${id}`);
-    const now = new Date().toISOString();
-    const rawVerdict = String(insp.verdict || 'NEEDS_EVIDENCE').trim().toUpperCase();
-    const safeVerdict = TRIBUNAL_VERDICTS.includes(rawVerdict) ? rawVerdict : 'NEEDS_EVIDENCE';
-    const isUnavailable = Boolean(insp.unavailable);
-    this.db.prepare(`
-      INSERT INTO improvement_inspections (
-        improvement_id, inspector_provider, inspector_vendor, inspector_model,
-        tier, verdict, confidence, rationale, risks_json,
-        tokens_used, cost_usd, blind_prompt_hash, unavailable, created_at_utc
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      item.id,
-      normalizeTextField(insp.inspectorProvider || 'unknown', 64),
-      normalizeVendor(insp.inspectorVendor || insp.inspectorProvider),
-      normalizeTextField(insp.inspectorModel || '', 120),
-      insp.tier === 'heavy' ? 'heavy' : 'cheap',
-      safeVerdict,
-      Number.isFinite(Number(insp.confidence)) ? Math.max(0, Math.min(1, Number(insp.confidence))) : 0.5,
-      normalizeTextField(insp.rationale || '', 1200),
-      JSON.stringify(Array.isArray(insp.risks) ? insp.risks.slice(0, 8) : []),
-      Math.max(0, Math.round(Number(insp.tokensUsed) || 0)),
-      Math.max(0, Number(insp.costUsd) || 0),
-      normalizeTextField(insp.blindPromptHash || '', 64),
-      isUnavailable ? 1 : 0,
-      now,
-    );
-    const verdict = computeTribunalVerdict(this.listInspections(item.id));
-    let nextStatus = item.status;
-    if (!['auto_fixed', 'fixed', 'in_progress'].includes(item.status)) {
-      if (verdict.quorumReached && verdict.verdict === 'APPROVE') nextStatus = 'approved';
-      else if (verdict.quorumReached && verdict.verdict === 'APPROVE_LATER') nextStatus = 'approved_later';
-      else if (verdict.quorumReached && verdict.verdict === 'REJECT') nextStatus = 'rejected';
-      else nextStatus = 'inspecting';
-    }
-    this.db.prepare('UPDATE improvements SET verdict_json = ?, status = ?, updated_at_utc = ? WHERE id = ?')
-      .run(JSON.stringify(verdict), nextStatus, now, item.id);
-    this.appendTimeline(item.id, {
-      actor: `${insp.inspectorProvider || 'inspector'}/${insp.inspectorModel || 'model'}`,
-      action: 'ai_inspection',
-      summary: `Слепая инспекция (${insp.tier || 'cheap'}): ${safeVerdict}${isUnavailable ? ' [недоступен]' : ''} (${Math.round((Number(insp.confidence) || 0) * 100)}%) — ${normalizeTextField(insp.rationale, 180)}`,
-      meta: { verdict: safeVerdict, unavailable: isUnavailable, aggregateVerdict: verdict.verdict, quorumReached: verdict.quorumReached },
-    });
-    return this.getById(item.id);
-  }
-
-  transitionStatus(id, { status, actor = 'owner', note = '', beforeMetric = '', afterMetric = '', guardTest = '' } = {}) {
-    if (!IMPROVEMENT_STATUSES.includes(status)) throw new Error(`INVALID_IMPROVEMENT_STATUS:${status}`);
-    const item = this.db.prepare('SELECT * FROM improvements WHERE id = ?').get(String(id));
-    if (!item) throw new Error(`IMPROVEMENT_NOT_FOUND:${id}`);
-    const now = new Date().toISOString();
-    this.db.prepare(`
-      UPDATE improvements
-      SET status = ?, updated_at_utc = ?,
-          before_metric = CASE WHEN ? != '' THEN ? ELSE before_metric END,
-          after_metric = CASE WHEN ? != '' THEN ? ELSE after_metric END,
-          guard_test = CASE WHEN ? != '' THEN ? ELSE guard_test END
-      WHERE id = ?
-    `).run(
-      status, now,
-      normalizeTextField(beforeMetric, 200), normalizeTextField(beforeMetric, 200),
-      normalizeTextField(afterMetric, 200), normalizeTextField(afterMetric, 200),
-      normalizeTextField(guardTest, 300), normalizeTextField(guardTest, 300),
-      item.id,
-    );
-    this.appendTimeline(item.id, {
-      actor,
-      action: 'status_changed',
-      summary: `Статус: ${item.status} → ${status}${note ? ` (${normalizeTextField(note, 200)})` : ''}`,
-      meta: { from: item.status, to: status, guardTest: normalizeTextField(guardTest, 200) },
-    });
-    return this.getById(item.id);
   }
 
   updateKbTier(id, { kbTier, kbRecordRef = '', actor = 'owner', summary = '' } = {}) {
-    if (!KB_TIERS.includes(kbTier)) throw new Error(`INVALID_KB_TIER:${kbTier}`);
-    const item = this.db.prepare('SELECT * FROM improvements WHERE id = ?').get(String(id));
-    if (!item) throw new Error(`IMPROVEMENT_NOT_FOUND:${id}`);
-    const now = new Date().toISOString();
-    this.db.prepare('UPDATE improvements SET kb_tier = ?, kb_record_ref = ?, updated_at_utc = ? WHERE id = ?')
-      .run(kbTier, normalizeTextField(kbRecordRef, 260), now, item.id);
-    this.appendTimeline(item.id, {
-      actor,
-      action: 'kb_tier_updated',
-      summary: summary || `Уровень памяти БЗ: ${item.kb_tier} → ${kbTier}${kbRecordRef ? ` (${kbRecordRef})` : ''}`,
-      meta: { kbTier, kbRecordRef },
+    return this.#mutate(() => {
+      if (!KB_TIERS.includes(kbTier)) throw new Error(`INVALID_KB_TIER:${kbTier}`);
+      const item = this.db.prepare('SELECT * FROM improvements WHERE id = ?').get(String(id));
+      if (!item) throw new Error(`IMPROVEMENT_NOT_FOUND:${id}`);
+      const now = new Date().toISOString();
+      this.db.prepare('UPDATE improvements SET kb_tier = ?, kb_record_ref = ?, updated_at_utc = ? WHERE id = ?')
+        .run(kbTier, normalizeTextField(kbRecordRef, 260), now, item.id);
+      this.appendTimeline(item.id, {
+        actor,
+        action: 'kb_tier_updated',
+        summary: summary || `Уровень памяти БЗ: ${item.kb_tier} → ${kbTier}${kbRecordRef ? ` (${kbRecordRef})` : ''}`,
+        meta: { kbTier, kbRecordRef },
+      });
+      return this.getById(item.id);
     });
-    return this.getById(item.id);
   }
 
   listInspections(improvementId) {

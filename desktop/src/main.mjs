@@ -36,6 +36,17 @@ const lifecyclePrefixes = LAN_FORBIDDEN_ROUTES.slice(0, 3);
 const maxBridgeBodyBytes = 16 * 1024;
 const minLaunchTokenLength = 32;
 const maxAuthFailureSources = 4096;
+const MAX_CACHED_CATALOGS = 16;
+const desktopCatalogCache = new Map();
+const loopbackHostHeaderPattern = /^(localhost|127\.0\.0\.1|\[::1\])(?::([1-9][0-9]{0,4}))?$/i;
+const desktopHeadTagPattern = /<head(?:\s[^>]*)?\/?>/i;
+
+function isAllowedLoopbackHostHeader(value) {
+  if (typeof value !== 'string') return false;
+  const match = loopbackHostHeaderPattern.exec(value);
+  if (!match) return false;
+  return match[2] === undefined || Number(match[2]) <= 65535;
+}
 
 function isLoopbackAddress(address) {
   return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
@@ -117,6 +128,27 @@ function readBoundedJsonSync(filePath, maxBytes = MAX_JSON_CONFIG_BYTES) {
   const st = statSync(canonical);
   if (st.size > maxBytes) return null;
   return JSON.parse(readFileSync(canonical, 'utf8').replace(/^\uFEFF/, ''));
+}
+
+function readCachedCatalogJsonSync(catalogPath) {
+  const canonical = validateSafeLocalFile(catalogPath);
+  if (!canonical) return null;
+  const st = statSync(canonical);
+  if (st.size > MAX_CATALOG_BYTES) return null;
+  const cached = desktopCatalogCache.get(canonical);
+  if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs && cached.ctimeMs === st.ctimeMs) {
+    desktopCatalogCache.delete(canonical);
+    desktopCatalogCache.set(canonical, cached);
+    return structuredClone(cached.data);
+  }
+  const data = JSON.parse(readFileSync(canonical, 'utf8').replace(/^\uFEFF/, ''));
+  if (desktopCatalogCache.has(canonical)) desktopCatalogCache.delete(canonical);
+  else if (desktopCatalogCache.size >= MAX_CACHED_CATALOGS) {
+    const oldest = desktopCatalogCache.keys().next().value;
+    if (oldest !== undefined) desktopCatalogCache.delete(oldest);
+  }
+  desktopCatalogCache.set(canonical, { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, data });
+  return structuredClone(data);
 }
 
 const ALLOWED_KB_STATUSES = new Set(['accepted', 'reviewed']);
@@ -400,7 +432,7 @@ function resolveDesktopSharedKbInfo({ dataRoot = '', sharedKbRoot = '', includeC
     if (expectedProjectId && vaultProjectId !== expectedProjectId) {
       return { configured: true, status: 'vault_id_mismatch', path: full, vaultProjectId, recordsCount: 0, catalog: null };
     }
-    const catalog = readBoundedJsonSync(catalogPath, MAX_CATALOG_BYTES);
+    const catalog = readCachedCatalogJsonSync(catalogPath);
     if (!isRecord(catalog) || !Number.isInteger(catalog.schemaVersion) ||
         (catalog.schemaVersion !== 1 && catalog.schemaVersion !== 2) || !Array.isArray(catalog.records)) {
       return { configured: true, status: 'invalid', path: full, vaultProjectId, recordsCount: 0, catalog: null };
@@ -427,7 +459,7 @@ function normalizeSearchText(value) {
 }
 
 function searchDesktopSharedKb(kbInfo, query) {
-  const catalog = kbInfo.catalog || readBoundedJsonSync(path.join(kbInfo.path, 'knowledge', 'catalog.json'), MAX_CATALOG_BYTES);
+  const catalog = kbInfo.catalog || readCachedCatalogJsonSync(path.join(kbInfo.path, 'knowledge', 'catalog.json'));
   if (!isRecord(catalog) || !Number.isInteger(catalog.schemaVersion) ||
       (catalog.schemaVersion !== 1 && catalog.schemaVersion !== 2) || !Array.isArray(catalog.records)) {
     return SEARCH_UNAVAILABLE;
@@ -585,8 +617,8 @@ function parseCookieValue(cookieHeader, name) {
 
 function injectDesktopRuntimeMeta(html, csrfToken) {
   const tags = `<meta name="df-desktop-runtime" content="1"><meta name="df-desktop-csrf" content="${csrfToken}">`;
-  if (/<head[^>]*>/i.test(html)) {
-    return html.replace(/<head[^>]*>/i, (m) => `${m}${tags}`);
+  if (desktopHeadTagPattern.test(html)) {
+    return html.replace(desktopHeadTagPattern, (m) => `${m}${tags}`);
   }
   return `${tags}${html}`;
 }
@@ -1043,6 +1075,11 @@ export function createDesktopServer({
         pathname = routePath(request.url);
       } catch {
         // Authentication still applies to malformed request targets.
+      }
+
+      if (!allowLan && !isAllowedLoopbackHostHeader(request.headers.host)) {
+        sendJson(response, 403, { ok: false, error: 'INVALID_HOST_HEADER' });
+        return;
       }
 
       if (allowLan && pathname &&

@@ -81,11 +81,12 @@ function assertSafeProjectDir(projectDir) {
 
 function walkSourceFiles(rootDir, { maxFiles = 1200, maxFileBytes = 512 * 1024 } = {}) {
   const out = [];
+  let unreadableDirs = 0;
   const stack = [rootDir];
   while (stack.length > 0 && out.length < maxFiles) {
     const dir = stack.pop();
     let entries;
-    try { entries = fsSync.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    try { entries = fsSync.readdirSync(dir, { withFileTypes: true }); } catch { unreadableDirs++; continue; }
     for (const entry of entries) {
       if (out.length >= maxFiles) break;
       const full = path.join(dir, entry.name);
@@ -105,7 +106,12 @@ function walkSourceFiles(rootDir, { maxFiles = 1200, maxFileBytes = 512 * 1024 }
       out.push({ abs: full, rel, mtimeMs: st.mtimeMs, byteSize: st.size });
     }
   }
-  return out.sort((a, b) => a.rel.localeCompare(b.rel));
+  out.sort((a, b) => a.rel.localeCompare(b.rel));
+  return { files: out, walkComplete: out.length < maxFiles && unreadableDirs === 0 };
+}
+
+function edgePrefix(file) {
+  return file.replace(/[\\%_]/g, char => '\\' + char) + '::%';
 }
 
 function makeNodeId(relPath, localKey) {
@@ -122,9 +128,16 @@ export function openCodeGraphStore(projectDir, {
   fsSync.mkdirSync(path.dirname(resolvedDbPath), { recursive: true });
 
   const db = new DatabaseSync(resolvedDbPath);
-  const walValve = createWalValve({ db, dbPath: resolvedDbPath, softCapBytes, hardCapBytes });
-  db.exec('PRAGMA foreign_keys = OFF;');
-  db.exec(SCHEMA_SQL);
+  let walValve;
+  try {
+    db.exec('PRAGMA busy_timeout = 5000;');
+    walValve = createWalValve({ db, dbPath: resolvedDbPath, softCapBytes, hardCapBytes });
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec(SCHEMA_SQL);
+  } catch (err) {
+    db.close();
+    throw err;
+  }
 
   const getStats = () => {
     const filesCount = db.prepare('SELECT COUNT(*) AS c FROM files').get()?.c || 0;
@@ -180,7 +193,7 @@ export function openCodeGraphStore(projectDir, {
   };
 
   const indexProject = ({ maxFiles = 1200, maxFileBytes = 512 * 1024 } = {}) => {
-    const files = walkSourceFiles(rootDir, { maxFiles, maxFileBytes });
+    const { files, walkComplete } = walkSourceFiles(rootDir, { maxFiles, maxFileBytes });
     const livePaths = new Set(files.map((f) => f.rel));
     const existingRows = db.prepare('SELECT path, content_hash FROM files').all();
     const existingHash = new Map(existingRows.map((r) => [r.path, r.content_hash]));
@@ -191,7 +204,8 @@ export function openCodeGraphStore(projectDir, {
     const nowIso = new Date().toISOString();
 
     const delNodes = db.prepare('DELETE FROM nodes WHERE file_path = ?');
-    const delEdgesBySrcPrefix = db.prepare('DELETE FROM edges WHERE src_id LIKE ?');
+    const delEdgesBySrcPrefix = db.prepare("DELETE FROM edges WHERE src_id LIKE ? ESCAPE '\\'");
+    const delIncoming = db.prepare("DELETE FROM edges WHERE dst_id LIKE ? ESCAPE '\\'");
     const delUnres = db.prepare('DELETE FROM unresolved_refs WHERE file_path = ?');
     const delFile = db.prepare('DELETE FROM files WHERE path = ?');
     const upsertFile = db.prepare('INSERT OR REPLACE INTO files (path, lang, content_hash, mtime_ms, byte_size, indexed_at) VALUES (?, ?, ?, ?, ?, ?)');
@@ -202,9 +216,10 @@ export function openCodeGraphStore(projectDir, {
     db.exec('BEGIN IMMEDIATE;');
     try {
       for (const old of existingRows) {
-        if (!livePaths.has(old.path)) {
+        if (walkComplete && !livePaths.has(old.path)) {
           delNodes.run(old.path);
-          delEdgesBySrcPrefix.run(`${old.path}::%`);
+          delEdgesBySrcPrefix.run(edgePrefix(old.path));
+          delIncoming.run(edgePrefix(old.path));
           delUnres.run(old.path);
           delFile.run(old.path);
           removedFiles += 1;
@@ -223,7 +238,7 @@ export function openCodeGraphStore(projectDir, {
         const text = buf.toString('utf8').replace(/^\uFEFF/, '');
         const parsed = extractFileGraph(f.rel, text);
         delNodes.run(f.rel);
-        delEdgesBySrcPrefix.run(`${f.rel}::%`);
+        delEdgesBySrcPrefix.run(edgePrefix(f.rel));
         delUnres.run(f.rel);
         upsertFile.run(f.rel, parsed.lang || detectLanguage(f.rel), hash, f.mtimeMs, f.byteSize, nowIso);
 
@@ -272,6 +287,7 @@ export function openCodeGraphStore(projectDir, {
       const worktree = inspectGitWorktreeState(rootDir, { checkRelPaths: ['.index/code-graph.sqlite'] });
       return {
         ok: true,
+        walkComplete,
         indexedFiles,
         skippedUnchanged,
         removedFiles,

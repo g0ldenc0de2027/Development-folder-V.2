@@ -538,3 +538,50 @@ test('T-543 fast blind tribunal parses MiMo NDJSON stream, uses WorkBuddy --tool
   assert.equal(xssHtml.includes('<script>alert(1)</script>'), false);
   assert.equal(xssHtml.includes('<img src=x>'), false);
 });
+
+test('T-558: concurrent journal writers preserve repeats and rollback timeline failure', async () => {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-t558-j-'));
+  const db = path.join(dir, 'journal.sqlite');
+  const store = new ImprovementJournalStore(db);
+  try {
+    const moduleUrl = new URL('../src/core/improvement-journal-store.mjs', import.meta.url).href;
+    const script = [
+      'const { ImprovementJournalStore } = await import(process.argv[1]);',
+      'const store = new ImprovementJournalStore(process.argv[2]);',
+      "for (let i = 0; i < 80; i++) store.upsertFinding({ title: 'concurrent' });",
+      'store.close();',
+    ].join('\n');
+    const run = () => promisify(execFile)(process.execPath, ['--input-type=module', '-e', script, moduleUrl, db], { timeout: 30000 });
+    for (const result of await Promise.allSettled([run(), run()])) {
+      if (result.status === 'rejected') throw result.reason;
+    }
+    assert.equal(store.query().length, 1);
+    assert.equal(store.query()[0].repeatCount, 160);
+    store.appendTimeline = () => { throw new Error('timeline failure'); };
+    assert.throws(() => store.upsertFinding({ title: 'concurrent' }), /timeline failure/);
+    assert.equal(store.query()[0].repeatCount, 160);
+  } finally {
+    store.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('T-558: commercial update rolls back on readback failure', async () => {
+  const { CommercialIdeasStore } = await import('../src/core/commercial-ideas-store.mjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-t558-i-'));
+  const store = new CommercialIdeasStore(path.join(dir, 'ideas.sqlite'));
+  try {
+    const { id } = store.createIdea({ title: 'original' });
+    store.getById = () => { throw new Error('readback'); };
+    assert.throws(() => store.updateIdea(id, { title: 'changed' }), /readback/);
+    delete store.getById;
+    assert.equal(store.getById(id).title, 'original');
+    assert.equal(store.recordRadarEvaluation(id, {}).stage, 'verdict_ready');
+    assert.equal(store.deleteIdea(id), true);
+  } finally {
+    store.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

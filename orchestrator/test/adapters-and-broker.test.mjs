@@ -490,3 +490,24 @@ test('T-555: CredentialBroker.startEgressProxy({ forwardUpstream: true }) inject
   assert.equal(dlpRes.status, 403);
   assert.equal(captured, null);
 });
+
+test('T-558: proxy caps request and upstream bodies at 5 MiB', async (t) => {
+  const broker = new CredentialBroker({
+    allowedDomains: ['api.openai.com'],
+    lookupFn: async () => [{ address: '104.18.12.34' }],
+  });
+  broker.registerSecret({ envName: 'TEST_KEY', secretValue: 'synthetic-value', targetDomain: 'api.openai.com', zdrCompliant: true });
+  const env = broker.issueChildLeaseEnv({});
+  const oversized = Buffer.alloc(5 * 1024 * 1024 + 1, 97);
+  const port = await broker.startEgressProxy({ forwardUpstream: true, upstreamFetch: async () => new Response(oversized) });
+  t.after(() => broker.stopEgressProxy());
+  const post = body => fetch('http://127.0.0.1:' + port, {
+    method: 'POST', body, headers: { 'x-df-target-url': 'https://api.openai.com/', 'x-df-lease': env.TEST_KEY },
+  });
+  const rejected = await post(oversized);
+  assert.equal(rejected.status, 413);
+  assert.equal((await rejected.json()).code, 'ERR_PAYLOAD_TOO_LARGE');
+  const upstream = await post('{}');
+  assert.equal(upstream.status, 502);
+  assert.match(await upstream.text(), /UPSTREAM_PAYLOAD_TOO_LARGE/);
+});

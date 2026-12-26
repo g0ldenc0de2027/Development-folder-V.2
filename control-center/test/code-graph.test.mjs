@@ -227,3 +227,42 @@ test('T-535: df_code_explore enforces Default-Deny auth and UI panel passes ARIA
   assert.equal(html.includes('<script>'), false);
   assert.equal(html.includes('style='), false);
 });
+
+test('T-558: partial walks retain files and literal wildcard paths isolate edges', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-t558-g-'));
+  const { default: cp } = await import('node:child_process');
+  const { syncBuiltinESMExports } = await import('node:module');
+  t.mock.method(cp, 'execFileSync', (_, args) => {
+    if (args.includes('symbolic-ref')) throw new Error('detached');
+    if (args.includes('--show-toplevel')) return dir;
+    return args.includes('--git-common-dir') ? '.git' : 'abcdef0';
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const store = openCodeGraphStore(dir);
+  try {
+    const source = 'export function first() {\n  return second();\n}\nfunction second() { return 1; }';
+    for (const name of ['a_%.mjs', 'abc.mjs']) await fs.writeFile(path.join(dir, name), source);
+    assert.equal(store.indexProject().stats.edges, 2);
+    const partial = store.indexProject({ maxFiles: 1 });
+    assert.equal(partial.walkComplete, false);
+    assert.equal(partial.stats.files, 2);
+    await fs.unlink(path.join(dir, 'a_%.mjs'));
+    const sync = (await import('node:fs')).default;
+    const fail = t.mock.method(sync, 'readdirSync', () => { throw new Error('unreadable'); });
+    assert.equal(store.indexProject().removedFiles, 0);
+    fail.mock.restore();
+    const full = store.indexProject();
+    assert.equal(full.removedFiles, 1);
+    assert.equal(full.stats.edges, 1);
+  } finally {
+    store.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('T-558: WAL valve exposes busy and page counts', () => {
+  const db = { prepare: () => ({ get: () => ({ busy: 1, log: 7, checkpointed: 3 }) }) };
+  const result = createWalValve({ db }).maybeCheckpoint({ force: true });
+  assert.deepEqual([result.checkpointBusy, result.logPages, result.checkpointedPages], [true, 7, 3]);
+});

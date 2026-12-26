@@ -34,7 +34,35 @@ function collectProjectPaths(targets = []) {
 }
 
 function getBackupSettings(cfg) {
-  return normalizeBackupSettings(cfg?.backupSettings);
+  const { sqlitePaths, signingKeyPath, requirePinnedKey } = cfg?.backupSettings || {};
+  return {
+    ...normalizeBackupSettings(cfg?.backupSettings),
+    ...(sqlitePaths && { sqlitePaths }),
+    ...(signingKeyPath && { signingKeyPath }),
+    ...(requirePinnedKey && { requirePinnedKey }),
+  };
+}
+
+export function backupScriptArgs(args = {}, settings = {}) {
+  const flags = [];
+  const rawPaths = Array.isArray(args.sqlitePaths) ? args.sqlitePaths : settings.sqlitePaths;
+  const paths = (Array.isArray(rawPaths) ? rawPaths : [])
+    .map((p) => String(p || '').trim())
+    .filter((p) => p && p.length <= 512 && !p.includes('\0') && !p.includes(','))
+    .slice(0, 16);
+  const pinnedKey = settings.requirePinnedKey === true && typeof settings.signingKeyPath === 'string' && settings.signingKeyPath.trim();
+  const key = String((pinnedKey ? settings.signingKeyPath : (args.signingKeyPath ?? settings.signingKeyPath)) || '').trim();
+  if (paths.length) flags.push('-SqlitePaths', paths.join(','));
+  if (key && key.length <= 512 && !key.includes('\0')) flags.push('-SigningKeyPath', key);
+  if (args.requirePinnedKey === true || settings.requirePinnedKey === true) flags.push('-RequirePinnedKey');
+  return flags;
+}
+
+export function drillSucceeded({ ok, data }) {
+  const integrityOk = data?.integrity === undefined || data?.integrity === null ||
+    /^(pass|passed|ok|valid|verified)$/i.test(String(data.integrity).trim());
+  return ok === true && data?.ok !== false && data?.drillOk !== false &&
+    data?.snapshotMatch === true && data?.rpoTargetOk === true && integrityOk;
 }
 
 function buildPerTargetDirs(roots, backupSettings, targets) {
@@ -81,6 +109,9 @@ export function createBackupHandoverModule() {
             folderPath: { type: 'string', maxLength: 1024 },
             scope: { type: 'string', enum: ['global', 'project'] },
             useProjectSubfolders: { type: 'boolean' },
+            sqlitePaths: { type: 'array', items: { type: 'string', minLength: 1 } },
+            signingKeyPath: { type: 'string', minLength: 1 },
+            requirePinnedKey: { type: 'boolean' },
             useLatestArchive: { type: 'boolean' },
           },
           required: ['action'],
@@ -279,6 +310,7 @@ export function createBackupHandoverModule() {
             }
             const targetPath = resolveTargetPathById(targets, args?.targetId, roots.v2Root);
             const cliArgs = ['backup', 'run', '-ProjectRoot', targetPath, '-OutDir', effective.dir, '-Json'];
+            cliArgs.push(...backupScriptArgs(args, backupSettings));
             if (action === 'backup_dryrun') cliArgs.push('-DryRun');
             const res = await runDfCli(roots, cliArgs, { timeoutMs: 30000, backupsDir: effective.dir });
             lastBackupResult = { action, backupsDir: effective.dir, timestampUtc: new Date().toISOString(), ...res };
@@ -303,6 +335,7 @@ export function createBackupHandoverModule() {
           if (action === 'backup_drill') {
             const targetPath = resolveTargetPathById(targets, args?.targetId, roots.v2Root);
             const drillCliArgs = ['backup', 'drill', '-ProjectRoot', targetPath, '-Json'];
+            drillCliArgs.push(...backupScriptArgs(args, backupSettings));
             const requestedArchive = String(args?.archiveName || '').trim();
             if (requestedArchive) {
               if (!effective.dir) throw new Error('BACKUPS_DIR_NOT_CONFIGURED');
@@ -317,10 +350,10 @@ export function createBackupHandoverModule() {
             }
             const res = await runDfCli(roots, drillCliArgs, { timeoutMs: 60000, backupsDir: effective.dir });
             const drillData = res.data || null;
-            const drillOk = Boolean(res.ok) && drillData?.snapshotMatch !== false && drillData?.rpoTargetOk !== false;
+            const drillOk = drillSucceeded(res);
             const timestampUtc = new Date().toISOString();
             lastDrillResult = {
-              status: drillData?.integrity || (drillOk ? 'pass' : 'fail'),
+              status: drillOk ? (drillData.integrity || 'pass') : 'fail',
               snapshotMatch: typeof drillData?.snapshotMatch === 'boolean' ? drillData.snapshotMatch : null,
               archiveAgeSec: typeof drillData?.archiveAgeSec === 'number' ? drillData.archiveAgeSec : null,
               rpoMismatchCount: Array.isArray(drillData?.rpoMismatchPaths) ? drillData.rpoMismatchPaths.length : null,
@@ -331,8 +364,8 @@ export function createBackupHandoverModule() {
               timestampUtc,
               ok: drillOk,
             };
-            lastBackupResult = { action, backupsDir: effective.dir, timestampUtc, ...res };
-            await store.appendOperatorAudit('backup_drill', String(args?.targetId || 'v2:main'), `ok=${res.ok} dir=${effective.dir}`);
+            lastBackupResult = { action, backupsDir: effective.dir, timestampUtc, ...res, ok: drillOk, drillOk };
+            await store.appendOperatorAudit('backup_drill', String(args?.targetId || 'v2:main'), `ok=${drillOk} dir=${effective.dir}`);
             return lastBackupResult;
           }
 

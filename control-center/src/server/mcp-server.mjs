@@ -449,12 +449,13 @@ export function createControlCenterMcpServer(ctx) {
         if (!isReadOnly) {
           invalidateDashboardCache();
         }
+        const failed = result?.ok === false || result?.success === false || Boolean(result?.error || result?.isError || result?.recoverable);
         const text = result?.recoverable && result?.guidance
           ? `${name} [${result.code || 'GUIDANCE'}]: ${redactSecrets(result.guidance)}`
-          : `${name}: ok`;
+          : `${name}: ${failed ? 'failed' : 'ok'}`;
         return {
           content: [{ type: 'text', text }],
-          structuredContent: result,
+          structuredContent: failed ? { ...result, ok: false } : result,
         };
       }
 
