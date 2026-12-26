@@ -22,6 +22,7 @@ import { redactSecrets } from '../core/redaction.mjs';
 import { auditFingerprint, exportAuditReport } from '../core/audit-analytics-logic.mjs';
 import { collectGitChurnMap, runCombineAudit, verifyAuditFindingsAgainstDisk } from '../core/audit-harvester.mjs';
 import { buildAuditTraceLinks, computeHotspotMap, planRemediationWaves } from '../core/audit-remediation-logic.mjs';
+import { buildImmunityLockPayload, buildPreTaskRecallBlock } from '../core/audit-immunity-logic.mjs';
 import { computeVendorPrecisionScoreboard, runFaultInjectionRecallEval } from '../core/audit-verifier-logic.mjs';
 
 const countSchema = { type: 'integer', minimum: 0, maximum: 100000000 };
@@ -32,6 +33,7 @@ const SUPPORTED_ACTIONS = [
   'diff_audit_runs', 'suppress_audit_finding', 'list_audit_suppressions', 'revoke_audit_suppression', 'reconcile_ci_gate',
   'run_combine_audit', 'verify_audit_findings', 'get_vendor_scoreboard',
   'get_hotspot_map', 'plan_remediation_waves', 'get_audit_trace_links', 'run_live_hygiene',
+  'build_immunity_lock', 'get_pre_task_recall',
   'list', 'get', 'stats', 'kb_check', 'preview_kb_promotion',
   'add_finding', 'record_fast_fix', 'import_audit_findings',
   'run_ai_inspection', 'update_status', 'record_fix_outcome',
@@ -205,6 +207,8 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
             maxCommits: { type: 'integer', minimum: 10, maximum: 400 },
             maxFilesPerWave: { type: 'integer', minimum: 1, maximum: 30 },
             maxItemsPerWave: { type: 'integer', minimum: 1, maximum: 20 },
+            maxTokens: { type: 'integer', minimum: 24, maximum: 250 },
+            targetFiles: { type: 'array', maxItems: 40, items: { type: 'string', maxLength: 300 } },
             closeStaleBaseline: { type: 'boolean' },
             prs: {
               type: 'array', maxItems: 100,
@@ -446,6 +450,26 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
             }));
             await cfgStore?.appendOperatorAudit?.('run_live_hygiene', res.projectId, `closed=${res.totalClosed}`);
             return { ok: true, shelfwareChecked, ...res };
+          }
+          if (action === 'build_immunity_lock') {
+            return withStore(roots, (journal) => {
+              const item = journal.getById(args?.id || '');
+              if (!item) return recoverable('IMPROVEMENT_NOT_FOUND', 'Запись не найдена.');
+              const lock = buildImmunityLockPayload(item, { maxTokens: args?.maxTokens ?? 70, redactFn: redactSecrets });
+              return { ok: true, itemId: item.id, lock };
+            });
+          }
+          if (action === 'get_pre_task_recall') {
+            return withStore(roots, (journal) => {
+              const items = journal.query({ projectId: args?.projectId || undefined, limit: 200 });
+              const recall = buildPreTaskRecallBlock(items, {
+                targetFiles: Array.isArray(args?.targetFiles) ? args.targetFiles : [],
+                maxTokens: args?.maxTokens ?? 250,
+                maxItems: args?.maxItems ?? 5,
+                redactFn: redactSecrets,
+              });
+              return { ok: true, ...recall };
+            });
           }
           if (action === 'stats') {
             return withStore(roots, (journal) => ({ ok: true, stats: journal.getStats(), roster: INSPECTOR_ROSTER }));
@@ -755,7 +779,14 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
               );
             }
             await cfgStore?.appendOperatorAudit?.(action, saved.item.id, `status=${targetStatus}`);
-            return { ok: true, item: saved.item, promotionGates: evaluateSharedKbPromotionGates(saved.item), stats: saved.stats };
+            const immunitySuggestion = buildImmunityLockPayload(saved.item, { maxTokens: 70, redactFn: redactSecrets });
+            return {
+              ok: true,
+              item: saved.item,
+              promotionGates: evaluateSharedKbPromotionGates(saved.item),
+              immunitySuggestion: immunitySuggestion.eligible ? immunitySuggestion : null,
+              stats: saved.stats,
+            };
           }
 
           if (action === 'save_to_local_kb') {

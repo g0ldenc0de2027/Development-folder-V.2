@@ -61,6 +61,7 @@ const READ_ACTIONS_BY_TOOL = Object.freeze({
     'list', 'get', 'stats', 'preview_kb_promotion', 'list_audit_runs', 'get_audit_analytics', 'export_audit_report',
     'diff_audit_runs', 'list_audit_suppressions', 'verify_audit_findings', 'get_vendor_scoreboard',
     'get_hotspot_map', 'plan_remediation_waves', 'get_audit_trace_links',
+    'build_immunity_lock', 'get_pre_task_recall',
   ]),
   app_commercial_idea_action: Object.freeze(['list', 'get', 'stats', 'get_thresholds']),
 });
