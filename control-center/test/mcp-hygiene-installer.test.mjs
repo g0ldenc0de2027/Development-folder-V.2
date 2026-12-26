@@ -261,6 +261,25 @@ test('T-550: MiMo opencode-local schema, --data-dir, canonical df-studio flags, 
   assert.ok(mimoParsed.mcp['df-control-center'].command.includes('--data-dir'));
   assert.equal(planJsonMcpUpdate(mimoPlan.nextContent, desired, { format: 'jsonc', rootKey: 'mcp', entryFormat: 'opencode-local' }).status, 'already_configured');
 
+  // 3b. Updating xiaomi-mimo MCP preserves hardened agent (steps, permission) and compaction blocks.
+  const hardenedMimo = JSON.stringify({
+    $schema: 'https://mimo.xiaomi.com/mimocode/config.json',
+    model: 'xiaomi/mimo-v2.6-flash',
+    compaction: { auto: true, prune: true, max_context: '250K' },
+    agent: {
+      plan: { steps: 16, permission: { bash: 'deny', actor: 'deny', task: 'deny', doom_loop: 'deny' } },
+      inspector: { steps: 2, tool_allowlist: [] },
+    },
+    mcp: {},
+  }, null, 2);
+  const mimoKeepPlan = planJsonMcpUpdate(hardenedMimo, desired, { format: 'jsonc', rootKey: 'mcp', entryFormat: 'opencode-local' });
+  const mimoKeepParsed = JSON.parse(mimoKeepPlan.nextContent);
+  assert.equal(mimoKeepParsed.compaction.max_context, '250K');
+  assert.equal(mimoKeepParsed.agent.plan.steps, 16);
+  assert.equal(mimoKeepParsed.agent.plan.permission.actor, 'deny');
+  assert.equal(mimoKeepParsed.agent.inspector.steps, 2);
+  assert.equal(mimoKeepParsed.mcp['df-control-center'].type, 'local');
+
   // 4. TOML does not duplicate section headers with trailing comments or quoted names.
   const tomlCommented = 'model = "gpt-6.3-astra"\n\n[mcp_servers.df-studio] # existing\ncommand = "pwsh"\nargs = ["-File", "old.ps1"]\n';
   const tUpdate = planTomlMcpUpdate(tomlCommented, desired);

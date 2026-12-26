@@ -477,3 +477,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-560 | done | T-560 — Wave 5: Project Audit Analytics & Dynamics Module + Final Polish | [T-560-audit-analytics-and-final-polish.md](T-560-audit-analytics-and-final-polish.md) |
 | T-561 | done | T-561 — Fix wave2-live-dispatch.test.mjs Staging ENOENT & Tighten T-524 Class Guard | [T-561-staging-v2-root-guard.md](T-561-staging-v2-root-guard.md) |
 | T-562 | done | T-562 — Shard Hosted CI quality-gate Across 4 Parallel Runners | [T-562-shard-hosted-quality-gate.md](T-562-shard-hosted-quality-gate.md) |
+| T-563 | done | T-563 — Xiaomi MiMo Infinite-Loop / Hang Guard (Live Config + Runtime Circuit Breaker) | [T-563-mimo-loop-guard.md](T-563-mimo-loop-guard.md) |
