@@ -2,10 +2,28 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listIcons } from '../../design-system/icons.mjs';
-import { searchDesignCatalog, synthesizeConcepts } from '../../design-system/synthesizer.mjs';
+import { loadDesignCatalog, searchDesignCatalog, synthesizeConcepts } from '../../design-system/synthesizer.mjs';
 import { loadPortfolioFingerprints } from '../../design-system/portfolio-registry.mjs';
 import { validateUiSpec } from '../../design-system/uispec-validator.mjs';
 import { applySafeCodemods, computeIndependentRubric, lintSource } from '../../design-system/validate.mjs';
+import {
+  MACROSTRUCTURES,
+  MATERIAL_SYSTEMS,
+  STEERING_VERBS,
+  STUDIO_MODALITIES,
+  SURFACE_MODES,
+  applySteeringVerb,
+  buildStudioContextSlice,
+  dealDirections,
+  lintCopyAndTypography,
+  undoSteeringPatch,
+} from '../../design-system/studio-v3-core.mjs';
+import {
+  listLookEntries,
+  probeLocalMediaRuntime,
+  recordLookEntry,
+  resolveDefaultLookLedgerPath,
+} from '../../design-system/look-ledger.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DS_ROOT = path.resolve(THIS_DIR, '..', '..', 'design-system');
@@ -56,6 +74,12 @@ export function createDesignSystemModule() {
                 'fix_snippet',
                 'set_preferences',
                 'set_advisor_decision',
+                'deal_directions',
+                'steer_concept',
+                'lint_copy',
+                'get_context_slice',
+                'get_studio_v3_status',
+                'record_look_ledger',
               ],
             },
             findingId: { type: 'string', pattern: FINDING_ID.source, maxLength: 64 },
@@ -64,6 +88,18 @@ export function createDesignSystemModule() {
             domain: { type: 'string', maxLength: 160 },
             projectId: { type: 'string', maxLength: 80 },
             identityMode: { type: 'string', enum: ['bespoke', 'family', 'utility-lite'] },
+            modality: { type: 'string', enum: ['website', 'software', 'photo', 'video', 'graphics', 'social'] },
+            surfaceMode: { type: 'string', enum: ['persuade', 'operate', 'read', 'experience'] },
+            seed: { type: 'string', maxLength: 80 },
+            dna: { type: 'object', additionalProperties: true },
+            verb: { type: 'string', enum: [...STEERING_VERBS, 'undo'] },
+            reason: { type: 'string', maxLength: 160 },
+            inversePatch: { type: 'object', additionalProperties: true },
+            copyText: { type: 'string', maxLength: 8192 },
+            locale: { type: 'string', enum: ['ru', 'en'] },
+            copyRole: { type: 'string', enum: ['hero', 'headline', 'cta', 'body'] },
+            fontFamily: { type: 'string', maxLength: 80 },
+            maxTokens: { type: 'integer', minimum: 80, maximum: 2000 },
             layer: { type: 'string', enum: ['primitive', 'semantic', 'component'] },
             category: { type: 'string', enum: ['foundation', 'input', 'feedback', 'navigation', 'data', 'ai-native'] },
             maturity: { type: 'string', enum: ['draft', 'experimental', 'candidate', 'stable', 'deprecated'] },
@@ -208,6 +244,84 @@ export function createDesignSystemModule() {
             return { action, doesNotDo: DOES_NOT_DO, findingId: fid, decision: dec, advisorDecisions: updated.designSystem.advisorDecisions };
           }
 
+          if (action === 'deal_directions') {
+            const cat = loadDesignCatalog();
+            const ledgerPath = resolveDefaultLookLedgerPath(ctx?.roots?.dataDir || '');
+            const ledgerRes = ledgerPath ? listLookEntries(ledgerPath, { limit: 30, modality: args?.modality || '' }) : { entries: [] };
+            const res = dealDirections({
+              brief: {
+                project_id: String(args?.projectId || 'studio-product'),
+                domain: String(args?.domain || args?.query || 'digital product'),
+                modality: args?.modality || 'website',
+                surface_mode: args?.surfaceMode || undefined,
+              },
+              archetypes: cat?.archetypes || [],
+              existingLedger: ledgerRes.entries || [],
+              seed: String(args?.seed || ''),
+            });
+            return { action, doesNotDo: DOES_NOT_DO, ok: true, ...res };
+          }
+
+          if (action === 'steer_concept') {
+            if (!args?.dna || typeof args.dna !== 'object') throw new Error('DESIGN_STUDIO_DNA_REQUIRED');
+            const verb = String(args?.verb || '').trim().toLowerCase();
+            if (verb === 'undo') {
+              const undone = undoSteeringPatch(args.dna, args?.inversePatch);
+              return { action, doesNotDo: DOES_NOT_DO, ...undone };
+            }
+            const steered = applySteeringVerb(args.dna, verb, { reason: args?.reason || '' });
+            return { action, doesNotDo: DOES_NOT_DO, ...steered };
+          }
+
+          if (action === 'lint_copy') {
+            const report = lintCopyAndTypography(args?.copyText ?? '', {
+              locale: args?.locale || 'ru',
+              surfaceMode: args?.surfaceMode || 'persuade',
+              role: args?.copyRole || 'hero',
+              fontFamily: args?.fontFamily || '',
+            });
+            return { action, doesNotDo: DOES_NOT_DO, ok: report.ok, copyReport: report };
+          }
+
+          if (action === 'get_context_slice') {
+            const slice = buildStudioContextSlice({
+              modality: args?.modality || 'website',
+              surfaceMode: args?.surfaceMode || '',
+              dna: args?.dna || null,
+              maxTokens: args?.maxTokens || 450,
+            });
+            return { action, doesNotDo: DOES_NOT_DO, ok: true, slice };
+          }
+
+          if (action === 'get_studio_v3_status') {
+            const ledgerPath = resolveDefaultLookLedgerPath(ctx?.roots?.dataDir || '');
+            const ledger = ledgerPath ? listLookEntries(ledgerPath, { limit: 12 }) : { ok: true, total: 0, entries: [], exists: false };
+            const runtime = probeLocalMediaRuntime();
+            return {
+              action,
+              doesNotDo: DOES_NOT_DO,
+              ok: true,
+              modalities: STUDIO_MODALITIES,
+              surfaceModes: SURFACE_MODES,
+              materialsCount: MATERIAL_SYSTEMS.length,
+              macrostructuresCount: MACROSTRUCTURES.length,
+              steeringVerbs: STEERING_VERBS,
+              lookLedger: ledger,
+              mediaProviders: runtime.providers,
+            };
+          }
+
+          if (action === 'record_look_ledger') {
+            if (!args?.dna || typeof args.dna !== 'object') throw new Error('DESIGN_STUDIO_DNA_REQUIRED');
+            const ledgerPath = resolveDefaultLookLedgerPath(ctx?.roots?.dataDir || '');
+            if (!ledgerPath) throw new Error('LOOK_LEDGER_DATA_DIR_UNAVAILABLE');
+            const saved = recordLookEntry(ledgerPath, args.dna);
+            if (ctx?.store?.appendOperatorAudit) {
+              await ctx.store.appendOperatorAudit('design_look_ledger_record', saved.id, `modality=${saved.entry.modality}, material=${saved.entry.material}`);
+            }
+            return { action, doesNotDo: DOES_NOT_DO, ...saved };
+          }
+
           throw new Error(`UNSUPPORTED_DESIGN_SYSTEM_ACTION:${action}`);
         },
       },
@@ -285,6 +399,27 @@ export function createDesignSystemModule() {
       const upgradeFindings = rawFindings.map((f) => ({ ...f, decision: decisions[f.id] || 'pending' }));
 
       const cssOut = manifest?.outputs?.['df-tokens.css'];
+      const ledgerPath = resolveDefaultLookLedgerPath(ctx?.roots?.dataDir || '');
+      let lookLedger = { total: 0, entries: [] };
+      let lookLedgerError = '';
+      try {
+        if (ledgerPath) lookLedger = listLookEntries(ledgerPath, { limit: 8 });
+      } catch (err) {
+        lookLedgerError = String(err?.message || err);
+        lookLedger = { total: 0, entries: [], ok: false };
+      }
+      const mediaRuntime = probeLocalMediaRuntime();
+      const studioV3 = {
+        modalities: STUDIO_MODALITIES,
+        surfaceModes: SURFACE_MODES,
+        materialsCount: MATERIAL_SYSTEMS.length,
+        macrostructuresCount: MACROSTRUCTURES.length,
+        steeringVerbs: STEERING_VERBS,
+        lookLedgerCount: lookLedger.total || 0,
+        lookLedgerError,
+        recentLooks: lookLedger.entries || [],
+        mediaProviders: mediaRuntime.providers,
+      };
       return {
         descriptor: {
           id: 'design-system',
@@ -310,6 +445,7 @@ export function createDesignSystemModule() {
           themes18: themes18?.schemes || [],
           registryComponents: registry?.components || [],
           catalogV3,
+          studioV3,
           upgradeFindings,
           tokenListingCount: listing?.count || 0,
           tokensSample: (listing?.tokens || []).filter((t) => t.layer !== 'primitive'),
