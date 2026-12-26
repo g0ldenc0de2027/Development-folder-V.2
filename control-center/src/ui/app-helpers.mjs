@@ -453,7 +453,7 @@ export function bindAppInputListeners({ state, render, callTodo, renderNlpPrevie
     } else if (id === 'todo-capture-input') {
       state.todo.captureText = ev.target.value;
       const prevEl = document.getElementById('todo-nlp-preview');
-      if (prevEl) prevEl.innerHTML = renderNlpPreviewHtml(state.todo.captureText);
+      if (prevEl) mountTrustedHtml(prevEl, renderNlpPreviewHtml(state.todo.captureText));
     } else if (id === 'todo-new-list-name') {
       state.todo.newListName = ev.target.value;
     } else if (id === 'todo-edit-list-name') {
@@ -586,4 +586,15 @@ export function bindAppDragListeners({ state, callTodo, addToast }) {
       addToast(err?.message || 'Не удалось перенести задачу', 'err');
     }
   });
+}
+
+export function mountTrustedHtml(el, html) {
+  if (!el) return;
+  const text = String(html ?? '');
+  if (typeof DOMParser === 'function' && typeof el.replaceChildren === 'function') {
+    const doc = new DOMParser().parseFromString(text, 'text/html');
+    el.replaceChildren(...(doc?.body?.childNodes || []));
+    return;
+  }
+  el.textContent = text;
 }

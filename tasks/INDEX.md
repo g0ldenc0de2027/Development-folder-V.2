@@ -483,3 +483,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-566 | done | T-566 — DF Quality Combine Wave 3: Remediation Factory, Hotspot Map & Design Studio v2 UI | [T-566-quality-combine-wave3.md](T-566-quality-combine-wave3.md) |
 | T-567 | done | T-567 — DF Quality Combine Wave 4A: Immunity Loop & Pre-Task Recall | [T-567-quality-combine-wave4-immunity.md](T-567-quality-combine-wave4-immunity.md) |
 | T-568 | done | T-568 — Close Remaining 11 Verified AUD-0003 P1 Findings | [T-568-aud0003-p1-remediation.md](T-568-aud0003-p1-remediation.md) |
+| T-569 | done | T-569 — 100% ds:audit UI Coverage (app.mjs / app-helpers.mjs) & desktop/package-lock.json Sync | [T-569-ds-audit-100pct-and-desktop-lock.md](T-569-ds-audit-100pct-and-desktop-lock.md) |
