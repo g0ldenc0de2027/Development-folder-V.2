@@ -6298,7 +6298,12 @@ for (const scenario of ['linked', 'profile', 'missing', 'wrong-id', 'unknown-pat
       },
     });
     if (scenario === 'audit') await fs.mkdir(store.operatorAuditPath);
-    const panel = { innerHTML: '' };
+    const panel = {
+      innerHTML: '',
+      replaceChildren(...nodes) {
+        this.innerHTML = nodes.map((n) => String(n ?? '')).join('');
+      },
+    };
     const toasts = {
       innerHTML: '',
       replaceChildren(...nodes) {
@@ -6309,11 +6314,12 @@ for (const scenario of ['linked', 'profile', 'missing', 'wrong-id', 'unknown-pat
     let click;
     const previous = Object.getOwnPropertyDescriptors(globalThis);
     t.after(() => {
-      for (const key of ['window', 'document']) {
+      for (const key of ['window', 'document', 'DOMParser']) {
         if (previous[key]) Object.defineProperty(globalThis, key, previous[key]);
         else delete globalThis[key];
       }
     });
+    globalThis.DOMParser = class { parseFromString(markup) { return { body: { childNodes: [markup] } }; } };
     globalThis.window = { scrollY: 0, addEventListener: () => {} };
     globalThis.document = {
       activeElement: null, querySelector: () => null,
@@ -6630,7 +6636,7 @@ test('T-332: an unlinked profile and a Viewer-only baseline still work without a
 async function planWindows(t) {
   const previous = Object.getOwnPropertyDescriptors(globalThis);
   t.after(() => {
-    for (const name of ['window', 'document']) {
+    for (const name of ['window', 'document', 'DOMParser']) {
       if (previous[name]) Object.defineProperty(globalThis, name, previous[name]);
       else delete globalThis[name];
     }
@@ -6647,6 +6653,7 @@ async function planWindows(t) {
   t.mock.method(App.prototype, 'connect', async () => {});
   t.mock.method(App.prototype, 'getHostContext', () => ({}));
   t.mock.method(App.prototype, 'getHostCapabilities', () => ({}));
+  globalThis.DOMParser = class { parseFromString(markup) { return { body: { childNodes: [markup] } }; } };
   globalThis.window = { scrollY: 0, addEventListener: () => {} };
   return async (name) => {
     const events = {};
@@ -6666,6 +6673,9 @@ async function planWindows(t) {
           const key = tag.match(/id="(pp-[^"]+)"/)?.[1];
           if (key) fields[key] = { id: key, value: tag.match(/value="([^"]*)"/)?.[1] || '' };
         }
+      },
+      replaceChildren(...nodes) {
+        this.innerHTML = nodes.map((n) => String(n ?? '')).join('');
       },
     };
     const doc = {
@@ -8126,4 +8136,46 @@ test('T-473: actual PowerShell child reads the selected ticket and Unicode instr
   if (record.status === 'running') await new Promise(resolve => record.child.once('close', resolve));
   assert.equal(record.status, 'completed', record.output);
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(hub, 'receipt.json'), 'utf8')), acceptance);
+});
+
+test('T-569: mountTrustedHtml uses DOMParser+replaceChildren when available and falls back safely to textContent', async (t) => {
+  const { mountTrustedHtml } = await import('../src/ui/app-helpers.mjs');
+  const prevDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'DOMParser');
+  t.after(() => {
+    if (prevDescriptor) Object.defineProperty(globalThis, 'DOMParser', prevDescriptor);
+    else delete globalThis.DOMParser;
+  });
+
+  const parsed = [];
+  globalThis.DOMParser = class {
+    parseFromString(markup, mime) {
+      parsed.push({ markup, mime });
+      return { body: { childNodes: [`node:${markup}`] } };
+    }
+  };
+  const richEl = {
+    children: [],
+    textContent: 'old',
+    replaceChildren(...nodes) { this.children = nodes; },
+  };
+  mountTrustedHtml(richEl, '<b>ok</b>');
+  assert.deepEqual(parsed, [{ markup: '<b>ok</b>', mime: 'text/html' }]);
+  assert.deepEqual(richEl.children, ['node:<b>ok</b>']);
+  assert.equal(richEl.textContent, 'old');
+
+  // Missing replaceChildren falls back to textContent without throwing
+  const noReplaceEl = { textContent: '' };
+  mountTrustedHtml(noReplaceEl, '<span>fallback</span>');
+  assert.equal(noReplaceEl.textContent, '<span>fallback</span>');
+
+  // Missing DOMParser falls back to textContent and coerces null/undefined safely
+  delete globalThis.DOMParser;
+  const textEl = { textContent: 'prev', replaceChildren() { throw new Error('must not call'); } };
+  mountTrustedHtml(textEl, '<em>plain</em>');
+  assert.equal(textEl.textContent, '<em>plain</em>');
+  mountTrustedHtml(textEl, null);
+  assert.equal(textEl.textContent, '');
+  mountTrustedHtml(textEl, undefined);
+  assert.equal(textEl.textContent, '');
+  assert.doesNotThrow(() => mountTrustedHtml(null, '<b>noop</b>'));
 });

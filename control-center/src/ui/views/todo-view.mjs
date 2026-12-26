@@ -17,6 +17,7 @@ const SMART_LIST_META = [
 ];
 
 const LIST_ICON_PRESETS = ['💡', '⚡', '📋', '🚀', '🧠', '🎯', '🛠', '📚'];
+export const DEFAULT_LIST_ICON = LIST_ICON_PRESETS[0];
 const LIST_COLOR_PRESETS = ['#38bdf8', '#f59e0b', '#10b981', '#a78bfa', '#f43f5e', '#60a5fa'];
 
 const RECURRENCE_TEXT = {

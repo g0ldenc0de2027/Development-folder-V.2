@@ -20,7 +20,7 @@ import { renderGlobalLimitAlertRibbon } from './views/fleet-limit-alerts.mjs';
 import { renderCreateProjectView, renderMinimalWorkspace, renderModeHeaderControls, renderSpecStudioView } from './views/minimal-mode-view.mjs';
 import './views/ai-dialog-view.mjs';
 import { getView } from './views/registry.mjs';
-import { formatPomodoroClock, renderNlpPreviewHtml } from './views/todo-view.mjs';
+import { DEFAULT_LIST_ICON, formatPomodoroClock, renderNlpPreviewHtml } from './views/todo-view.mjs';
 import { createCrossIdeHandoffSession } from '../core/cross-ide-handoff.mjs';
 import {
   addLocalIsoOffsetDays,
@@ -36,6 +36,7 @@ import {
   hasOpenFormModal as hasAnyOpenFormModal,
   hasOpenModal as hasAnyOpenModal,
   isUserEditingInput,
+  mountTrustedHtml,
   normalizeMinimalTab,
   openAppModalKey,
   pushToast,
@@ -172,7 +173,7 @@ const state = {
     completedCollapsed: true,
     newListOpen: false,
     newListName: '',
-    newListIcon: '💡',
+    newListIcon: DEFAULT_LIST_ICON,
     newListColor: '#38bdf8',
     selectedHotkey: '',
     sortBy: 'smart',
@@ -362,10 +363,10 @@ function render() {
   if (!root) return;
   if (!state.dashboard) {
     if (state.loadError) {
-      root.innerHTML = renderBootError(state.loadError);
+      mountTrustedHtml(root, renderBootError(state.loadError));
       return;
     }
-    root.innerHTML = renderBootLoading();
+    mountTrustedHtml(root, renderBootLoading());
     return;
   }
   const nextModalId = openAppModalKey(state);
@@ -398,12 +399,19 @@ function render() {
   const pa = d.summaries['project-analytics'] || {};
   const te = d.summaries['template-evolution'] || {};
   const modules = d.modules || [];
+  const GROUP_ICONS = {
+    projects: 'bar-chart',
+    fleet: 'bot',
+    delivery: 'git-pull-request',
+    engineering: 'sliders',
+    system: 'sparkles',
+  };
   const groups = d.groups?.length ? d.groups : [
-    { id: 'projects', title: 'Проекты и Сроки', shortTitle: 'Проекты', icon: '📊' },
-    { id: 'fleet', title: 'ИИ-Флот и Квоты', shortTitle: 'ИИ-Флот', icon: '🤖' },
-    { id: 'delivery', title: 'Конвейер и PR', shortTitle: 'Конвейер', icon: '🚀' },
-    { id: 'engineering', title: 'Инженерия V2', shortTitle: 'Инженерия', icon: '🛠' },
-    { id: 'system', title: 'Эталон и Расширения', shortTitle: 'Эталон', icon: '🧬' },
+    { id: 'projects', title: 'Проекты и Сроки', shortTitle: 'Проекты', icon: 'bar-chart' },
+    { id: 'fleet', title: 'ИИ-Флот и Квоты', shortTitle: 'ИИ-Флот', icon: 'bot' },
+    { id: 'delivery', title: 'Конвейер и PR', shortTitle: 'Конвейер', icon: 'git-pull-request' },
+    { id: 'engineering', title: 'Инженерия V2', shortTitle: 'Инженерия', icon: 'sliders' },
+    { id: 'system', title: 'Эталон и Расширения', shortTitle: 'Эталон', icon: 'sparkles' },
   ];
 
   const activeMod = modules.find((m) => m.id === state.activeTab) || modules[0];
@@ -440,7 +448,7 @@ function render() {
   };
 
   const isCalmMin = state.viewMode === 'minimal' && !state.operatorMode;
-  root.innerHTML = `
+  mountTrustedHtml(root, `
     <div class="cc-shell">
       <div class="cc-top-chrome">
       <header class="cc-primary-header${isCalmMin ? ' is-minimal' : ''}">
@@ -450,7 +458,7 @@ function render() {
             <div><div class="cc-brand-title">DF Control Center</div><div class="cc-brand-ver">v${esc(d.version || '1.0.0-v3.27')}</div></div>
           </div>
           ${isCalmMin ? '' : `<nav class="cc-top-nav" aria-label="Главное горизонтальное меню">
-            ${groups.map((g) => { const badge = groupBadge(g.id); const isAct = g.id === activeGroupId && !state.operatorMode && !state.createProjectMode && !state.specStudioMode; return `<button class="cc-top-tab ${isAct ? 'active' : ''}" data-action="switch-group" data-group="${esc(g.id)}"><span>${esc(g.icon || '•')}</span><span>${esc(g.title)}</span>${badge ? `<span class="cc-top-badge">${esc(badge)}</span>` : ''}</button>`; }).join('')}
+            ${groups.map((g) => { const badge = groupBadge(g.id); const isAct = g.id === activeGroupId && !state.operatorMode && !state.createProjectMode && !state.specStudioMode; return `<button class="cc-top-tab ${isAct ? 'active' : ''}" data-action="switch-group" data-group="${esc(g.id)}">${dfIcon(GROUP_ICONS[g.id] || 'info', { size: 13 })}<span>${esc(g.title)}</span>${badge ? `<span class="cc-top-badge">${esc(badge)}</span>` : ''}</button>`; }).join('')}
             <button type="button" class="cc-top-tab ${state.operatorMode && state.operatorScreen === 'skills-rules' ? 'active' : ''}" data-action="open-skills-rules" title="Навыки и правила DF">${dfIcon('file-code', { size: 13 })}<span>SKILLS &amp; RULES</span></button>
           </nav>`}
         </div>
@@ -517,7 +525,7 @@ function render() {
     ${renderGlobalSignalsDrawer(d, state)}
     ${renderAppModals(state)}
     <div id="toast-stack" class="toast-stack" role="status" aria-live="polite" aria-atomic="false"></div>
-  `;
+  `);
 
   const syncTopH = () => { const h = root.querySelector?.('.cc-top-chrome')?.offsetHeight; if (h) document.documentElement?.style?.setProperty?.('--cc-top-chrome-h', `${h}px`); };
   syncTopH();
@@ -700,7 +708,7 @@ function startPomodoroInterval() {
     stopPomodoroInterval();
     const mins = Math.max(1, Math.round((pm.durationSeconds || 1500) / 60));
     const isBreak = pm.mode === 'short_break' || pm.mode === 'long_break';
-    const doneLabel = isBreak ? `☕ Пауза завершена (${mins} мин)` : `🍅 Фокус-сессия завершена (+${mins} мин)`;
+    const doneLabel = isBreak ? `Пауза завершена (${mins} мин)` : `Фокус-сессия завершена (+${mins} мин)`;
     try {
       await callTodo('log_focus', { taskId: pm.taskId || '', mode: pm.mode || 'pomodoro', minutes: mins }, { renderAfter: false });
       addToast(doneLabel);
@@ -854,7 +862,7 @@ document.addEventListener('keydown', (ev) => {
       const name = ev.target.value.trim();
       if (!name || todoSubmitBusy.list) return;
       todoSubmitBusy.list = true;
-      callTodo('create_list', { name, icon: state.todo.newListIcon || '📋', color: state.todo.newListColor || '#38bdf8' }, { renderAfter: false }).then(async (res) => {
+      callTodo('create_list', { name, icon: state.todo.newListIcon || DEFAULT_LIST_ICON, color: state.todo.newListColor || '#38bdf8' }, { renderAfter: false }).then(async (res) => {
         state.todo.newListOpen = false;
         state.todo.newListName = '';
         if (res?.result?.id) {
@@ -882,7 +890,7 @@ document.addEventListener('keydown', (ev) => {
         callTodo('update_list', {
           listId: lid,
           name: cleanName,
-          icon: state.todo.editListIcon || '📋',
+          icon: state.todo.editListIcon || DEFAULT_LIST_ICON,
           color: state.todo.editListColor || '#38bdf8',
         }, { renderAfter: false }).then(() => {
           state.todo.editingListId = '';
@@ -1030,5 +1038,5 @@ async function boot() {
 
 boot().catch((err) => {
   const root = document.getElementById('app-root');
-  if (root) root.innerHTML = renderBootError(err);
+  if (root) mountTrustedHtml(root, renderBootError(err));
 });
