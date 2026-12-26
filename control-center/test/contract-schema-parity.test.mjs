@@ -112,7 +112,9 @@ test('T-522 KMI-005: validateUiSpec matches AJV design.uispec.v1 on clean spec a
 });
 
 test('T-524 class guard: control-center tests resolving repo root must honor DF_CONTROL_V2_ROOT', () => {
-  const repoRootPattern = /path\.resolve\([^)]*['"]\.\.\/\.\.['"]\)|path\.resolve\(\s*CC_ROOT\s*,\s*['"]\.\.['"]\s*\)|new URL\(['"]\.\.\/\.\.\/['"]/;
+  const repoRootPattern = /path\.(?:resolve|join)\([^)]*['"`]\.\.\/\.\.(?:\/[^'"`]*)?['"`]\)|path\.(?:resolve|join)\(\s*CC_ROOT\s*,\s*['"`]\.\.(?:\/[^'"`]*)?['"`]\s*\)|new\s+URL\(\s*['"`]\.\.\/\.\.(?:\/[^'"`]*)?['"`]/;
+  assert.equal(repoRootPattern.test("new URL('../../contracts/dialog.v1.schema.json', import.meta.url)"), true);
+  assert.equal(repoRootPattern.test("path.join(HERE, '../../contracts/x.json')"), true);
   const staticParentImport = /(?:^|\n)[ \t]*import\b[^;]*?\bfrom\s+['"]\.\.\/\.\.\//;
   const bareDynamicParentImport = /\bimport\s*\(\s*['"]\.\.\/\.\.\//;
   const testFiles = fs.readdirSync(HERE).filter((f) => f.endsWith('.test.mjs')).sort();
