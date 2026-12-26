@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  MAX_FLEET_ACCOUNTS, buildHourlySeries24, buildMultiAccountPoolSummary,
+  computeSubscriptionExpiry, extractLiveProviderQuota, MAX_FLEET_ACCOUNTS, buildHourlySeries24, buildMultiAccountPoolSummary,
   buildWaveCostBreakdown, normalizeFleetAccount, normalizeFleetAccountsList,
 } from '../src/core/multi-account-telemetry.mjs';
 import {
@@ -10,7 +10,7 @@ import {
   renderFleetHeroCard,
   renderHourlyChartSvg,
 } from '../src/ui/views/fleet-economics-panel.mjs';
-import { createUsageEconomicsModule } from '../src/modules/usage-economics.mjs';
+import { buildFleetAnalytics, createUsageEconomicsModule } from '../src/modules/usage-economics.mjs';
 import { ModuleRegistry } from '../src/modules/registry.mjs';
 
 const XSS = '<script>alert(1)</script>';
@@ -371,4 +371,35 @@ test('T-532: dual-window hourly/weekly bottleneck, subscription expiry status, a
   assert.equal(cfg.providerMeta.codex.accountName, 'owner@work.test');
   assert.equal(cfg.providerMeta.codex.subscriptionExpiresAt, '2027-01-15');
   assert.equal(cfg.providerMeta.codex.weeklyLimitPct, 12);
+});
+
+test('T-559: model and provider overlap counts ARBITER once for tokens, cost and savings', () => {
+  const windows = (n) => ({ allTime: { totalTokens: n, estimatedApiCostUsd: n, cacheSavingsUsd: n } });
+  const { leaderboard } = buildFleetAnalytics({
+    adapters: { all: { demo: { defaultChannel: 'API', models: [{ id: 'm' }] } } },
+    snap: { byProvider: { demo: { windows: windows(3) } },
+      modelsBreakdown: [{ providerId: 'demo', modelId: 'm', windows: windows(7) }] },
+    arbiterLedger: { telemetryRows: [{ providerId: 'demo', modelId: 'm', channel: 'API',
+      totalTokens: 2, costUsdTotal: 2, cacheSavingsTotal: 2 }] },
+  });
+  const [row] = leaderboard;
+  assert.deepEqual([row.totalTokens, row.costUsd, row.cacheSavingsUsd], [9, 9, 9]);
+});
+
+test('T-559: reset priority, expiry units and explicit account cache percentages', () => {
+  const nowMs = Date.parse('2026-01-01T00:00:00Z');
+  const at = (h) => new Date(nowMs + h * 3600000).toISOString();
+  const quota = { lowestQuotaPercent: 10, resetsAtIso: at(4), resetTime: at(72) };
+  for (const id of ['qoder', 'antigravity', 'demo']) {
+    assert.equal(extractLiveProviderQuota(id, { quota }, nowMs).hourlyResetIso, at(4));
+  }
+  assert.equal(computeSubscriptionExpiry(at(5), { nowMs }).expiryLabel, '5ч');
+  assert.equal(computeSubscriptionExpiry(at(24), { nowMs }).expiryLabel, '1д');
+  const pool = buildMultiAccountPoolSummary({
+    byProvider: { demo: { windows: { today: { cachedInputTokens: 10, cacheHitPercent: 0 } } } },
+    customAccounts: [{ id: 'extra', providerId: 'extra', tokens: { today: 3 }, cacheHitPercent: 42.5 }],
+  });
+  assert.equal(pool.byProvider.demo.cacheHitPercent, 0);
+  assert.equal(pool.byProvider.extra.cacheHitPercent, 42.5);
+  assert.equal(pool.byProvider.extra.breakdownByPeriod.today.cacheHitPercent, 42.5);
 });

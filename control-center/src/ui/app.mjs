@@ -21,51 +21,35 @@ import './views/ai-dialog-view.mjs';
 import { getView } from './views/registry.mjs';
 import { formatPomodoroClock, renderNlpPreviewHtml } from './views/todo-view.mjs';
 import { createCrossIdeHandoffSession } from '../core/cross-ide-handoff.mjs';
+import {
+  addLocalIsoOffsetDays,
+  applyDesignSystemAttrs,
+  applyThemeMode,
+  bindAppChangeListeners,
+  bindAppDragListeners,
+  bindAppInputListeners,
+  closeTransientAppModals,
+  describeFocusTarget,
+  focusFirstInAppModal,
+  getViewerPort as resolveViewerPort,
+  hasOpenFormModal as hasAnyOpenFormModal,
+  hasOpenModal as hasAnyOpenModal,
+  isUserEditingInput,
+  normalizeMinimalTab,
+  openAppModalKey,
+  pushToast,
+  readSavedOperatorDraft,
+  readSavedTheme,
+  readSavedViewMode,
+  renderBootError,
+  renderBootLoading,
+  renderToasts,
+  resolveFocusTarget,
+} from './app-helpers.mjs';
 
 const crossIdeSession = createCrossIdeHandoffSession();
 
 const transport = createAntigravityTransport();
-
-function readSavedTheme() { try { const v = window.localStorage?.getItem('df-cc-theme'); return v === 'light' || v === 'dark' ? v : 'auto'; } catch { return 'auto'; } }
-function readSavedViewMode() { try { return window.localStorage?.getItem('df-cc-view-mode') === 'minimal' ? 'minimal' : 'advanced'; } catch { return 'advanced'; } }
-function readSavedOperatorDraft() { try { return window.localStorage?.getItem('df-cc-operator-draft') || ''; } catch { return ''; } }
-
-function applyThemeMode(mode) {
-  const clean = mode === 'light' || mode === 'dark' || mode === 'high-contrast' ? mode : 'auto';
-  if (typeof document !== 'undefined' && document.documentElement) {
-    if (clean === 'auto') document.documentElement.removeAttribute('data-theme');
-    else document.documentElement.setAttribute('data-theme', clean === 'high-contrast' ? 'light' : clean);
-  }
-  try {
-    window.localStorage?.setItem('df-cc-theme', clean === 'high-contrast' ? 'light' : clean);
-  } catch {}
-}
-
-function applyDesignSystemAttrs(dashboard) {
-  if (typeof document === 'undefined' || !document.documentElement) return;
-  const ds = dashboard?.summaries?.['design-system'];
-  const prefs = ds?.preferences || {};
-  const enabled = ds ? (ds.enabled !== false && prefs.enabled !== false) : true;
-  if (!enabled) {
-    document.documentElement.removeAttribute('data-df-theme');
-    document.documentElement.removeAttribute('data-df-density');
-    document.documentElement.removeAttribute('data-df-accent');
-    return;
-  }
-  const theme = state.dsPreviewTheme || prefs.theme || state.themeMode || 'auto';
-  if (theme === 'auto') {
-    document.documentElement.removeAttribute('data-df-theme');
-    if (state.themeMode === 'auto') document.documentElement.removeAttribute('data-theme');
-    else document.documentElement.setAttribute('data-theme', state.themeMode);
-  } else {
-    document.documentElement.setAttribute('data-df-theme', theme);
-    document.documentElement.setAttribute('data-theme', theme === 'dark' ? 'dark' : 'light');
-  }
-  const density = state.dsPreviewDensity || prefs.density || 'comfortable';
-  document.documentElement.setAttribute('data-df-density', density);
-  const accentId = state.dsPreviewAccent || prefs.accentId || 'blue';
-  document.documentElement.setAttribute('data-df-accent', accentId);
-}
 
 const state = {
   dashboard: null,
@@ -214,46 +198,19 @@ const state = {
 applyThemeMode(state.themeMode);
 
 function addToast(message, kind = 'ok') {
-  const id = `${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
-  state.toasts.push({ id, message, kind });
-  renderToasts();
-  setTimeout(() => {
-    state.toasts = state.toasts.filter((t) => t.id !== id);
-    renderToasts();
-  }, 4200);
-}
-
-function renderToasts() {
-  const stack = document.getElementById('toast-stack');
-  if (!stack) return;
-  stack.innerHTML = state.toasts
-    .map((t) => `<div class="toast ${t.kind === 'err' ? 'toast-err' : (t.kind === 'warn' ? 'toast-warn' : 'toast-ok')}">${esc(t.message)}</div>`)
-    .join('');
-}
-
-function isUserEditingInput() {
-  const active = document.activeElement;
-  if (!active) return false;
-  const tag = active.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-    const type = active.getAttribute('type') || '';
-    if (type !== 'checkbox' && type !== 'radio') return true;
-  }
-  return false;
+  return pushToast(state, message, kind);
 }
 
 function hasOpenFormModal() {
-  return Boolean(
-    state.pricingModal || state.addProviderModal || state.createAiTicketModal || state.newV2TaskModal
-    || state.addExtensionModal || state.todoImportModal || state.projectPlanModal
-    || state.dsAdvisorModalOpen || state.dsQuickModalOpen || state.workspaceModalOpen || state.quotaModalProviderId
-    || shouldShowSharedKbGate(state),
-  );
+  return Boolean(state.backupFolderModalOpen || hasAnyOpenFormModal(state));
+}
+
+function hasOpenModal() {
+  return Boolean(state.backupFolderModalOpen || hasAnyOpenModal(state));
 }
 
 let refreshInFlight = null;
 let refreshSeq = 0;
-let logLoadSeq = 0;
 let analyticsSyncInFlight = null;
 let cliFreshnessLastAttemptMs = 0;
 let cliFreshnessInFlight = null;
@@ -283,23 +240,7 @@ function maybeAutoScanFreeModels() {
 }
 
 function getViewerPort() {
-  const summaries = state.dashboard?.summaries || {};
-  const candidates = [
-    summaries['queue-workbenches']?.projectViewer,
-    summaries['project-analytics']?.projectViewer,
-    state.dashboard?.projectViewer,
-  ];
-  for (const pv of candidates) {
-    const raw = Number(pv?.port);
-    if (Number.isInteger(raw) && raw >= 1024 && raw <= 65535) return raw;
-    if (typeof pv?.url === 'string' && pv.url) {
-      try {
-        const parsedPort = Number(new URL(pv.url).port);
-        if (Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535) return parsedPort;
-      } catch {}
-    }
-  }
-  return 8765;
+  return resolveViewerPort(state);
 }
 
 function setActiveTab(tabId) {
@@ -414,64 +355,16 @@ async function refreshDashboard(skipPrFetch = true, { background = false } = {})
 
 let activeAppModalId = '';
 let appModalReturnFocus = null;
-const APP_MODAL_KEYS = ['pricingModal', 'addProviderModal', 'createAiTicketModal', 'newV2TaskModal', 'addExtensionModal', 'projectPlanModal', 'todoImportModal', 'artifactModal', 'confirmModal', 'dsAdvisorModalOpen', 'dsQuickModalOpen', 'sharedKbModalOpen', 'workspaceModalOpen', 'backupFolderModalOpen', 'quotaModalProviderId'];
-
-function openAppModalKey(s) {
-  return APP_MODAL_KEYS.find((k) => Boolean(s[k])) || (shouldShowSharedKbGate(s) ? 'sharedKbGate' : '');
-}
-
-function describeFocusTarget(el) {
-  if (!el || el === document.body) return null;
-  const id = el.id || '';
-  const action = el.dataset?.action || el.closest?.('[data-action]')?.dataset?.action || '';
-  const attrs = {};
-  if (el.attributes) {
-    for (const attr of el.attributes) {
-      if (attr.name?.startsWith('data-') && attr.name !== 'action') attrs[attr.name] = attr.value;
-    }
-  }
-  return (id || action || Object.keys(attrs).length) ? { id, action, attrs } : null;
-}
-
-function resolveFocusTarget(desc) {
-  if (!desc) return null;
-  if (desc.id) {
-    const byId = document.getElementById?.(desc.id);
-    if (byId) return byId;
-  }
-  if (desc.action) {
-    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(desc.action) : String(desc.action).replace(/"/g, '\\"');
-    const sel = `[data-action="${escaped}"]`;
-    if (typeof document.querySelectorAll !== 'function') return document.querySelector?.(sel) || null;
-    const candidates = [...document.querySelectorAll(sel)];
-    const attrs = Object.entries(desc.attrs || {});
-    const matched = attrs.length ? candidates.find((el) => attrs.every(([k, v]) => el.getAttribute?.(k) === v)) : null;
-    return matched || candidates[0] || null;
-  }
-  return null;
-}
-
-function focusFirstInAppModal() {
-  const modal = typeof document.querySelectorAll === 'function'
-    ? [...document.querySelectorAll('.modal[role="dialog"]')].pop()
-    : document.querySelector?.('.modal[role="dialog"]');
-  if (!modal) return;
-  const pick = (sel) => (typeof modal.querySelectorAll === 'function' ? [...modal.querySelectorAll(sel)] : (modal.querySelector?.(sel) ? [modal.querySelector(sel)] : []));
-  const fields = pick('input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled])');
-  const controls = fields.length ? fields : pick('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])');
-  const target = controls[0] || modal;
-  if (typeof target.focus === 'function') target.focus();
-}
 
 function render() {
   const root = document.getElementById('app-root');
   if (!root) return;
   if (!state.dashboard) {
     if (state.loadError) {
-      root.innerHTML = `<div class="boot-loader"><div class="panel" style="max-width:460px;width:100%;"><div class="panel-body" style="text-align:center;display:flex;flex-direction:column;gap:10px;"><strong>Не удалось загрузить DF Control Center</strong><div class="section-sub">${esc(state.loadError)}</div><div><button type="button" class="btn btn-primary" data-action="retry-dashboard">↻ Повторить</button></div></div></div></div>`;
+      root.innerHTML = renderBootError(state.loadError);
       return;
     }
-    root.innerHTML = `<div class="boot-loader"><div class="boot-spinner"></div><div>Подключение к DF Control Center...</div></div>`;
+    root.innerHTML = renderBootLoading();
     return;
   }
   const nextModalId = openAppModalKey(state);
@@ -498,7 +391,8 @@ function render() {
   const winScrollY = window.scrollY;
 
   const d = state.dashboard;
-  applyDesignSystemAttrs(d);
+  normalizeMinimalTab(state);
+  applyDesignSystemAttrs(state, d);
   const mc = d.summaries['mission-control'] || {};
   const pa = d.summaries['project-analytics'] || {};
   const te = d.summaries['template-evolution'] || {};
@@ -556,15 +450,15 @@ function render() {
           </div>
           ${isCalmMin ? '' : `<nav class="cc-top-nav" aria-label="Главное горизонтальное меню">
             ${groups.map((g) => { const badge = groupBadge(g.id); const isAct = g.id === activeGroupId && !state.operatorMode && !state.createProjectMode && !state.specStudioMode; return `<button class="cc-top-tab ${isAct ? 'active' : ''}" data-action="switch-group" data-group="${esc(g.id)}"><span>${esc(g.icon || '•')}</span><span>${esc(g.title)}</span>${badge ? `<span class="cc-top-badge">${esc(badge)}</span>` : ''}</button>`; }).join('')}
-            <button type="button" class="cc-top-tab ${state.operatorMode && state.operatorScreen === 'skills-rules' ? 'active' : ''}" data-action="open-skills-rules" title="Навыки и правила DF"><span>📜</span><span>SKILLS &amp; RULES</span></button>
+            <button type="button" class="cc-top-tab ${state.operatorMode && state.operatorScreen === 'skills-rules' ? 'active' : ''}" data-action="open-skills-rules" title="Навыки и правила DF">${dfIcon('file-code', { size: 13 })}<span>SKILLS &amp; RULES</span></button>
           </nav>`}
         </div>
         <div class="cc-toolbar">
           ${renderModeHeaderControls(d, state)}
-          ${isCalmMin ? '' : `<button type="button" class="btn btn-sm ${state.operatorMode ? 'btn-primary' : ''}" data-action="toggle-operator-mode" aria-pressed="${state.operatorMode ? 'true' : 'false'}" title="Переключить режим: Оператор (6 экранов) / Инженер">🧭 ${state.operatorMode ? 'Режим оператора' : 'Инженер'}</button>`}
+          ${isCalmMin ? '' : `<button type="button" class="btn btn-sm ${state.operatorMode ? 'btn-primary' : ''}" data-action="toggle-operator-mode" aria-pressed="${state.operatorMode ? 'true' : 'false'}" title="Переключить режим: Оператор (6 экранов) / Инженер">${dfIcon('sliders', { size: 13 })} ${state.operatorMode ? 'Режим оператора' : 'Инженер'}</button>`}
           <button class="btn btn-sm" data-action="cycle-theme" aria-label="Переключить тему оформления" title="Переключить тему оформления">${themeLabels[state.themeMode] || themeLabels.auto}</button>
           <button class="btn btn-sm" data-action="open-cmdk" aria-label="Открыть командную палитру (Ctrl+K)" title="Поиск и команды (Ctrl+K)">⌘K</button>
-          ${isCalmMin ? '' : `<label class="inline-actions section-sub" style="cursor:pointer;"><input type="checkbox" data-action="toggle-auto-refresh" ${state.autoRefresh ? 'checked' : ''} /><span>Авто</span></label>`}
+          ${isCalmMin ? '' : `<label class="inline-actions section-sub df-cursor-pointer"><input type="checkbox" data-action="toggle-auto-refresh" ${state.autoRefresh ? 'checked' : ''} /><span>Авто</span></label>`}
           <button class="btn btn-sm" data-action="refresh-now">↻ Обновить</button>
           ${isCalmMin ? '' : `<button class="btn btn-sm ${mc.queuePaused ? 'btn-ok' : 'btn-warn'}" data-action="toggle-pause">${mc.queuePaused ? '▶ Снять паузу' : '⏸ Пауза'}</button>`}
           <button class="btn btn-sm btn-danger" data-action="emergency-stop">⏹ Стоп всё</button>
@@ -581,13 +475,13 @@ function render() {
             ${activeGroupObj?.description ? `<div class="cc-sidebar-section-desc">${esc(activeGroupObj.description)}</div>` : ''}
           </div>
 
-          <button class="cmdk-trigger" data-action="open-cmdk"><span>🔎 Поиск...</span><span class="kbd">Ctrl+K</span></button>
+          <button class="cmdk-trigger" data-action="open-cmdk"><span class="df-inline-ico">${dfIcon('search', { size: 13 })} Поиск...</span><span class="kbd">Ctrl+K</span></button>
           <div class="nav-group">
             <div class="nav-group-label">Подразделы (${groupModules.length})</div>
             ${groupModules.map((m) => `<button class="nav-item ${state.activeTab === m.id && !state.operatorMode && !state.createProjectMode && !state.specStudioMode ? 'active' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}"><span class="nav-item-left"><span class="nav-icon">${esc(m.icon || '•')}</span><span>${esc(m.title)}</span></span>${m.badge ? `<span class="nav-badge">${esc(m.badge)}</span>` : ''}</button>`).join('')}
             <button type="button" class="nav-item ${state.createProjectMode && !state.operatorMode ? 'active' : ''}" data-action="open-create-project"><span class="nav-item-left"><span class="nav-icon">${dfIcon('plus')}</span><span>Создать проект</span></span></button>
             <button type="button" class="nav-item ${state.specStudioMode && !state.operatorMode ? 'active' : ''}" data-action="open-spec-studio"><span class="nav-item-left"><span class="nav-icon">${dfIcon('file-code')}</span><span>Spec Studio (ТЗ)</span></span></button>
-            <button type="button" class="nav-item ${state.operatorMode && state.operatorScreen === 'skills-rules' ? 'active' : ''}" data-action="open-skills-rules"><span class="nav-item-left"><span class="nav-icon">📜</span><span>SKILLS and RULES</span></span></button>
+            <button type="button" class="nav-item ${state.operatorMode && state.operatorScreen === 'skills-rules' ? 'active' : ''}" data-action="open-skills-rules"><span class="nav-item-left"><span class="nav-icon">${dfIcon('file-code', { size: 13 })}</span><span>SKILLS and RULES</span></span></button>
           </div>
 
           <div class="sidebar-foot">
@@ -627,7 +521,7 @@ function render() {
   const syncTopH = () => { const h = root.querySelector?.('.cc-top-chrome')?.offsetHeight; if (h) document.documentElement?.style?.setProperty?.('--cc-top-chrome-h', `${h}px`); };
   syncTopH();
   if (!window.__dfChromeResizeBound) { window.__dfChromeResizeBound = true; const cb = () => { const h = document.querySelector?.('.cc-top-chrome')?.offsetHeight; if (h) document.documentElement?.style?.setProperty?.('--cc-top-chrome-h', `${h}px`); }; window.addEventListener?.('resize', cb, { passive: true }); if (typeof ResizeObserver === 'function' && root.querySelector?.('.cc-top-chrome')) { new ResizeObserver(cb).observe(root.querySelector('.cc-top-chrome')); } }
-  renderToasts();
+  renderToasts(state);
   const nextLogEl = document.getElementById('main-log-viewer');
   if (nextLogEl && prevLogScroll > 0) nextLogEl.scrollTop = prevLogScroll;
   const nextDrawerBodyEl = document.querySelector('.drawer-body');
@@ -649,10 +543,7 @@ function render() {
   if (state.cmdPaletteOpen) {
     document.getElementById('cmdk-search-input')?.focus();
   } else if (restoreFocusAfterCmdk && lastCmdkFocusDesc) {
-    let targetEl = lastCmdkFocusDesc.id ? document.getElementById(lastCmdkFocusDesc.id) : null;
-    if (!targetEl && lastCmdkFocusDesc.action) {
-      targetEl = document.querySelector(`[data-action="${CSS.escape(lastCmdkFocusDesc.action)}"]`);
-    }
+    const targetEl = resolveFocusTarget(lastCmdkFocusDesc);
     if (targetEl && typeof targetEl.focus === 'function') targetEl.focus();
     restoreFocusAfterCmdk = false;
     lastCmdkFocusDesc = null;
@@ -725,23 +616,11 @@ function openCmdPalette() {
   render();
 }
 
-let todoSearchTimer = null;
-let todoSearchSeq = 0;
 let todoCallSeq = 0;
 let todoPomoInterval = null;
-let draggingTodoTaskId = '';
 let todoFocusRefreshTimer = null;
 const todoSubmitBusy = { capture: false, step: false, list: false, notes: false };
 const lastNotesSave = { taskId: '', notes: '', atMs: 0 };
-
-function hasOpenModal() {
-  return Boolean(
-    state.cmdPaletteOpen || state.pricingModal || state.addProviderModal || state.createAiTicketModal
-    || state.newV2TaskModal || state.addExtensionModal || state.todoImportModal || state.projectPlanModal
-    || state.artifactModal || state.confirmModal || state.dsAdvisorModalOpen || state.dsQuickModalOpen || state.workspaceModalOpen || state.backupFolderModalOpen
-    || state.quotaModalProviderId || shouldShowSharedKbGate(state),
-  );
-}
 
 function buildTodoFilterArgs() {
   return {
@@ -842,15 +721,6 @@ function startPomodoroInterval() {
   }, 500);
 }
 
-function addLocalIsoOffsetDays(offsetDays) {
-  const d = new Date();
-  d.setDate(d.getDate() + offsetDays);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
 function closeCmdPalette({ restoreFocus = true } = {}) {
   if (state.cmdPaletteOpen) {
     restoreFocusAfterCmdk = Boolean(restoreFocus);
@@ -859,6 +729,34 @@ function closeCmdPalette({ restoreFocus = true } = {}) {
 }
 
 document.addEventListener('keydown', (ev) => {
+  const key = String(ev.key || '').toLowerCase();
+  const isKeyK = ev.code === 'KeyK' || key === 'k';
+  const isKeyJ = ev.code === 'KeyJ' || key === 'j';
+  const isKeyQ = ev.code === 'KeyQ' || key === 'q';
+  const isKeyZ = ev.code === 'KeyZ' || key === 'z';
+
+  if (ev.target?.getAttribute?.('role') === 'tab' && ev.target?.dataset?.action === 'set-operator-screen' && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
+    ev.preventDefault();
+    const ids = OPERATOR_SCREENS.map((s) => s.id);
+    const curIdx = Math.max(0, ids.indexOf(state.operatorScreen));
+    const nextIdx = ev.key === 'ArrowRight' ? (curIdx + 1) % ids.length : (curIdx - 1 + ids.length) % ids.length;
+    state.operatorScreen = ids[nextIdx];
+    render();
+    document.getElementById(`op-tab-${ids[nextIdx]}`)?.focus?.();
+    return;
+  }
+
+  if ((ev.ctrlKey || ev.metaKey) && isKeyK) {
+    ev.preventDefault();
+    if (state.cmdPaletteOpen) {
+      closeCmdPalette({ restoreFocus: true });
+      render();
+    } else {
+      openCmdPalette();
+    }
+    return;
+  }
+
   if (state.cmdPaletteOpen) {
     const cmdItems = [...document.querySelectorAll('.cmdk-item')];
     if (ev.key === 'ArrowDown' && cmdItems.length > 0) {
@@ -893,31 +791,7 @@ document.addEventListener('keydown', (ev) => {
       }
     }
   }
-  const isKeyK = ev.code === 'KeyK' || ev.key.toLowerCase() === 'k';
-  const isKeyJ = ev.code === 'KeyJ' || ev.key.toLowerCase() === 'j';
-  const isKeyQ = ev.code === 'KeyQ' || ev.key.toLowerCase() === 'q';
-  const isKeyZ = ev.code === 'KeyZ' || ev.key.toLowerCase() === 'z';
-
-  if (ev.target?.getAttribute?.('role') === 'tab' && ev.target?.dataset?.action === 'set-operator-screen' && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
-    ev.preventDefault();
-    const ids = OPERATOR_SCREENS.map((s) => s.id);
-    const curIdx = Math.max(0, ids.indexOf(state.operatorScreen));
-    const nextIdx = ev.key === 'ArrowRight' ? (curIdx + 1) % ids.length : (curIdx - 1 + ids.length) % ids.length;
-    state.operatorScreen = ids[nextIdx];
-    render();
-    document.getElementById(`op-tab-${ids[nextIdx]}`)?.focus?.();
-    return;
-  }
-
-  if ((ev.ctrlKey || ev.metaKey) && isKeyK) {
-    ev.preventDefault();
-    if (state.cmdPaletteOpen) {
-      closeCmdPalette({ restoreFocus: true });
-      render();
-    } else {
-      openCmdPalette();
-    }
-  } else if (ev.altKey && ev.key.toLowerCase() === 'm') {
+  if (ev.altKey && key === 'm') {
     ev.preventDefault();
     state.viewMode = state.viewMode === 'minimal' ? 'advanced' : 'minimal';
     state.operatorMode = false;
@@ -1072,362 +946,27 @@ registerAppClickHandler({
   closeCmdPalette,
 });
 
-document.addEventListener('change', async (ev) => {
-  const el = ev.target;
-  try {
-    if (el.id === 'ds-token-filter') {
-      state.dsTokenFilter = el.value || '';
-      return render();
-    }
-    if (el.id === 'todo-sort-select') {
-      state.todo.sortBy = el.value || 'smart';
-      await callTodo('query', {});
-      return;
-    }
-    if (el.id === 'todo-detail-title' && el.dataset.taskId) {
-      const clean = el.value.trim();
-      const cur = (state.todo.data?.tasks || []).find((t) => t.id === el.dataset.taskId);
-      if (clean && (!cur || cur.title !== clean)) {
-        await callTodo('update_task', { taskId: el.dataset.taskId, title: clean });
-      }
-      return;
-    }
-    if (el.id === 'todo-detail-status' && el.dataset.taskId) {
-      await callTodo('update_task', { taskId: el.dataset.taskId, status: el.value });
-      return;
-    }
-    if (el.id === 'todo-detail-list' && el.dataset.taskId) {
-      await callTodo('update_task', { taskId: el.dataset.taskId, listId: el.value });
-      return;
-    }
-    if (el.id === 'todo-detail-due' && el.dataset.taskId) {
-      await callTodo('update_task', { taskId: el.dataset.taskId, dueDate: el.value });
-      return;
-    }
-    if (el.id === 'todo-detail-time' && el.dataset.taskId) {
-      await callTodo('update_task', { taskId: el.dataset.taskId, dueTime: el.value });
-      return;
-    }
-    if (el.id === 'todo-detail-recurrence' && el.dataset.taskId) {
-      await callTodo('update_task', { taskId: el.dataset.taskId, recurrence: el.value });
-      return;
-    }
-    if (el.id === 'todo-detail-est' && el.dataset.taskId) {
-      const clampedEst = Math.max(0, Math.min(1440, Math.round(Number(el.value) || 0)));
-      el.value = String(clampedEst);
-      await callTodo('update_task', { taskId: el.dataset.taskId, estimatedMinutes: clampedEst });
-      return;
-    }
-    if (el.id === 'todo-detail-tags' && el.dataset.taskId) {
-      const seen = new Set();
-      const tags = [];
-      for (const part of el.value.split(/[\s,;]+/)) {
-        const clean = part.replace(/^#+/, '').trim().toLowerCase().slice(0, 32);
-        if (!clean || seen.has(clean)) continue;
-        seen.add(clean);
-        tags.push(clean);
-        if (tags.length >= 10) break;
-      }
-      await callTodo('update_task', { taskId: el.dataset.taskId, tags });
-      return;
-    }
-    if (el.id === 'todo-detail-notes' && el.dataset.taskId) {
-      const tid = el.dataset.taskId;
-      const cur = (state.todo.data?.tasks || []).find((t) => t.id === tid);
-      const val = el.value;
-      if ((!cur || cur.notes !== val) && !(lastNotesSave.taskId === tid && lastNotesSave.notes === val && Date.now() - lastNotesSave.atMs < 1500) && !todoSubmitBusy.notes) {
-        todoSubmitBusy.notes = true;
-        try {
-          lastNotesSave.taskId = tid; lastNotesSave.notes = val; lastNotesSave.atMs = Date.now();
-          await callTodo('update_task', { taskId: tid, notes: val });
-        } finally {
-          todoSubmitBusy.notes = false;
-        }
-      }
-      return;
-    }
-    if (el.id === 'todo-hotkey-select') {
-      state.todo.selectedHotkey = el.value;
-      return;
-    }
-  if (el.id === 'analytics-project-select') {
-    state.selectedAnalyticsProjectId = el.value;
-    render();
-    ensureAnalyticsHydrated();
-    return;
-  }
-  if (el.dataset?.action === 'toggle-auto-refresh') { state.autoRefresh = Boolean(el.checked); return; }
-  if (el.dataset?.action === 'toggle-hidden-codex') { state.showHiddenCodex = Boolean(el.checked); return render(); }
-  if (el.matches?.('[data-field="model"]')) {
-    syncCardFreeModelHighlight(el.closest('[data-provider-card]'));
-    return;
-  }
-  if (el.id === 'manifest-select') { state.selectedManifest = el.value; return render(); }
-  if (el.id === 'v2-task-status') { state.v2TaskStatusFilter = el.value; return render(); }
-  if (el.id === 'fac-name') { state.factoryName = el.value; return; }
-  if (el.id === 'fac-tier') { state.factoryTier = el.value; return; }
-  if (el.id === 'fac-risk') { state.factoryRisk = el.value; return; }
-  if (el.id === 'fac-nda') { state.factoryNda = el.value; return; }
-  if (el.id === 'fac-start') { state.factoryStart = el.value; return; }
-  if (el.id === 'fac-tasks') { state.factoryTasks = el.value; return; }
-  if (el.id === 'fac-hours') { state.factoryHours = el.value; return; }
-  if (el.id === 'fac-rate') { state.factoryRate = el.value; return; }
-  if (el.id === 'fac-ai') { state.factoryAi = el.value; return; }
-  if (el.id === 'fac-risk-buf') { state.factoryRiskBuf = el.value; return; }
-  if (el.id === 'fac-client-contour') { state.factoryClientContour = Boolean(el.checked); return; }
-  if (el.id === 'spec-strict-chk') { state.specStrict = Boolean(el.checked); return; }
-  if (el.id === 'spec-tier-select') { state.specTier = el.value; return; }
-  if (el.id === 'kb-inc-shared') { state.kbIncShared = Boolean(el.checked); return; }
-  if (el.id === 'kb-inc-drafts') { state.kbIncDrafts = Boolean(el.checked); return; }
-  if (el.id === 'spec-target-select' || el.id === 'bak-target-select' || el.id === 'fac-sync-target') {
-    state.selectedEngTarget = el.value;
-    return;
-  }
-  if ((el.id === 'drawer-agent' || el.id === 'drawer-model' || el.id === 'drawer-effort') && state.selectedTicketId) {
-    const prevOv = state.ticketOverrides[state.selectedTicketId] || { agent: 'auto', model: '', reasoningEffort: '' };
-    if (el.id === 'drawer-agent') {
-      state.ticketOverrides[state.selectedTicketId] = {
-        agent: el.value,
-        model: '',
-        reasoningEffort: document.getElementById('drawer-effort')?.value ?? prevOv.reasoningEffort,
-      };
-      return render();
-    }
-    state.ticketOverrides[state.selectedTicketId] = {
-      agent: document.getElementById('drawer-agent')?.value || prevOv.agent || 'auto',
-      model: document.getElementById('drawer-model')?.value ?? prevOv.model ?? '',
-      reasoningEffort: document.getElementById('drawer-effort')?.value ?? prevOv.reasoningEffort ?? '',
-    };
-    return;
-  }
-  if (el.id === 'log-source-select') {
-    if (!el.value) {
-      ++logLoadSeq;
-      state.selectedLogSource = '';
-      state.logTitle = '';
-      state.logContent = '';
-      return render();
-    }
-    state.selectedLogSource = el.value;
-    const seq = ++logLoadSeq;
-    try {
-      if (el.value.startsWith('job:')) {
-        const res = await transport.callTool('app_read_artifact', { kind: 'job-log', jobId: el.value.slice(4) });
-        if (seq !== logLoadSeq) return;
-        state.logTitle = res.title; state.logContent = res.content;
-      } else if (el.value.startsWith('file:')) {
-        const res = await transport.callTool('app_read_artifact', { kind: 'ticket-log', logFile: el.value.slice(5) });
-        if (seq !== logLoadSeq) return;
-        state.logTitle = res.title; state.logContent = res.content;
-      }
-      render();
-    } catch (err) {
-      if (seq === logLoadSeq) addToast(err.message || 'Ошибка чтения лога', 'err');
-    }
-  }
-  } catch (err) {
-    addToast(err?.message || 'Ошибка сохранения поля', 'err');
-  }
+bindAppChangeListeners({
+  state,
+  transport,
+  render,
+  addToast,
+  callTodo,
+  syncCardFreeModelHighlight,
+  lastNotesSave,
+  todoSubmitBusy,
+  ensureAnalyticsHydrated,
 });
 
-function renderWithCaretPreserved(updateStateFn, targetId) {
-  const active = document.activeElement;
-  const keepFocus = active?.id === targetId;
-  const sStart = keepFocus ? active.selectionStart : null;
-  const sEnd = keepFocus ? active.selectionEnd : null;
-  updateStateFn();
-  render();
-  if (keepFocus) {
-    const inp = document.getElementById(targetId);
-    if (inp) {
-      inp.focus();
-      if (sStart !== null && sEnd !== null && typeof inp.setSelectionRange === 'function') {
-        try { inp.setSelectionRange(sStart, sEnd); } catch {}
-      }
-    }
-  }
-}
-
-// Preserve the draft and its opening version when a dashboard refresh
-// rebuilds the modal.
-const planFields = {
-  'pp-start': 'startDate', 'pp-end': 'targetEndDate', 'pp-tasks': 'plannedTasks',
-  'pp-hours': 'plannedHours', 'pp-hpd': 'hoursPerDay', 'pp-wpw': 'workDaysPerWeek',
-  'pp-rate': 'rateRub', 'pp-ai': 'plannedAiUsd', 'pp-risk': 'riskBufferPct',
-};
-
-document.addEventListener('input', (ev) => {
-  const id = ev.target.id;
-  if (state.projectPlanModal && Object.hasOwn(planFields, id)) {
-    state.projectPlanModal[planFields[id]] = ev.target.value;
-    return;
-  }
-  if (id === 'log-search-input') {
-    renderWithCaretPreserved(() => { state.logSearch = ev.target.value; }, id);
-  }
-  else if (id === 'fleet-search-input') {
-    renderWithCaretPreserved(() => { state.fleetSearch = ev.target.value; }, id);
-  }
-  else if (id === 'models-search-input') {
-    renderWithCaretPreserved(() => { state.modelsSearch = ev.target.value; }, id);
-  }
-  else if (id === 'ds-token-filter') {
-    renderWithCaretPreserved(() => { state.dsTokenFilter = ev.target.value; }, id);
-  }
-  else if (id === 'analytics-task-search') {
-    renderWithCaretPreserved(() => { state.analyticsTaskSearch = ev.target.value; }, id);
-  }
-  else if (['cal-s', 'cal-m', 'cal-l', 'cal-xl', 'cal-rate'].includes(id)) {
-    const kMap = { 'cal-s': 'S', 'cal-m': 'M', 'cal-l': 'L', 'cal-xl': 'XL', 'cal-rate': 'rateRub' };
-    renderWithCaretPreserved(() => { state.calibrator[kMap[id]] = Math.max(0, Number(ev.target.value) || 0); }, id);
-  }
-  else if (id === 'v2-task-search') { renderWithCaretPreserved(() => { state.v2TaskSearch = ev.target.value; }, id); }
-  else if (id === 'sr-search') { renderWithCaretPreserved(() => { state.srSearch = ev.target.value; }, id); }
-  else if (id === 'sr-editor') {
-    state.srMessage = ''; state.srDrafts.set(ev.target.dataset.entry, ev.target.value);
-    const status = document.getElementById('sr-status'); if (status) status.textContent = 'Есть несохранённые изменения';
-  } else if (id === 'operator-task-draft') {
-    state.operatorDraft = ev.target.value;
-    const packet = document.getElementById('sr-package'); if (packet) packet.value = [state.operatorDraft, ...taskContext(state).map(i => i.text)].filter(Boolean).join('\n\n');
-    try { window.localStorage?.setItem('df-cc-operator-draft', state.operatorDraft); } catch {}
-  } else if (id === 'cmdk-search-input') {
-    renderWithCaretPreserved(() => { state.cmdQuery = ev.target.value; state.cmdSelectedIdx = 0; }, id);
-  }
-  else if (id === 'todo-capture-input') {
-    state.todo.captureText = ev.target.value;
-    const prevEl = document.getElementById('todo-nlp-preview');
-    if (prevEl) prevEl.innerHTML = renderNlpPreviewHtml(state.todo.captureText);
-  }
-  else if (id === 'todo-new-list-name') {
-    state.todo.newListName = ev.target.value;
-  }
-  else if (id === 'todo-edit-list-name') {
-    state.todo.editListName = ev.target.value;
-  }
-  else if (id === 'kb-query-input') state.kbQuery = ev.target.value;
-  else if (id === 'kb-promote-id') state.kbPromoteId = ev.target.value;
-  else if (id === 'shared-kb-path-input') state.sharedKbPathDraft = ev.target.value;
-  else if (id === 'ws-folder-input') state.wsPathDraft = ev.target.value;
-  else if (id === 'ws-parent-input') state.wsParentDraft = ev.target.value;
-  else if (id === 'ws-new-name-input') state.wsNewNameDraft = ev.target.value;
-  else if (id === 'aidlg-input') state.aiDialog.draft = ev.target.value;
-  else if (id === 'todo-search-input') {
-    state.todo.search = ev.target.value;
-    const mySeq = ++todoSearchSeq;
-    if (todoSearchTimer) clearTimeout(todoSearchTimer);
-    todoSearchTimer = setTimeout(async () => {
-      try {
-        await callTodo('query', {}, { renderAfter: false });
-        if (mySeq !== todoSearchSeq) return;
-        const active = document.activeElement;
-        const wasSearchFocused = active?.id === 'todo-search-input';
-        const selStart = wasSearchFocused ? active.selectionStart : null;
-        const selEnd = wasSearchFocused ? active.selectionEnd : null;
-        render();
-        if (wasSearchFocused) {
-          const inp = document.getElementById('todo-search-input');
-          if (inp) {
-            inp.focus();
-            if (selStart !== null && selEnd !== null) inp.setSelectionRange(selStart, selEnd);
-          }
-        }
-      } catch {}
-    }, 180);
-  }
+bindAppInputListeners({
+  state,
+  render,
+  callTodo,
+  renderNlpPreviewHtml,
+  taskContext,
 });
 
-// HTML5 Drag & Drop for To-Do cards -> Kanban columns & Sidebar lists
-document.addEventListener('dragstart', (ev) => {
-  const card = ev.target?.closest?.('[data-drag-task-id]');
-  if (!card) return;
-  draggingTodoTaskId = card.dataset.dragTaskId || '';
-  if (ev.dataTransfer) {
-    ev.dataTransfer.effectAllowed = 'move';
-    ev.dataTransfer.setData('text/plain', draggingTodoTaskId);
-  }
-  card.classList.add('is-dragging');
-});
-
-document.addEventListener('dragend', () => {
-  draggingTodoTaskId = '';
-  document.querySelectorAll('.is-dragging, .is-drop-target').forEach((el) => {
-    el.classList.remove('is-dragging', 'is-drop-target');
-  });
-});
-
-document.addEventListener('dragover', (ev) => {
-  if (!draggingTodoTaskId) return;
-  const target = ev.target?.closest?.('[data-drop-status], [data-drop-list-id], [data-drop-smart]');
-  if (!target) return;
-  ev.preventDefault();
-  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
-  if (!target.classList.contains('is-drop-target')) {
-    document.querySelectorAll('.is-drop-target').forEach((el) => {
-      if (el !== target) el.classList.remove('is-drop-target');
-    });
-    target.classList.add('is-drop-target');
-  }
-});
-
-document.addEventListener('dragleave', (ev) => {
-  const target = ev.target?.closest?.('[data-drop-status], [data-drop-list-id], [data-drop-smart]');
-  if (target && (!ev.relatedTarget || !target.contains(ev.relatedTarget))) {
-    target.classList.remove('is-drop-target');
-  }
-});
-
-document.addEventListener('drop', async (ev) => {
-  const target = ev.target?.closest?.('[data-drop-status], [data-drop-list-id], [data-drop-smart]');
-  if (!target) return;
-  ev.preventDefault();
-  target.classList.remove('is-drop-target');
-  const taskId = draggingTodoTaskId || ev.dataTransfer?.getData('text/plain') || '';
-  draggingTodoTaskId = '';
-  if (!taskId) return;
-
-  const existingTask = (state.todo.data?.tasks || []).find((t) => t.id === taskId);
-
-  try {
-    if (target.dataset.dropStatus) {
-      if (existingTask?.status === target.dataset.dropStatus) return;
-      await callTodo('update_task', { taskId, status: target.dataset.dropStatus });
-      return addToast('Статус обновлён');
-    }
-    if (target.dataset.dropListId) {
-      if (existingTask?.listId === target.dataset.dropListId) return;
-      await callTodo('update_task', { taskId, listId: target.dataset.dropListId });
-      return addToast('Перенесено в список');
-    }
-    const sm = target.dataset.dropSmart;
-    if (sm === 'my_day') {
-      if (existingTask?.inMyDay) return;
-      await callTodo('update_task', { taskId, inMyDay: true });
-      return addToast('Добавлено в «Мой день»');
-    }
-    if (sm === 'important') {
-      if (existingTask?.important) return;
-      await callTodo('update_task', { taskId, important: true });
-      return addToast('Отмечено важным');
-    }
-    if (sm === 'planned') {
-      if (existingTask?.dueDate) return;
-      await callTodo('update_task', { taskId, dueDate: addLocalIsoOffsetDays(0) });
-      return addToast('Запланировано на сегодня');
-    }
-    if (sm === 'inbox') {
-      if (existingTask && !existingTask.listId && existingTask.status !== 'done') return;
-      await callTodo('update_task', { taskId, listId: '' });
-      return addToast('Перенесено во «Входящие»');
-    }
-    if (sm === 'completed') {
-      if (existingTask?.status === 'done') return;
-      await callTodo('update_task', { taskId, status: 'done' });
-      return addToast('Задача завершена');
-    }
-  } catch (err) {
-    addToast(err?.message || 'Не удалось перенести задачу', 'err');
-  }
-});
+bindAppDragListeners({ state, callTodo, addToast });
 
 transport.onToolResult((res) => {
   const sc = res?.structuredContent;
@@ -1488,7 +1027,5 @@ async function boot() {
 
 boot().catch((err) => {
   const root = document.getElementById('app-root');
-  if (root) {
-    root.innerHTML = `<div class="boot-loader"><div class="pill pill-danger">Ошибка инициализации: ${esc(err.message)}</div></div>`;
-  }
+  if (root) root.innerHTML = renderBootError(err);
 });

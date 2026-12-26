@@ -1,0 +1,553 @@
+import { getProjectLifecycle, getSelectedAnalyticsProject } from './analytics-views.mjs';
+
+// Extracted from app-click-handler.mjs (T-559): design, analytics, fleet,
+// pricing and diagnostics/misc delegated click actions.
+export async function handleAppClickMiscAction(action, btn, ev, deps = {}) {
+  const {
+    state,
+    transport,
+    applyThemeMode,
+    getViewerPort,
+    setActiveTab,
+    ensureAnalyticsHydrated,
+    refreshDashboard,
+    render,
+    syncCardFreeModelHighlight,
+    readProviderForm,
+    addToast,
+  } = deps;
+  const tr = (r, ok, fb = 'Err') => {
+    const s = r?.structuredContent ?? r;
+    const b = s?.ok === false || r?.isError === true;
+    addToast(b ? String(s?.error || s?.stderr || s?.message || s?.guidance || s?.code || fb).slice(0, 120) : ok, b ? 'err' : 'ok');
+    return true;
+  };
+
+  // Design system actions
+  if (action === 'cycle-theme') {
+    const next = state.themeMode === 'auto' ? 'light' : (state.themeMode === 'light' ? 'dark' : 'auto');
+    state.themeMode = next;
+    state.dsPreviewTheme = next;
+    applyThemeMode?.(next);
+    render();
+    return true;
+  }
+  if (action === 'ds-set-theme') {
+    const nextTheme = btn.dataset.theme || 'light';
+    state.dsPreviewTheme = nextTheme;
+    if (nextTheme === 'auto' || nextTheme === 'light' || nextTheme === 'dark') state.themeMode = nextTheme;
+    else if (nextTheme === 'high-contrast') state.themeMode = 'light';
+    applyThemeMode?.(nextTheme);
+    await transport.callTool('app_design_system_action', { action: 'set_preferences', theme: nextTheme });
+    await refreshDashboard(true);
+    return true;
+  }
+  if (action === 'ds-set-density') {
+    const nextDensity = btn.dataset.density || 'comfortable';
+    state.dsPreviewDensity = nextDensity;
+    await transport.callTool('app_design_system_action', { action: 'set_preferences', density: nextDensity });
+    await refreshDashboard(true);
+    return true;
+  }
+  if (action === 'ds-toggle-rtl') {
+    const dsPrefs = state.dashboard?.summaries?.['design-system']?.preferences || {};
+    const nextRtl = !Boolean(state.dsPreviewRtl ?? dsPrefs.previewRtl);
+    state.dsPreviewRtl = nextRtl;
+    await transport.callTool('app_design_system_action', { action: 'set_preferences', previewRtl: nextRtl });
+    await refreshDashboard(true);
+    return true;
+  }
+  if (action === 'ds-toggle-enabled') {
+    const enable = btn.dataset.enabled === '1';
+    await transport.callTool('app_design_system_action', { action: 'set_preferences', enabled: enable });
+    await refreshDashboard(true);
+    addToast(enable ? 'Слой дизайн-системы включён' : 'Слой дизайн-системы отключён (AC-13)');
+    return true;
+  }
+  if (action === 'ds-subtab') {
+    state.dsSubtab = btn.dataset.subtab || 'tokens';
+    render();
+    return true;
+  }
+  if (action === 'ds-reg-cat') {
+    state.dsRegistryCat = btn.dataset.cat || 'all';
+    render();
+    return true;
+  }
+  if (action === 'ds-set-accent') {
+    const nextAccent = btn.dataset.accent || 'blue';
+    state.dsPreviewAccent = nextAccent;
+    await transport.callTool('app_design_system_action', { action: 'set_preferences', accentId: nextAccent });
+    await refreshDashboard(true);
+    return true;
+  }
+  if (action === 'ds-synthesize') {
+    const domain = document.getElementById('ds-synth-domain')?.value || state.dsSynthDomain || 'saas analytics workbench';
+    const identityMode = document.getElementById('ds-synth-identity')?.value || state.dsSynthIdentity || 'bespoke';
+    state.dsSynthDomain = domain;
+    state.dsSynthIdentity = identityMode;
+    const res = await transport.callTool('app_design_system_action', { action: 'synthesize_concepts', domain, identityMode });
+    state.dsSynthResult = res;
+    state.dsUiSpecResult = null;
+    render();
+    return true;
+  }
+  if (action === 'ds-validate-uispec') {
+    const topDna = state.dsSynthResult?.concepts?.[0];
+    const uiSpec = {
+      schema_id: 'design.uispec.v1',
+      project_id: topDna?.project_id || 'studio-product',
+      direction_lock_id: topDna?.archetype || 'industrial-precision',
+      archetype: topDna?.archetype || 'industrial-precision',
+      locales: ['ru', 'en', 'ar'],
+      declared_states: ['default', 'loading', 'empty', 'error', 'success'],
+      routes: [{
+        id: 'overview',
+        path: '/',
+        nav_depth: topDna?.axes?.grid?.max_nav_depth || 2,
+        card_nesting_depth: topDna?.axes?.surfaces?.max_card_nesting_depth || 2,
+        zones: [{ zone_id: 'main', primary_cta_count: 1, primary_cta_label: 'Создать проект', components: ['app-shell', 'primary-button', 'virtualized-table'] }],
+      }],
+    };
+    const res = await transport.callTool('app_design_system_action', { action: 'validate_uispec', uiSpec });
+    state.dsUiSpecResult = res?.validation || null;
+    render();
+    return true;
+  }
+  if (action === 'ds-lint-preset') {
+    const preset = btn.dataset.preset === 'slop' ? 'slop' : 'clean';
+    const snippet = preset === 'slop'
+      ? '<style>.box { color: #151A21; background: #FFFFFF; margin-left: 12px; transition: all .2s; }</style><div class="box">🚀 Synergy $1,234/mo</div>'
+      : '<section class="panel" dir="auto"><button class="btn btn-primary" type="button">Сохранить отчёт</button></section>';
+    state.dsLintSnippet = snippet;
+    state.dsFixResult = null;
+    const res = await transport.callTool('app_design_system_action', { action: 'lint_snippet', snippet });
+    state.dsLintResult = res?.report || null;
+    render();
+    return true;
+  }
+  if (action === 'ds-run-lint') {
+    const snippet = document.getElementById('ds-lint-snippet')?.value || state.dsLintSnippet || '';
+    state.dsLintSnippet = snippet;
+    state.dsFixResult = null;
+    const res = await transport.callTool('app_design_system_action', { action: 'lint_snippet', snippet });
+    state.dsLintResult = res?.report || null;
+    render();
+    return true;
+  }
+  if (action === 'ds-fix-lint') {
+    const snippet = document.getElementById('ds-lint-snippet')?.value || state.dsLintSnippet || '';
+    const res = await transport.callTool('app_design_system_action', { action: 'fix_snippet', snippet });
+    state.dsLintSnippet = res?.fixed?.content ?? snippet;
+    state.dsFixResult = res?.fixed || null;
+    state.dsLintResult = res?.report || null;
+    const editsCount = Number(res?.fixed?.totalEdits || 0);
+    addToast(editsCount > 0 ? `Авто-исправлено: ${editsCount} правок (--fix)` : 'Безопасных авто-правок не требуется');
+    render();
+    return true;
+  }
+  if (action === 'ds-advisor-open') {
+    state.dsAdvisorModalOpen = true;
+    render();
+    return true;
+  }
+  if (action === 'ds-advisor-close') {
+    if (ev?.target && ev.target.closest?.('.ds-advisor-modal') && btn.classList?.contains?.('ds-advisor-backdrop')) return true;
+    state.dsAdvisorModalOpen = false;
+    render();
+    return true;
+  }
+  if (action === 'ds-advisor-decide') {
+    const findingId = btn.dataset.findingId || '';
+    const decision = btn.dataset.decision || 'deferred';
+    await transport.callTool('app_design_system_action', { action: 'set_advisor_decision', findingId, decision });
+    await refreshDashboard(true);
+    return true;
+  }
+
+  // Project analytics & plan actions
+  if (action === 'open-project-analytics') {
+    state.selectedAnalyticsProjectId = btn.dataset.project || '';
+    state.createProjectMode = false; state.specStudioMode = false;
+    setActiveTab('project-progress');
+    render();
+    ensureAnalyticsHydrated();
+    return true;
+  }
+  if (action === 'analytics-sync') {
+    await ensureAnalyticsHydrated({ forceRefresh: btn.dataset.refresh === '1' });
+    return true;
+  }
+  if (action === 'analytics-granularity') {
+    state.analyticsGranularity = btn.dataset.granularity || 'day';
+    render();
+    return true;
+  }
+  if (action === 'open-project-plan') {
+    const proj = getSelectedAnalyticsProject(state);
+    if (!proj) return true;
+    const lc = getProjectLifecycle(state, proj);
+    state.projectPlanModal = {
+      projectId: proj.id,
+      name: proj.name,
+      ...(lc?.plan || {}),
+      expectedPlanVersion: lc?.planVersion,
+      startDate: lc?.plan?.startDate || lc?.startDate || '',
+    };
+    render();
+    return true;
+  }
+  if (action === 'submit-project-plan') {
+    const pp = state.projectPlanModal;
+    if (!pp) return true;
+    if (!pp.expectedPlanVersion) {
+      addToast('Версия плана не подтверждена. Проверьте источник, обновите панель и откройте план заново. (PLAN_VERSION_UNAVAILABLE)', 'err');
+      return true;
+    }
+    const receipt = await transport.callTool('app_save_project_plan', {
+      projectId: pp.projectId,
+      expectedPlanVersion: pp.expectedPlanVersion,
+      startDate: document.getElementById('pp-start')?.value || '',
+      targetEndDate: document.getElementById('pp-end')?.value || '',
+      plannedTasks: Number(document.getElementById('pp-tasks')?.value || 12),
+      plannedHours: Number(document.getElementById('pp-hours')?.value || 48),
+      hoursPerDay: Number(document.getElementById('pp-hpd')?.value || 6),
+      workDaysPerWeek: Number(document.getElementById('pp-wpw')?.value || 5),
+      rateRub: Number(document.getElementById('pp-rate')?.value || 1500),
+      plannedAiUsd: Number(document.getElementById('pp-ai')?.value || 200),
+      riskBufferPct: Number(document.getElementById('pp-risk')?.value || 20),
+    });
+    if (receipt?.ok !== true || receipt.projectId !== pp.projectId ||
+        !['', 'plan/project-plan.json'].includes(receipt.syncedDiskPath)) {
+      addToast('Сохранение плана не подтверждено. Сверьте профиль и файл перед повтором.', 'err');
+      return true;
+    }
+    state.projectPlanModal = null;
+    await refreshDashboard(true);
+    addToast(receipt.syncedDiskPath
+      ? 'План сохранён в файле проекта и профиле.'
+      : 'План сохранён только в профиле. Файл проекта не обновлён.');
+    return true;
+  }
+  if (action === 'analytics-period') {
+    const days = Number(btn.dataset.days) || 7;
+    state.analyticsPeriodDays = days;
+    const proj = getSelectedAnalyticsProject(state);
+    render();
+    await transport.callTool('app_project_analytics_query', { action: 'period', projectId: proj?.id, days, autoStart: true, port: getViewerPort() });
+    await refreshDashboard(true);
+    return true;
+  }
+  if (action === 'analytics-velocity') {
+    const win = btn.dataset.window || '24h';
+    state.analyticsVelocityWindow = win;
+    const proj = getSelectedAnalyticsProject(state);
+    render();
+    await transport.callTool('app_project_analytics_query', { action: 'velocity', projectId: proj?.id, window: win, autoStart: true, port: getViewerPort() });
+    await refreshDashboard(true);
+    return true;
+  }
+  if (action === 'analytics-task-filter') {
+    state.analyticsTaskFilter = btn.dataset.filter || 'all';
+    render();
+    return true;
+  }
+  if (action === 'analytics-open-card') {
+    const res = await transport.callTool('app_project_analytics_query', {
+      action: 'card',
+      projectId: btn.dataset.project,
+      taskId: btn.dataset.task,
+      version: btn.dataset.hash,
+    });
+    state.artifactModal = { title: `Карточка ${btn.dataset.task}`, content: res?.card?.text || '' };
+    render();
+    return true;
+  }
+  if (action === 'template-cmd') {
+    const cmd = btn.dataset.cmd;
+    if (cmd === 'upgrade_apply') {
+      state.confirmModal = {
+        title: 'Применить обновление Эталона (df template upgrade)',
+        message: 'Будет выполнена проверка 3-way конфликтов, создан снимок отката и обновлены безопасные файлы управляемого слоя. Продолжить?',
+        onConfirm: async () => {
+          await transport.callTool('app_template_action', { action: 'upgrade_apply', confirmAction: true });
+          await refreshDashboard(true);
+          addToast('df template upgrade выполнен');
+        },
+      };
+      render();
+      return true;
+    }
+    const res = await transport.callTool('app_template_action', { action: cmd });
+    await refreshDashboard(true);
+    return tr(res, `Эталон: ${cmd}`, `Ошибка: ${cmd}`);
+  }
+
+  // Signal ribbon & drawer actions
+  if (action === 'filter-free-radar') {
+    state.freeRadarFilter = btn.dataset.filter || 'all';
+    render();
+    return true;
+  }
+  if (action === 'toggle-signal-ribbon') {
+    state.signalRibbonCollapsed = !state.signalRibbonCollapsed;
+    render();
+    return true;
+  }
+  if (action === 'open-signals-drawer') {
+    state.signalsDrawerOpen = true;
+    state.signalsDrawerTab = btn.dataset.tab || 'free';
+    if (btn.dataset.filter) state.freeRadarFilter = btn.dataset.filter;
+    render();
+    return true;
+  }
+  if (action === 'toggle-signals-drawer') {
+    state.signalsDrawerOpen = !state.signalsDrawerOpen;
+    render();
+    return true;
+  }
+  if (action === 'close-signals-drawer') {
+    state.signalsDrawerOpen = false;
+    render();
+    return true;
+  }
+  if (action === 'switch-signals-drawer-tab') {
+    state.signalsDrawerTab = btn.dataset.tab || 'free';
+    render();
+    return true;
+  }
+
+  // Cache / Token Craft guard diagnostics
+  if (action === 'run-cache-diagnostic') {
+    const sampleLog = [
+      '✔ PASS: suite 1 ok',
+      '✔ PASS: suite 2 ok',
+      '✔ PASS: suite 3 ok',
+      '✘ FAIL: sample assertion error at line 42',
+    ].join('\n');
+    const [lintRes, compRes] = await Promise.all([
+      transport.callTool('app_cache_engine_action', {
+        action: 'lint_prefix',
+        providerId: 'codex',
+        modelId: 'gpt-6.3-astra',
+        systemPrompt: 'Static system rules block',
+        tools: [{ name: 'b_tool' }, { name: 'a_tool' }],
+        repoContext: 'Stable repo context',
+      }),
+      transport.callTool('app_cache_engine_action', {
+        action: 'compress_output',
+        providerId: 'codex',
+        rawText: sampleLog,
+        mode: 'test',
+      }),
+    ]);
+    await refreshDashboard(true);
+    const lSc = lintRes?.structuredContent || lintRes;
+    const cSc = compRes?.structuredContent || compRes;
+    if (lSc?.ok === false || lSc?.compiled?.lint?.score == null) {
+      addToast(lSc?.guidance || 'Ошибка теста кэша', 'err');
+      return true;
+    }
+    addToast(`Cache: ${lSc.compiled.lint.score}/100 · -${cSc?.compressed?.savingsPercent ?? 0}%`);
+    return true;
+  }
+  if (action === 'clear-local-cas') {
+    state.confirmModal = {
+      title: 'Очистить локальный CAS и счётчики кэша?',
+      message: 'Все сохранённые записи CAS и локальная статистика экономии токенов будут удалены.',
+      onConfirm: async () => {
+        await transport.callTool('app_cache_engine_action', { action: 'clear_local_cache', confirmAction: true });
+        await refreshDashboard(true);
+        addToast('Локальный CAS и счётчики очищены');
+      },
+    };
+    render();
+    return true;
+  }
+  if (action === 'set-tc-guard-mode') {
+    const allowedModes = ['off', 'banner', 'hard_stop', 'auto_handoff'];
+    const nextMode = allowedModes.includes(btn.dataset.mode) ? btn.dataset.mode : 'banner';
+    await transport.callTool('app_token_craft_guard_config', { action: 'update', mode: nextMode });
+    await refreshDashboard(true);
+    addToast(`Режим авто-защиты Token Craft: ${nextMode}`);
+    return true;
+  }
+  if (action === 'save-tc-guard') {
+    const clampK = (id, fb) => {
+      const n = Number(document.getElementById(id)?.value);
+      return Math.max(50, Math.min(900, Number.isFinite(n) ? Math.round(n) : fb)) * 1000;
+    };
+    const w1 = clampK('tcg-warn1', 120);
+    const w2 = clampK('tcg-warn2', 150);
+    const stopTok = clampK('tcg-stop', 200);
+    const handoffTok = clampK('tcg-handoff', 150);
+    await transport.callTool('app_token_craft_guard_config', {
+      action: 'update',
+      warnThresholds: [w1, w2],
+      hardStopThreshold: stopTok,
+      autoHandoffThreshold: handoffTok,
+      blockLongWaits: Boolean(document.getElementById('tcg-block-waits')?.checked),
+      warnIdleTtl: Boolean(document.getElementById('tcg-idle-ttl')?.checked),
+      warnModelSwitch: Boolean(document.getElementById('tcg-model-switch')?.checked),
+      autoWrapNoisyCommands: Boolean(document.getElementById('tcg-auto-wrap')?.checked),
+    });
+    await refreshDashboard(true);
+    addToast('Настройки защиты контекста и KV-кэша сохранены');
+    return true;
+  }
+
+  // Fleet actions
+  if (action === 'scan-free-models') {
+    const res = await transport.callTool('app_scan_free_models', { force: true });
+    await refreshDashboard(true);
+    const r = res?.freeModelsRadar || {};
+    addToast(`FREE Radar: ${r.freeCount ?? 0} бесплатных мод. (проверено ${r.providersChecked ?? 0} ИИ/IDE)`);
+    return true;
+  }
+  if (action === 'activate-free-model') {
+    await transport.callTool('app_update_agent_config', {
+      agentId: btn.dataset.provider,
+      model: btn.dataset.model,
+    });
+    await refreshDashboard(true);
+    addToast(`${btn.dataset.provider}: выбрана бесплатная модель ${btn.dataset.model}`);
+    return true;
+  }
+  if (action === 'toggle-provider-enabled') {
+    const nextEnabled = btn.dataset.nextEnabled === 'true';
+    await transport.callTool('app_update_agent_config', {
+      agentId: btn.dataset.provider,
+      enabled: nextEnabled,
+    });
+    await refreshDashboard(true);
+    addToast(`${btn.dataset.provider}: ${nextEnabled ? '🟢 Включён' : '🔴 Выключен'}`);
+    return true;
+  }
+  if (action === 'set-channel') {
+    const ch = btn.dataset.channel;
+    await transport.callTool('app_update_agent_config', {
+      agentId: btn.dataset.provider,
+      channel: ch,
+    });
+    await refreshDashboard(true);
+    addToast(`${btn.dataset.provider}: канал переключён на ${ch}`);
+    return true;
+  }
+  if (action === 'set-effort') {
+    const card = btn.closest('[data-provider-card]');
+    const input = card?.querySelector('[data-field="reasoningEffort"]');
+    if (input) input.value = btn.dataset.effort;
+    card?.querySelectorAll('[data-action="set-effort"]').forEach((b) => b.classList.toggle('active', b === btn));
+    return true;
+  }
+  if (action === 'pick-free-model') {
+    const card = btn.closest('[data-provider-card]');
+    const sel = card?.querySelector('[data-field="model"]');
+    if (sel) {
+      sel.value = btn.dataset.model || '';
+      syncCardFreeModelHighlight?.(card);
+    }
+    return true;
+  }
+  if (action === 'add-custom-model') {
+    const card = btn.closest('[data-provider-card]');
+    const slug = card?.querySelector('[data-field="newCustomModel"]')?.value?.trim();
+    if (!slug) {
+      addToast('Введите slug модели', 'err');
+      return true;
+    }
+    await transport.callTool('app_update_agent_config', { agentId: btn.dataset.provider, addCustomModel: slug });
+    await refreshDashboard(true);
+    addToast(`Модель ${slug} добавлена`);
+    return true;
+  }
+  if (action === 'save-provider') {
+    const card = btn.closest('[data-provider-card]');
+    await transport.callTool('app_update_agent_config', { agentId: btn.dataset.provider, ...readProviderForm?.(card) });
+    await refreshDashboard(true);
+    addToast(`Настройки ${btn.dataset.provider} сохранены`);
+    return true;
+  }
+  if (action === 'clear-cooldown') {
+    await transport.callTool('app_update_agent_config', { agentId: btn.dataset.provider, clearCooldown: true });
+    await refreshDashboard(true);
+    addToast(`Cooldown сброшен для ${btn.dataset.provider}`);
+    return true;
+  }
+  if (action === 'remove-provider') {
+    await transport.callTool('app_remove_provider', { providerId: btn.dataset.provider });
+    await refreshDashboard(true);
+    addToast(`Провайдер ${btn.dataset.provider} удалён`);
+    return true;
+  }
+  if (action === 'filter-extended') {
+    state.extendedFilter = btn.dataset.filter;
+    render();
+    return true;
+  }
+  if (action === 'open-add-provider') {
+    state.addProviderModal = true;
+    render();
+    return true;
+  }
+  if (action === 'submit-add-provider') {
+    const modelsRaw = document.getElementById('np-models')?.value || '';
+    const payload = {
+      id: document.getElementById('np-id')?.value?.trim(),
+      displayName: document.getElementById('np-name')?.value?.trim(),
+      vendor: document.getElementById('np-vendor')?.value?.trim() || 'custom',
+      executionMode: document.getElementById('np-mode')?.value || 'relay_workbench',
+      command: document.getElementById('np-cmd')?.value?.trim() || '',
+      modelFlag: document.getElementById('np-mflag')?.value?.trim() || '--model',
+      models: modelsRaw.split(',').map((s) => s.trim()).filter(Boolean),
+      enabled: true,
+    };
+    await transport.callTool('app_register_provider', payload);
+    state.addProviderModal = false;
+    await refreshDashboard(true);
+    addToast(`Зарегистрирован: ${payload.displayName}`);
+    return true;
+  }
+  if (action === 'save-policies') {
+    const order = (document.getElementById('pol-failover-order')?.value || '').split(',').map((s) => s.trim()).filter(Boolean);
+    await transport.callTool('app_update_policies', {
+      crossVendorRequired: Boolean(document.getElementById('pol-cross-vendor')?.checked),
+      enableFailover: Boolean(document.getElementById('pol-failover')?.checked),
+      maxParallelWave: Number(document.getElementById('pol-max-parallel')?.value || 3),
+      defaultTimeoutMinutes: Number(document.getElementById('pol-timeout')?.value || 25),
+      defaultMaxAttempts: Number(document.getElementById('pol-attempts')?.value || 2),
+      failoverOrder: order.length ? order : ['codex', 'claude'],
+    });
+    await refreshDashboard(true);
+    addToast('Политики сохранены');
+    return true;
+  }
+
+  // Pricing actions
+  if (action === 'edit-price') {
+    state.pricingModal = {
+      modelKey: btn.dataset.ratekey,
+      inputPer1M: Number(btn.dataset.in || 0),
+      cachedInputPer1M: Number(btn.dataset.cached || 0),
+      outputPer1M: Number(btn.dataset.out || 0),
+      billingMode: btn.dataset.mode || 'subscription_included',
+    };
+    render();
+    return true;
+  }
+  if (action === 'save-price') {
+    await transport.callTool('app_update_model_pricing', {
+      modelKey: state.pricingModal?.modelKey,
+      inputPer1M: Number(document.getElementById('pm-in')?.value || 0),
+      cachedInputPer1M: Number(document.getElementById('pm-cached')?.value || 0),
+      outputPer1M: Number(document.getElementById('pm-out')?.value || 0),
+      billingMode: document.getElementById('pm-mode')?.value || 'subscription_included',
+    });
+    state.pricingModal = null;
+    await refreshDashboard(true);
+    addToast('Тариф обновлён');
+    return true;
+  }
+
+  return false;
+}

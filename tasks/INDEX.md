@@ -473,3 +473,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-556 | done | T-556 — Wave 1: Harden Quality Gates, Sealed Vault Oracle Filter, CSS Token Gate & High-Contrast Fix | [T-556-harden-quality-gates-and-css-tokens.md](T-556-harden-quality-gates-and-css-tokens.md) |
 | T-557 | done | T-557 — Wave 2: Fix P0/P1 Contracts & Control Center Business Logic Wiring | [T-557-fix-contracts-and-module-wiring.md](T-557-fix-contracts-and-module-wiring.md) |
 | T-558 | done | T-558 — Wave 3: Data Safety, Rollback, DR, Loopback Security & SQLite Concurrency | [T-558-data-safety-security-and-sqlite.md](T-558-data-safety-security-and-sqlite.md) |
+| T-559 | done | T-559 — Wave 4: UI/UX Polish, WCAG 4.1.2, Economics, LOC Split & Full ds:audit | [T-559-ui-a11y-economics-and-full-ds-audit.md](T-559-ui-a11y-economics-and-full-ds-audit.md) |

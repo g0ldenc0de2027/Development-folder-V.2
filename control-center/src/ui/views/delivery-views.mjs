@@ -17,13 +17,13 @@ export function renderTicketDrawer(state) {
 
   return `
     <div class="backdrop" data-action="close-drawer-backdrop">
-      <div class="drawer">
+      <div class="drawer" role="dialog" aria-modal="false" aria-label="Детали тикета">
         <div class="drawer-head">
           <div>
             <strong>${esc(t.id)}</strong> · ${renderStatusPill(t.status)}
             <div class="section-sub">${esc(t.title)}</div>
           </div>
-          <button class="btn btn-sm" data-action="close-drawer">✕</button>
+          <button class="btn btn-sm" data-action="close-drawer" aria-label="Закрыть">${dfIcon('close', { size: 12 })}</button>
         </div>
         <div class="drawer-body">
           ${(t.acceptance || []).length > 0 ? `

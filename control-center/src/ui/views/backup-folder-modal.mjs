@@ -27,6 +27,28 @@ const SRC_LABELS = {
   unconfigured: 'Не задана',
 };
 
+const boundDraftStates = new WeakSet();
+
+export function syncBackupFolderDraft(state, target) {
+  if (!state || !target) return false;
+  if (target.id === 'bak-global-input') { state.bakGlobalDraft = target.value; return true; }
+  if (target.id === 'bak-proj-input') { state.bakProjDraft = target.value; return true; }
+  if (target.id === 'bak-override-target') { state.bakOverrideTarget = target.value; return true; }
+  if (target.id === 'bak-use-subfolders') { state.bakUseSubfolders = Boolean(target.checked); return true; }
+  return false;
+}
+
+function ensureBackupFolderDraftBinding(state) {
+  if (typeof document === 'undefined' || !state || typeof state !== 'object' || boundDraftStates.has(state)) return;
+  boundDraftStates.add(state);
+  const onDraftEvent = (ev) => {
+    if (!state.backupFolderModalOpen) return;
+    syncBackupFolderDraft(state, ev.target);
+  };
+  document.addEventListener('input', onDraftEvent);
+  document.addEventListener('change', onDraftEvent);
+}
+
 function renderInspectionBox(info) {
   if (!info) return '';
   const ok = Boolean(info.ok);
@@ -46,6 +68,7 @@ function renderInspectionBox(info) {
 
 export function renderBackupFolderModal(dashboard = {}, state = {}) {
   if (!state.backupFolderModalOpen) return '';
+  ensureBackupFolderDraftBinding(state);
   const bh = dashboard?.summaries?.['backup-handover'] || {};
   const settings = bh.backupSettings || {};
   const targets = Array.isArray(bh.targets) ? bh.targets : [];
@@ -98,6 +121,7 @@ export function openBackupFolderModalState(state) {
 
 export async function handleBackupFolderAction(action, btn, deps = {}) {
   const { state, transport, refreshDashboard, render, addToast } = deps;
+  ensureBackupFolderDraftBinding(state);
   const bh = state.dashboard?.summaries?.['backup-handover'] || {};
   if (action === 'open-backup-folder-modal') {
     openBackupFolderModalState(state);

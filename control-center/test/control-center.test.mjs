@@ -2974,7 +2974,7 @@ test('Free Models Radar classifies free models across providers, tracks diffs, c
     },
   };
   const ribbonHtml = renderGlobalSignalRibbon(mockDash, { signalRibbonCollapsed: false });
-  assert.ok(ribbonHtml.includes('cc-global-signal-ribbon') && ribbonHtml.includes('🟢 1 раб.') && ribbonHtml.includes('🔴 2 не подкл.') && ribbonHtml.includes('Алерты: 1'));
+  assert.ok(ribbonHtml.includes('cc-global-signal-ribbon') && ribbonHtml.includes('df-status-dot is-ok') && ribbonHtml.includes('1 раб.') && ribbonHtml.includes('df-status-dot is-danger') && ribbonHtml.includes('2 не подкл.') && ribbonHtml.includes('Алерты: 1'));
   const drawerHtml = renderGlobalSignalsDrawer(mockDash, { signalsDrawerOpen: true, signalsDrawerTab: 'free', freeRadarFilter: 'all' });
   assert.ok(drawerHtml.includes('global-signals-backdrop') && drawerHtml.includes('Подключены и работают (1)') && drawerHtml.includes('Не подключены / Не работают (2)'));
 });
@@ -6299,7 +6299,12 @@ for (const scenario of ['linked', 'profile', 'missing', 'wrong-id', 'unknown-pat
     });
     if (scenario === 'audit') await fs.mkdir(store.operatorAuditPath);
     const panel = { innerHTML: '' };
-    const toasts = { innerHTML: '' };
+    const toasts = {
+      innerHTML: '',
+      replaceChildren(...nodes) {
+        this.innerHTML = nodes.map((n) => `<div class="${n.className}">${n.textContent}</div>`).join('');
+      },
+    };
     const values = { 'pp-start': '2026-12-07', 'pp-hours': '11', 'pp-rate': '1500', 'pp-ai': '0', 'pp-risk': '0' };
     let click;
     const previous = Object.getOwnPropertyDescriptors(globalThis);
@@ -6312,6 +6317,7 @@ for (const scenario of ['linked', 'profile', 'missing', 'wrong-id', 'unknown-pat
     globalThis.window = { scrollY: 0, addEventListener: () => {} };
     globalThis.document = {
       activeElement: null, querySelector: () => null,
+      createElement: () => ({ className: '', textContent: '' }),
       addEventListener(kind, handler) { if (kind === 'click') click = handler; },
       getElementById(key) {
         if (key === 'app-root') return panel;
@@ -6645,7 +6651,12 @@ async function planWindows(t) {
   return async (name) => {
     const events = {};
     const fields = {};
-    const toast = { innerHTML: '' };
+    const toast = {
+      innerHTML: '',
+      replaceChildren(...nodes) {
+        this.innerHTML = nodes.map((n) => `<div class="${n.className}">${n.textContent}</div>`).join('');
+      },
+    };
     let html;
     const panel = {
       get innerHTML() { return html; },
@@ -6659,6 +6670,7 @@ async function planWindows(t) {
     };
     const doc = {
       activeElement: null, querySelector: () => null,
+      createElement: () => ({ className: '', textContent: '' }),
       addEventListener(event, fn) { events[event] = fn; },
       getElementById(id) { return id === 'app-root' ? panel : id === 'toast-stack' ? toast : fields[id]; },
     };

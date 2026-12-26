@@ -163,7 +163,7 @@ function renderTaskCard(task, selectedId, listsById, bulkUi) {
                 class="todo-bulk-check ${isBulkSelected ? 'checked' : ''}"
                 role="checkbox"
                 aria-checked="${isBulkSelected ? 'true' : 'false'}"
-                aria-label="Выбрать задачу"
+                aria-label="Выбрать задачу: ${esc(task.title)}"
                 data-action="todo-bulk-toggle-one"
                 data-task-id="${esc(task.id)}">${isBulkSelected ? '✓' : ''}</button>
       ` : ''}
@@ -174,7 +174,7 @@ function renderTaskCard(task, selectedId, listsById, bulkUi) {
               aria-checked="${isDone ? 'true' : 'false'}"
               data-action="todo-toggle-complete"
               data-task-id="${esc(task.id)}"
-              aria-label="${isDone ? 'Вернуть в работу' : 'Отметить выполненной'}"
+              aria-label="${isDone ? 'Вернуть в работу' : 'Отметить выполненной'}: ${esc(task.title)}"
               title="${isDone ? 'Вернуть в работу' : 'Выполнено'}">
         ${isDone ? '✓' : ''}
       </button>
@@ -297,7 +297,7 @@ function renderKanbanView(tasks, selectedId, listsById, bulkUi = { enabled: fals
                                 class="todo-bulk-check ${isBulkSelected ? 'checked' : ''}"
                                 role="checkbox"
                                 aria-checked="${isBulkSelected ? 'true' : 'false'}"
-                                aria-label="Выбрать задачу"
+                                aria-label="Выбрать задачу: ${esc(t.title)}"
                                 data-action="todo-bulk-toggle-one"
                                 data-task-id="${esc(t.id)}">${isBulkSelected ? '✓' : ''}</button>
                       ` : ''}
@@ -340,10 +340,10 @@ function renderDetailsDrawer(task, lists, todoUi) {
   return `
     <aside class="todo-detail" aria-label="Детали задачи">
       <div class="todo-detail-head">
-        <button type="button" class="todo-check ${isDone ? 'checked' : ''}" role="checkbox" aria-checked="${isDone ? 'true' : 'false'}" data-action="todo-toggle-complete" data-task-id="${esc(task.id)}">${isDone ? '✓' : ''}</button>
+        <button type="button" class="todo-check ${isDone ? 'checked' : ''}" role="checkbox" aria-checked="${isDone ? 'true' : 'false'}" data-action="todo-toggle-complete" data-task-id="${esc(task.id)}" aria-label="${isDone ? 'Вернуть в работу' : 'Отметить выполненной'}: ${esc(task.title)}">${isDone ? '✓' : ''}</button>
         <input class="todo-detail-title-input" id="todo-detail-title" maxlength="300" value="${esc(task.title)}" data-task-id="${esc(task.id)}" aria-label="Название задачи" />
         <button type="button" class="todo-star ${task.important ? 'active' : ''}" aria-pressed="${task.important ? 'true' : 'false'}" data-action="todo-toggle-important" data-task-id="${esc(task.id)}" data-important="${task.important ? '1' : '0'}">${task.important ? '★' : '☆'}</button>
-        <button type="button" class="btn btn-sm" data-action="todo-close-detail" title="Закрыть (Esc)">✕</button>
+        <button type="button" class="btn btn-sm" data-action="todo-close-detail" title="Закрыть (Esc)" aria-label="Закрыть карточку задачи">${dfIcon('close', { size: 12 })}</button>
       </div>
 
       <div class="todo-detail-scroll">
@@ -369,7 +369,7 @@ function renderDetailsDrawer(task, lists, todoUi) {
           <div class="todo-steps">
             ${task.steps.map((s) => `
               <div class="todo-step-row ${s.completed ? 'is-done' : ''}">
-                <button type="button" class="todo-step-check ${s.completed ? 'checked' : ''}" role="checkbox" aria-checked="${s.completed ? 'true' : 'false'}" data-action="todo-toggle-step" data-step-id="${esc(s.id)}">${s.completed ? '✓' : ''}</button>
+                <button type="button" class="todo-step-check ${s.completed ? 'checked' : ''}" role="checkbox" aria-checked="${s.completed ? 'true' : 'false'}" data-action="todo-toggle-step" data-step-id="${esc(s.id)}" aria-label="${s.completed ? 'Отметить шаг невыполненным' : 'Отметить шаг выполненным'}: ${esc(s.title)} (${esc(task.title)})">${s.completed ? '✓' : ''}</button>
                 <span class="todo-step-title">${esc(s.title)}</span>
                 <button type="button" class="todo-icon-del" data-action="todo-delete-step" data-step-id="${esc(s.id)}" title="Удалить шаг" aria-label="Удалить шаг">×</button>
               </div>
@@ -692,7 +692,7 @@ export function renderTodoViewHtml(state) {
               <button type="button" class="btn btn-sm" data-action="todo-bulk-run" data-op="important" ${selectedIds.length === 0 ? 'disabled' : ''}>★ Важно</button>
               <button type="button" class="btn btn-sm btn-ok" data-action="todo-bulk-run" data-op="complete" ${selectedIds.length === 0 ? 'disabled' : ''}>✓ Готово</button>
               <button type="button" class="btn btn-sm btn-danger" data-action="todo-bulk-run" data-op="delete" ${selectedIds.length === 0 ? 'disabled' : ''}>${dfIcon('trash')} Удалить</button>
-              <button type="button" class="btn btn-sm" data-action="todo-toggle-bulk">✕ Готово</button>
+              <button type="button" class="btn btn-sm" data-action="todo-toggle-bulk" aria-label="Выйти из массового выбора">${dfIcon('close', { size: 12 })} Готово</button>
             </div>
           </div>
         ` : ''}

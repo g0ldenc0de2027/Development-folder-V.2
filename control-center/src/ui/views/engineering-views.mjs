@@ -407,7 +407,7 @@ function renderCrossIdeM1Panel(cem) {
             <button class="btn btn-sm btn-primary" data-action="cem-preview">Собрать предпросмотр (≤ ${maxBytes} Б)</button>
             <button class="btn btn-sm" data-action="cem-reset">Сбросить и очистить память</button>
           </div>
-          ${items.length > 0 ? `<div class="table-wrap u-mt-2"><table class="cc-table"><thead><tr><th>ID</th><th>Секция</th><th>Действие</th><th>Источник</th><th></th></tr></thead><tbody>${items.map((it) => `<tr><td class="mono">${esc(it.id)}</td><td>${esc(it.kind)}</td><td>${esc(it.action)}</td><td class="mono">${esc(it.sourceLabel)}</td><td><button class="btn btn-sm btn-danger" data-action="cem-remove-item" data-cem-id="${esc(it.id)}">✕</button></td></tr>`).join('')}</tbody></table></div>` : ''}
+          ${items.length > 0 ? `<div class="table-wrap u-mt-2"><table class="cc-table"><thead><tr><th>ID</th><th>Секция</th><th>Действие</th><th>Источник</th><th></th></tr></thead><tbody>${items.map((it) => `<tr><td class="mono">${esc(it.id)}</td><td>${esc(it.kind)}</td><td>${esc(it.action)}</td><td class="mono">${esc(it.sourceLabel)}</td><td><button class="btn btn-sm btn-danger" data-action="cem-remove-item" data-cem-id="${esc(it.id)}" aria-label="Удалить элемент">${dfIcon('close', { size: 12 })}</button></td></tr>`).join('')}</tbody></table></div>` : ''}
           ${preview ? `
             <div class="u-mt-3">
               <div class="chips-row">
@@ -467,7 +467,7 @@ registerView({
                       ${ext.custom ? '<span class="pill pill-warn">Custom</span>' : '<span class="pill pill-ok">Repo Built-in</span>'}
                     </div>
                   </div>
-                  ${ext.custom ? `<button class="btn btn-sm btn-danger" data-action="remove-extension" data-ext="${esc(ext.id)}">✕</button>` : ''}
+                  ${ext.custom ? `<button class="btn btn-sm btn-danger" data-action="remove-extension" data-ext="${esc(ext.id)}" aria-label="Удалить расширение">${dfIcon('close', { size: 12 })}</button>` : ''}
                 </div>
                 <div class="section-sub">${esc(ext.description)}</div>
                 ${ext.acceptsTargetProject ? `

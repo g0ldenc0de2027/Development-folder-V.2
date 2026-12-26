@@ -41,7 +41,7 @@ function normChannel(ch) {
   return ch === 'IDE_RELAY' ? 'IDE' : (ch || 'IDE');
 }
 
-function buildFleetAnalytics({ adapters, controlConfig, scoreboard, snap, arbiterLedger, cachedFreshness }) {
+export function buildFleetAnalytics({ adapters, controlConfig, scoreboard, snap, arbiterLedger, cachedFreshness }) {
   const sbById = new Map((scoreboard?.agents || []).map((a) => [a.id, a]));
   const arbiterMap = new Map();
   const arbiterByChMap = new Map();
@@ -64,6 +64,7 @@ function buildFleetAnalytics({ adapters, controlConfig, scoreboard, snap, arbite
 
   const leaderboardMap = new Map();
   const domainRows = [];
+  const activeArbiters = new Map();
 
   for (const [pid, adapter] of Object.entries(adapters?.all || {})) {
     const agCfg = controlConfig?.agents?.[pid] || {
@@ -96,6 +97,7 @@ function buildFleetAnalytics({ adapters, controlConfig, scoreboard, snap, arbite
     const compositeScore = arbExact?.compositeScore ?? (maxArbScore || (sbEntry?.compositeScore ? Math.round(Number(sbEntry.compositeScore) * 100) : 0));
     const fresh = pickFreshnessForProvider(pid, adapter, arbExact, provArbRows, cachedFreshness);
 
+    activeArbiters.set(`${pid}::${activeModel}`, arbExact);
     leaderboardMap.set(`${pid}::${activeModel}`, {
       providerId: pid,
       displayName: adapter.displayName,
@@ -140,11 +142,11 @@ function buildFleetAnalytics({ adapters, controlConfig, scoreboard, snap, arbite
     const k = `${m.providerId}::${m.modelId}`;
     const existing = leaderboardMap.get(k);
     const wAll = m.windows?.allTime || {};
-    const arb = arbiterMap.get(k);
+    const arb = activeArbiters.get(k) ?? arbiterMap.get(k);
     if (existing) {
       existing.totalTokens = Math.max(existing.totalTokens, (Number(wAll.totalTokens) || 0) + (Number(arb?.totalTokens) || 0));
-      existing.costUsd = Math.max(existing.costUsd, Number(wAll.estimatedApiCostUsd) || 0);
-      existing.cacheSavingsUsd = Math.max(existing.cacheSavingsUsd, Number(wAll.cacheSavingsUsd) || 0);
+      existing.costUsd = Math.max(existing.costUsd, Math.round(((Number(wAll.estimatedApiCostUsd) || 0) + (Number(arb?.costUsdTotal) || 0)) * 10000) / 10000);
+      existing.cacheSavingsUsd = Math.max(existing.cacheSavingsUsd, Math.round(((Number(wAll.cacheSavingsUsd) || 0) + (Number(arb?.cacheSavingsTotal) || 0)) * 10000) / 10000);
       existing.cacheHitPercent = Math.max(existing.cacheHitPercent, Number(wAll.cacheHitPercent) || 0);
     } else {
       const adapter = adapters?.all?.[m.providerId];
@@ -598,9 +600,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
             invalidateSnapshot();
             return { ok: true, compiled };
           }
-          if (action === 'compress_output') {
-            const compressed = compressToolOutput(args.rawText || '', { mode: args.mode || 'auto' });
-            const providerId = String(args.providerId || 'global');
+          const resolveInputRate = async (providerId) => {
             let inputPer1M = 2.0;
             let rateSource = 'fallback_default';
             try {
@@ -608,21 +608,28 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
                 ctx.store.readControlConfig?.(),
                 ctx.store.readPricingCatalog?.(),
               ]);
-              const activeModel = cfg?.agents?.[providerId]?.model || 'default';
+              const activeModel = args.modelId || cfg?.agents?.[providerId]?.model || 'default';
               const resolved = resolvePricingRate({
                 providerId,
                 modelId: activeModel,
                 pricingCatalog: cat || {},
                 customPricing: cfg?.customPricing || {},
               });
-              const r = Number(resolved?.inputPer1M);
-              if (Number.isFinite(r) && r > 0) {
+              const rawRate = resolved?.inputPer1M;
+              const r = (rawRate !== '' && rawRate !== null && rawRate !== undefined && typeof rawRate !== 'boolean') ? Number(rawRate) : NaN;
+              if (Number.isFinite(r) && r >= 0 && resolved.rateSource !== 'unconfigured') {
                 inputPer1M = r;
                 rateSource = resolved?.rateSource || 'reference_catalog';
               }
             } catch {
               // Keep honest fallback_default marker
             }
+            return { inputPer1M, rateSource };
+          };
+          if (action === 'compress_output') {
+            const compressed = compressToolOutput(args.rawText || '', { mode: args.mode || 'auto' });
+            const providerId = String(args.providerId || 'global');
+            const { inputPer1M, rateSource } = await resolveInputRate(providerId);
             const usdSaved = (compressed.tokensSaved * inputPer1M) / 1_000_000;
             await recordLocalCacheSaving(ctx.store, {
               providerId,
@@ -644,7 +651,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
             return res;
           }
           if (action === 'cas_get') {
-            const res = await cas.get({ key: String(args.key || ''), providerId: args.providerId || 'global' });
+            const res = await cas.get({ key: String(args.key || ''), providerId: args.providerId || 'global', resolveInputRate });
             invalidateSnapshot();
             return { ok: true, ...res };
           }
@@ -768,6 +775,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
                 subscriptionExpiresAt: { type: ['string', 'null'], maxLength: 40 },
                 subscriptionAutoRenew: { type: 'boolean' },
                 limitNote: { type: 'string', maxLength: 140 },
+                cacheHitPercent: { type: 'number', minimum: 0, maximum: 100 },
                 resetIso: { type: 'string', maxLength: 40 },
                 tokens: {
                   type: 'object',
@@ -960,6 +968,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
           plan: a.plan || '',
           subscriptionExpiresAt: a.subscriptionExpiresAt,
           daysUntilExpiry: a.daysUntilExpiry,
+          expiryLabel: a.expiryLabel,
           level: a.subscriptionStatus === 'warn' ? 'warn' : 'crit',
           expired: a.subscriptionStatus === 'expired',
         });
@@ -971,7 +980,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
         alerts.push({
           severity: sa.level === 'crit' ? 'danger' : 'warn',
           code: sa.expired ? 'SUBSCRIPTION_EXPIRED' : 'SUBSCRIPTION_EXPIRING_SOON',
-          title: sa.expired ? `Подписка истекла: ${who}` : `Подписка истекает через ${sa.daysUntilExpiry}д: ${who}`,
+          title: sa.expired ? `Подписка истекла: ${who}` : `Подписка истекает через ${sa.expiryLabel ?? (sa.daysUntilExpiry + "д")}: ${who}`,
           message: `Дата окончания: ${sa.subscriptionExpiresAt}. Продлите тариф или переключитесь на резервный аккаунт.`,
         });
       }

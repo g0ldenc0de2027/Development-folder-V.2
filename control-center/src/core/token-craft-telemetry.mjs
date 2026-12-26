@@ -275,6 +275,7 @@ export function readTokenCraftSummary({
   dbPath = '',
   usdPer1MTokens = 2.0,
   recentLimit = 5,
+  dayBoundary = 'utc',
   guardConfigPath = '',
 } = {}) {
   const explicitProvided = Boolean(String(dbPath || '').trim() || String(process.env.TOKEN_CRAFT_DB || '').trim());
@@ -298,7 +299,7 @@ export function readTokenCraftSummary({
   }
 
   try {
-    const summary = summarizeTokenCraftDb(opened.db, { usdPer1MTokens, recentLimit });
+    const summary = summarizeTokenCraftDb(opened.db, { usdPer1MTokens, recentLimit, dayBoundary });
     return {
       ...summary,
       storageMode: summary.sourceState === 'unsupported' ? 'unsupported' : opened.mode,
@@ -316,7 +317,7 @@ export function readTokenCraftSummary({
 }
 
 // Read an already opened connection; the caller owns its lifetime.
-export function summarizeTokenCraftDb(db, { usdPer1MTokens = 2.0, recentLimit = 5 } = {}) {
+export function summarizeTokenCraftDb(db, { usdPer1MTokens = 2.0, recentLimit = 5, dayBoundary = 'utc' } = {}) {
   const ccrColumns = new Set(db.prepare('PRAGMA table_info(ccr_entries)').all().map((c) => c.name));
   const requiredCcr = ['id', 'command', 'content_type', 'exit_code', 'raw_bytes', 'compact_bytes',
     'raw_tokens', 'compact_tokens', 'created_at'];
@@ -331,7 +332,10 @@ export function summarizeTokenCraftDb(db, { usdPer1MTokens = 2.0, recentLimit = 
 
   const nowMs = Date.now();
   const asOfUtc = new Date(nowMs).toISOString();
-  const todayIso = `${asOfUtc.slice(0, 10)}T00:00:00.000Z`;
+  const midnight = new Date(nowMs);
+  if (dayBoundary === 'local') midnight.setHours(0, 0, 0, 0);
+  else midnight.setUTCHours(0, 0, 0, 0);
+  const todayIso = midnight.toISOString();
   const weekIso = new Date(nowMs - 7 * 86400 * 1000).toISOString();
   const monthIso = new Date(nowMs - 30 * 86400 * 1000).toISOString();
 

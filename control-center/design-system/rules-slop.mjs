@@ -8,6 +8,7 @@
 import path from 'node:path';
 
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/u;
+const BUTTON_EMOJI_RE = /[\u{1F300}-\u{1FAFF}]|[\u{2600}-\u{27BF}]\u{FE0F}/u;
 const PURPLE_HEX_RE = /#(?:8b5cf6|7c3aed|a855f7|9333ea|6d28d9|c026d3|d946ef|e879f9|bf5af2|8a2be2|9b5de5)\b/i;
 
 export const SLOP_RULES = [
@@ -773,6 +774,16 @@ function countImgMissingAlt(markup) {
   return imgs.filter((tag) => !/\balt\s*=/i.test(tag)).length;
 }
 
+function countEmojiButtonIcons(markup) {
+  if (!markup) return 0;
+  let hits = 0;
+  for (const m of markup.matchAll(/<(button|a)\b[^>]*>([\s\S]*?)<\/\1>/gi)) {
+    const inner = m[2].replace(/<[^>]+>/g, ' ');
+    if (BUTTON_EMOJI_RE.test(inner)) hits++;
+  }
+  return hits;
+}
+
 export function extractLintContext(source, file = 'snippet.html') {
   const ext = path.extname(file).toLowerCase();
   const isCss = ext === '.css';
@@ -814,8 +825,10 @@ export function extractLintContext(source, file = 'snippet.html') {
       : 0;
 
   const emojiIcons =
-    (markup.match(/<(?:button|a)[^>]*>[^<]*[\u{1F300}-\u{1FAFF}]/gu) || []).length +
-    (markup.match(new RegExp(`<span[^>]*class=["'][^"']*icon[^"']*["'][^>]*>[^<]*${EMOJI_RE.source}`, 'gu')) || []).length;
+    countEmojiButtonIcons(markup) +
+    (markup
+      .replace(/<(?:button|a)\b[^>]*>[\s\S]*?<\/(?:button|a)>/gi, ' ')
+      .match(new RegExp(`<span[^>]*class=["'][^"']*icon[^"']*["'][^>]*>[^<]*${EMOJI_RE.source}`, 'gu')) || []).length;
 
   const hasControlSelector = blocks.some((b) => INTERACTIVE_SELECTOR_RE.test(b.selector));
   const hasControlState = /:hover|:active|:disabled|\[aria-disabled/i.test(css);

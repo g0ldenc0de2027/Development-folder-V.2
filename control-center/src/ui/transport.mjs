@@ -3,6 +3,20 @@ import { z } from 'zod';
 
 const ToggleAuxPaneSchema = z.object({ isError: z.boolean().optional() }).passthrough();
 
+const INIT_TIMEOUT_MS = 10000;
+
+function withInitTimeout(promise, ms = INIT_TIMEOUT_MS, label = 'init') {
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`DF Control Center: ${label} timeout after ${Math.round(ms / 1000)}s`));
+    }, ms);
+  });
+  return Promise.race([Promise.resolve(promise), timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 /**
  * Detects whether the UI bundle runs inside the standalone Desktop HTTP shell
  * or inside an IDE MCP App host (@modelcontextprotocol/ext-apps).
@@ -59,10 +73,24 @@ export function createDesktopHttpTransport({ baseUrl = '', fetchImpl = globalThi
     mode: 'desktop',
     async init() {
       if (connected) return this.getHostInfo();
-      const health = await requestJson('/api/health', { method: 'GET' });
-      hostContext = { health };
-      connected = true;
-      return this.getHostInfo();
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      let timedOut = false;
+      const timer = controller ? setTimeout(() => { timedOut = true; controller.abort(); }, INIT_TIMEOUT_MS) : null;
+      try {
+        const health = await withInitTimeout(
+          requestJson('/api/health', { method: 'GET', ...(controller ? { signal: controller.signal } : {}) }),
+          INIT_TIMEOUT_MS,
+          'desktop init',
+        );
+        hostContext = { health };
+        connected = true;
+        return this.getHostInfo();
+      } catch (err) {
+        if (timedOut) throw new Error('desktop init timed out');
+        throw err;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     },
 
     getHostInfo() {
@@ -162,7 +190,7 @@ export function createIdeExtAppsTransport() {
     mode: 'ide',
     async init() {
       if (connected) return this.getHostInfo();
-      await app.connect();
+      await withInitTimeout(app.connect(), INIT_TIMEOUT_MS, 'IDE host connect');
       connected = true;
       const ctx = app.getHostContext();
       if (ctx?.theme) applyDocumentTheme(ctx.theme);

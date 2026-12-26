@@ -1,3 +1,5 @@
+import { dfIcon } from './df-icons.mjs';
+
 export function esc(val) {
   return String(val ?? '')
     .replace(/&/g, '&amp;')
@@ -90,7 +92,7 @@ export function renderStatusPill(status) {
  */
 export function renderRadialGaugeSvg(percent, size = 42) {
   if (percent === null || percent === undefined || !Number.isFinite(Number(percent))) {
-    return `<div style="width:${size}px;height:${size}px;display:grid;place-items:center;" class="section-sub mono">—</div>`;
+    return `<span class="section-sub mono df-inline-box"><svg class="df-svg-shrink" width="${esc(size)}" height="${esc(size)}" viewBox="0 0 ${esc(size)} ${esc(size)}" aria-hidden="true"><text x="50%" y="53%" text-anchor="middle" dominant-baseline="middle" fill="currentColor" font-size="10">—</text></svg></span>`;
   }
   const p = Math.max(0, Math.min(100, Number(percent)));
   const r = (size - 6) / 2;
@@ -98,12 +100,12 @@ export function renderRadialGaugeSvg(percent, size = 42) {
   const offset = c * (1 - p / 100);
   const color = p < 20 ? '#ef4444' : p < 50 ? '#f59e0b' : '#10b981';
   return `
-    <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" style="flex-shrink:0;">
-      <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="4"/>
-      <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="${color}" stroke-width="4"
-        stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
-        stroke-linecap="round" transform="rotate(-90 ${size / 2} ${size / 2})"/>
-      <text x="50%" y="53%" text-anchor="middle" dominant-baseline="middle" fill="currentColor" font-size="10" font-weight="700">${Math.round(p)}%</text>
+    <svg width="${esc(size)}" height="${esc(size)}" viewBox="0 0 ${esc(size)} ${esc(size)}" class="df-svg-shrink">
+      <circle cx="${esc(size / 2)}" cy="${esc(size / 2)}" r="${esc(r)}" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="4"/>
+      <circle cx="${esc(size / 2)}" cy="${esc(size / 2)}" r="${esc(r)}" fill="none" stroke="${esc(color)}" stroke-width="4"
+        stroke-dasharray="${esc(c.toFixed(1))}" stroke-dashoffset="${esc(offset.toFixed(1))}"
+        stroke-linecap="round" transform="rotate(-90 ${esc(size / 2)} ${esc(size / 2)})"/>
+      <text x="50%" y="53%" text-anchor="middle" dominant-baseline="middle" fill="currentColor" font-size="10" font-weight="700">${esc(Math.round(p))}%</text>
     </svg>
   `;
 }
@@ -133,10 +135,10 @@ export function renderDailyChartSvg(dailySeries = []) {
     return `
       <g class="chart-bar">
         <title>${esc(tip)}</title>
-        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="4"
+        <rect x="${esc(x.toFixed(1))}" y="${esc(y.toFixed(1))}" width="${esc(barW.toFixed(1))}" height="${esc(h.toFixed(1))}" rx="4"
           fill="${val > 0 ? 'url(#ccBarGrad)' : 'rgba(148,163,184,0.15)'}" />
-        ${val > 0 ? `<text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(11, y - 4).toFixed(1)}" text-anchor="middle" fill="var(--fg-2)" font-size="9.5">${esc(fmtCompact(val))}</text>` : ''}
-        <text x="${(x + barW / 2).toFixed(1)}" y="${height - 8}" text-anchor="middle" fill="var(--fg-3)" font-size="10">${esc(d.label)}</text>
+        ${val > 0 ? `<text x="${esc((x + barW / 2).toFixed(1))}" y="${esc(Math.max(11, y - 4).toFixed(1))}" text-anchor="middle" fill="var(--fg-2)" font-size="9.5">${esc(fmtCompact(val))}</text>` : ''}
+        <text x="${esc((x + barW / 2).toFixed(1))}" y="${esc(height - 8)}" text-anchor="middle" fill="var(--fg-3)" font-size="10">${esc(d.label)}</text>
       </g>`;
   }).join('');
 
@@ -149,7 +151,7 @@ export function renderDailyChartSvg(dailySeries = []) {
             <stop offset="100%" stop-color="#6366f1"/>
           </linearGradient>
         </defs>
-        <line x1="0" y1="${padTop + chartH}" x2="${width}" y2="${padTop + chartH}" stroke="rgba(148,163,184,0.2)" stroke-width="1"/>
+        <line x1="0" y1="${esc(padTop + chartH)}" x2="${esc(width)}" y2="${esc(padTop + chartH)}" stroke="rgba(148,163,184,0.2)" stroke-width="1"/>
         ${bars}
       </svg>
     </div>
@@ -167,14 +169,14 @@ export function renderStructuredResult(resultObj) {
     : (resultObj.stdout || resultObj.stderr || '(пустой ответ)');
   return `
     <div class="sub-box">
-      <div class="inline-actions" style="justify-content:space-between;">
+      <div class="inline-actions df-justify-between">
         <div><strong>Результат: ${esc(resultObj.action || resultObj.check || resultObj.title || 'CLI')}</strong></div>
         <div class="inline-actions">
           ${ok ? '<span class="pill pill-ok">EXIT 0 · OK</span>' : `<span class="pill pill-danger">EXIT ${esc(resultObj.exitCode ?? 1)}</span>`}
           <span class="section-sub mono">${esc(String(resultObj.timestampUtc || '').slice(11, 19))}</span>
         </div>
       </div>
-      <div class="log-viewer" style="max-height:280px;">${esc(body)}</div>
+      <div class="log-viewer df-max-h-280">${esc(body)}</div>
     </div>
   `;
 }
@@ -207,7 +209,7 @@ export function renderProjectViewerBridgePanel(pv, { compact = false } = {}) {
             <div class="kpi-card">
               <div class="kpi-label"><span>${esc(p.name)}</span><span class="pill">${esc(p.id)}</span></div>
               <div class="kpi-value">${esc(pct)}</div>
-              <div class="progress-track"><div class="progress-fill fill-ok" style="width:${barW}%"></div></div>
+              <div class="progress-track">${barSvg(barW, 'progress-fill fill-ok')}</div>
               <div class="kpi-sub">Остаток: ${p.remainingWeight ?? '—'} · ETA: ${esc(p.medianDate || p.forecastState || '—')}</div>
               <div class="kpi-sub">Факт / Прогноз: ${esc(spentTxt)} / ${esc(forecastTxt)} · К решению: ${p.actionsCount || 0}</div>
             </div>`;
@@ -218,9 +220,9 @@ export function renderProjectViewerBridgePanel(pv, { compact = false } = {}) {
   const studioHtml = !compact && studio
     ? `<div class="chips-row">
         <span class="pill pill-info">Studio: v${esc(studio.studioVersion || '?')}</span>
-        <span class="pill">Локальная БЗ: ${esc(studio.localRecords ?? '—')}</span>
-        <span class="pill">Общая БЗ: ${esc(studio.sharedRecords ?? '—')} (inbox: ${esc(studio.sharedInboxPending ?? 0)})</span>
-        <span class="pill">MCP Tools: ${esc(studio.mcpToolsCount ?? '—')}</span>
+        <span class="chip-path">Локальная БЗ: ${esc(studio.localRecords ?? '—')}</span>
+        <span class="chip-path">Общая БЗ: ${esc(studio.sharedRecords ?? '—')} (inbox: ${esc(studio.sharedInboxPending ?? 0)})</span>
+        <span class="chip-path">MCP Tools: ${esc(studio.mcpToolsCount ?? '—')}</span>
         <span class="pill">ТЗ: ${esc(studio.specStatus || '—')}</span>
       </div>`
     : '';
@@ -235,16 +237,16 @@ export function renderProjectViewerBridgePanel(pv, { compact = false } = {}) {
         </div>
         <div class="inline-actions">
           ${hasLiveUrl ? `<button class="btn btn-sm btn-primary" data-action="open-viewer-url" data-url="${esc(viewer.url)}">↗ Открыть в браузере</button>` : ''}
-          ${hasLiveUrl ? `<button class="btn btn-sm" data-action="copy-viewer-url" data-url="${esc(viewer.url)}">📋 Копировать ссылку</button>` : ''}
+          ${hasLiveUrl ? `<button class="btn btn-sm" data-action="copy-viewer-url" data-url="${esc(viewer.url)}">${dfIcon('clipboard-check', { size: 12 })} Копировать ссылку</button>` : ''}
           <button class="btn btn-sm ${!hasLiveUrl ? 'btn-primary' : ''}" data-action="viewer-cmd" data-cmd="${hasLiveUrl || hasExternal ? 'restart' : 'start'}" ${!viewer.configured ? 'disabled' : ''}>
-            ${hasLiveUrl || hasExternal ? '🔄 Перезапустить (новый токен)' : '▶ Запустить Project Viewer V2'}
+            ${hasLiveUrl || hasExternal ? `${dfIcon('refresh', { size: 12 })} Перезапустить (новый токен)` : `${dfIcon('play', { size: 12 })} Запустить Project Viewer V2`}
           </button>
           ${hasLiveUrl ? '<button class="btn btn-sm" data-action="viewer-cmd" data-cmd="refresh_summary">↻ Сводка</button>' : ''}
           ${hasLiveUrl ? '<button class="btn btn-sm btn-danger" data-action="viewer-cmd" data-cmd="stop">⏹ Стоп</button>' : ''}
         </div>
       </div>
       <div class="panel-body">
-        ${hasLiveUrl ? `<div class="sub-box"><div class="mono" style="font-size:11.5px;user-select:all;word-break:break-all;">${esc(viewer.url)}</div></div>` : ''}
+        ${hasLiveUrl ? `<div class="sub-box"><div class="mono df-viewer-url">${esc(viewer.url)}</div></div>` : ''}
         ${viewer.lastError ? `<div class="alert-item alert-danger"><div>${esc(viewer.lastError)}</div></div>` : ''}
         ${!viewer.configured ? '<div class="section-sub">Реестр <code>project-viewer-v2-registry.json</code> или <code>scripts/project-viewer.ps1</code> не обнаружены.</div>' : ''}
         ${studioHtml}
@@ -304,17 +306,17 @@ export function renderModelLeaderboardSvg(rows = [], metricKey = 'tokens') {
     return `
       <g class="chart-bar">
         <title>${esc(tip)}</title>
-        <circle cx="8" cy="${y + 9}" r="4" fill="${r.healthLight === 'GREEN' ? '#10b981' : '#ef4444'}"/>
-        <text x="17" y="${y + 13}" fill="var(--fg-1)" font-size="11" font-family="var(--mono)">${esc(trimmed)}</text>
-        <rect x="${labelW}" y="${y + 3}" width="${barAreaW}" height="12" rx="4" fill="rgba(148,163,184,0.14)"/>
-        <rect x="${labelW}" y="${y + 3}" width="${w.toFixed(1)}" height="12" rx="4" fill="${fill}"/>
-        <text x="${labelW + barAreaW + 10}" y="${y + 13}" fill="var(--fg-1)" font-size="11" font-weight="700" font-family="var(--mono)">${esc(r.metricLabel)}</text>
+        <circle cx="8" cy="${esc(y + 9)}" r="4" fill="${r.healthLight === 'GREEN' ? '#10b981' : '#ef4444'}"/>
+        <text x="17" y="${esc(y + 13)}" fill="var(--fg-1)" font-size="11" font-family="var(--mono)">${esc(trimmed)}</text>
+        <rect x="${esc(labelW)}" y="${esc(y + 3)}" width="${esc(barAreaW)}" height="12" rx="4" fill="rgba(148,163,184,0.14)"/>
+        <rect x="${esc(labelW)}" y="${esc(y + 3)}" width="${esc(w.toFixed(1))}" height="12" rx="4" fill="${esc(fill)}"/>
+        <text x="${esc(labelW + barAreaW + 10)}" y="${esc(y + 13)}" fill="var(--fg-1)" font-size="11" font-weight="700" font-family="var(--mono)">${esc(r.metricLabel)}</text>
       </g>`;
   }).join('');
 
   return `
     <div class="chart-wrap">
-      <svg viewBox="0 0 ${width} ${height}" style="width:100%;min-width:420px;height:${height}px;display:block;">
+      <svg class="df-svg-line" viewBox="0 0 ${esc(width)} ${esc(height)}" height="${esc(height)}">
         ${barsSvg}
       </svg>
     </div>
@@ -347,15 +349,15 @@ export function renderChannelDonutSvg(byChannel = {}) {
     const frac = val / totalMetric;
     const len = frac * c;
     const dash = `${len.toFixed(2)} ${(c - len).toFixed(2)}`;
-    const seg = `<circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="${it.color}" stroke-width="14" stroke-dasharray="${dash}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 ${size / 2} ${size / 2})"><title>${esc(it.label)}: ${esc(useTokens ? fmtCompact(val) : `${val} ИИ`)}</title></circle>`;
+    const seg = `<circle cx="${esc(size / 2)}" cy="${esc(size / 2)}" r="${esc(r)}" fill="none" stroke="${esc(it.color)}" stroke-width="14" stroke-dasharray="${esc(dash)}" stroke-dashoffset="${esc((-offset).toFixed(2))}" transform="rotate(-90 ${esc(size / 2)} ${esc(size / 2)})"><title>${esc(it.label)}: ${esc(useTokens ? fmtCompact(val) : `${val} ИИ`)}</title></circle>`;
     offset += len;
     return seg;
   }).join('');
 
   return `
     <div class="donut-wrap">
-      <svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" style="flex-shrink:0;">
-        <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="14"/>
+      <svg width="${esc(size)}" height="${esc(size)}" viewBox="0 0 ${esc(size)} ${esc(size)}" class="df-svg-shrink">
+        <circle cx="${esc(size / 2)}" cy="${esc(size / 2)}" r="${esc(r)}" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="14"/>
         ${segments}
         <text x="50%" y="48%" text-anchor="middle" fill="var(--fg-1)" font-size="13" font-weight="700">${esc(useTokens ? fmtCompact(totalTokens) : `${totalMetric}`)}</text>
         <text x="50%" y="62%" text-anchor="middle" fill="var(--fg-3)" font-size="9">${useTokens ? 'токенов' : 'провайд.'}</text>
@@ -367,7 +369,7 @@ export function renderChannelDonutSvg(byChannel = {}) {
           const tok = Number(it.data.totalTokens) || 0;
           return `
             <div class="donut-legend-row">
-              <div class="inline-actions"><span class="donut-dot" style="background:${it.color};"></span><strong>${esc(it.label)}</strong></div>
+              <div class="inline-actions"><svg class="donut-dot df-dot-color" width="9" height="9" viewBox="0 0 9 9" aria-hidden="true"><circle cx="4.5" cy="4.5" r="4.5" fill="${esc(it.color)}"/></svg><strong>${esc(it.label)}</strong></div>
               <div class="mono section-sub">🟢 ${green}/${provs} · ${tok > 0 ? fmtCompact(tok) : fmtUsd(it.data.costUsd)}</div>
             </div>`;
         }).join('')}
@@ -392,7 +394,7 @@ export function renderDomainHeatmapSvg(domainMatrix = {}) {
     return 'm-low';
   };
   return `
-    <div class="table-wrap" style="max-height:290px;overflow-y:auto;">
+    <div class="table-wrap df-max-h-290">
       <table class="cc-table">
         <thead>
           <tr>
@@ -472,24 +474,24 @@ export function renderCacheEfficiencyBarsSvg(agentRows = [], period = 'allTime')
     return `
       <g>
         <title>${esc(tip)}</title>
-        <text x="4" y="${y + 15}" fill="var(--fg-1)" font-size="11" font-weight="600">${esc(r.displayName.slice(0, 21))}</text>
-        <rect x="${labelW}" y="${y + 5}" width="${trackW}" height="14" rx="4" fill="rgba(148,163,184,0.14)"/>
+        <text x="4" y="${esc(y + 15)}" fill="var(--fg-1)" font-size="11" font-weight="600">${esc(r.displayName.slice(0, 21))}</text>
+        <rect x="${esc(labelW)}" y="${esc(y + 5)}" width="${esc(trackW)}" height="14" rx="4" fill="rgba(148,163,184,0.14)"/>
         ${r.denom > 0 ? `
-          <rect x="${labelW}" y="${y + 5}" width="${wCached.toFixed(1)}" height="14" rx="4" fill="#10b981"/>
-          ${wWrite > 0.5 ? `<rect x="${(labelW + wCached).toFixed(1)}" y="${y + 5}" width="${wWrite.toFixed(1)}" height="14" fill="#f59e0b"/>` : ''}
-          ${wUncached > 0.5 ? `<rect x="${(labelW + wCached + wWrite).toFixed(1)}" y="${y + 5}" width="${wUncached.toFixed(1)}" height="14" rx="3" fill="rgba(148,163,184,0.32)"/>` : ''}
+          <rect x="${esc(labelW)}" y="${esc(y + 5)}" width="${esc(wCached.toFixed(1))}" height="14" rx="4" fill="#10b981"/>
+          ${wWrite > 0.5 ? `<rect x="${esc((labelW + wCached).toFixed(1))}" y="${esc(y + 5)}" width="${esc(wWrite.toFixed(1))}" height="14" fill="#f59e0b"/>` : ''}
+          ${wUncached > 0.5 ? `<rect x="${esc((labelW + wCached + wWrite).toFixed(1))}" y="${esc(y + 5)}" width="${esc(wUncached.toFixed(1))}" height="14" rx="3" fill="rgba(148,163,184,0.32)"/>` : ''}
         ` : ''}
-        <text x="${labelW + trackW + 8}" y="${y + 15}" fill="var(--fg-1)" font-size="10.5" font-weight="700">${r.hitPct}% · ${esc(fmtCompact(r.cached + r.localSaved))} · ${esc(fmtUsd(r.savedUsd))}</text>
+        <text x="${esc(labelW + trackW + 8)}" y="${esc(y + 15)}" fill="var(--fg-1)" font-size="10.5" font-weight="700">${esc(r.hitPct)}% · ${esc(fmtCompact(r.cached + r.localSaved))} · ${esc(fmtUsd(r.savedUsd))}</text>
       </g>`;
   }).join('');
 
   return `
     <div class="chart-wrap">
-      <svg class="chart-svg" style="height:${height}px;" viewBox="0 0 ${width} ${height}">
+      <svg class="df-svg-line" height="${esc(height)}" viewBox="0 0 ${esc(width)} ${esc(height)}">
         <g font-size="9.5" fill="var(--fg-2)">
-          <rect x="${labelW}" y="2" width="10" height="8" rx="2" fill="#10b981"/><text x="${labelW + 14}" y="9">Cache Read</text>
-          <rect x="${labelW + 86}" y="2" width="10" height="8" rx="2" fill="#f59e0b"/><text x="${labelW + 100}" y="9">Cache Write</text>
-          <rect x="${labelW + 178}" y="2" width="10" height="8" rx="2" fill="rgba(148,163,184,0.35)"/><text x="${labelW + 192}" y="9">Uncached</text>
+          <rect x="${esc(labelW)}" y="2" width="10" height="8" rx="2" fill="#10b981"/><text x="${esc(labelW + 14)}" y="9">Cache Read</text>
+          <rect x="${esc(labelW + 86)}" y="2" width="10" height="8" rx="2" fill="#f59e0b"/><text x="${esc(labelW + 100)}" y="9">Cache Write</text>
+          <rect x="${esc(labelW + 178)}" y="2" width="10" height="8" rx="2" fill="rgba(148,163,184,0.35)"/><text x="${esc(labelW + 192)}" y="9">Uncached</text>
         </g>
         ${barsHtml}
       </svg>
@@ -524,23 +526,23 @@ export function renderCacheSavingsTrendSvg(dailySeries = []) {
     return `
       <g class="chart-bar">
         <title>${esc(tip)}</title>
-        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="4"
+        <rect x="${esc(x.toFixed(1))}" y="${esc(y.toFixed(1))}" width="${esc(barW.toFixed(1))}" height="${esc(h.toFixed(1))}" rx="4"
           fill="${val > 0 ? 'url(#ccCacheGrad)' : 'rgba(148,163,184,0.16)'}" />
-        ${val > 0 ? `<text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(11, y - 4).toFixed(1)}" text-anchor="middle" fill="var(--ok)" font-size="9.5" font-weight="700">${esc(saved >= 0.01 ? fmtUsd(saved) : fmtCompact(val))}</text>` : ''}
-        <text x="${(x + barW / 2).toFixed(1)}" y="${height - 8}" text-anchor="middle" fill="var(--fg-3)" font-size="10">${esc(d.label)}</text>
+        ${val > 0 ? `<text x="${esc((x + barW / 2).toFixed(1))}" y="${esc(Math.max(11, y - 4).toFixed(1))}" text-anchor="middle" fill="var(--ok)" font-size="9.5" font-weight="700">${esc(saved >= 0.01 ? fmtUsd(saved) : fmtCompact(val))}</text>` : ''}
+        <text x="${esc((x + barW / 2).toFixed(1))}" y="${esc(height - 8)}" text-anchor="middle" fill="var(--fg-3)" font-size="10">${esc(d.label)}</text>
       </g>`;
   }).join('');
 
   return `
     <div class="chart-wrap">
-      <svg class="chart-svg" style="height:${height}px;" viewBox="0 0 ${width} ${height}">
+      <svg class="df-svg-line" height="${esc(height)}" viewBox="0 0 ${esc(width)} ${esc(height)}">
         <defs>
           <linearGradient id="ccCacheGrad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="#34d399"/>
             <stop offset="100%" stop-color="#059669"/>
           </linearGradient>
         </defs>
-        <line x1="0" y1="${padTop + chartH}" x2="${width}" y2="${padTop + chartH}" stroke="rgba(148,163,184,0.2)" stroke-width="1"/>
+        <line x1="0" y1="${esc(padTop + chartH)}" x2="${esc(width)}" y2="${esc(padTop + chartH)}" stroke="rgba(148,163,184,0.2)" stroke-width="1"/>
         ${bars}
       </svg>
     </div>
@@ -549,11 +551,11 @@ export function renderCacheSavingsTrendSvg(dailySeries = []) {
 
 export function barSvg(pct, cls = 'progress-fill', fill = '') {
   const w = Math.max(0, Math.min(100, Number(pct) || 0));
-  return `<svg class="df-bar-svg" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect class="${cls}" width="${w}" height="8" rx="4"${fill ? ` fill="${esc(fill)}"` : ''}/></svg>`;
+  return `<svg class="df-bar-svg" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect class="${esc(cls)}" width="${esc(w)}" height="8" rx="4"${fill ? ` fill="${esc(fill)}"` : ''}/></svg>`;
 }
 
 export function dotSvg(color, cls = 'df-dot-svg') {
   const s = cls.includes('todo-dot') ? 8 : 10;
   const r = s / 2;
-  return `<svg class="${cls}" width="${s}" height="${s}" viewBox="0 0 ${s} ${s}" aria-hidden="true"><circle cx="${r}" cy="${r}" r="${r}" fill="${esc(color)}"/></svg>`;
+  return `<svg class="${esc(cls)}" width="${esc(s)}" height="${esc(s)}" viewBox="0 0 ${esc(s)} ${esc(s)}" aria-hidden="true"><circle cx="${esc(r)}" cy="${esc(r)}" r="${esc(r)}" fill="${esc(color)}"/></svg>`;
 }

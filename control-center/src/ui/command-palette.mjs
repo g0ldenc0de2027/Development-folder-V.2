@@ -136,7 +136,7 @@ export function renderCommandPaletteModal(state) {
               data-todo-id="${esc(it.taskId || '')}" data-raw-input="${esc(it.rawInput || '')}">
               <span>${esc(it.label)}</span>
               <span class="pill">${esc(it.meta || '')}</span>
-            </button>`).join('') : '<div class="section-sub" style="padding:10px;">Ничего не найдено</div>'}
+            </button>`).join('') : '<div class="section-sub df-pad-10">Ничего не найдено</div>'}
         </div>
       </div>
     </div>
