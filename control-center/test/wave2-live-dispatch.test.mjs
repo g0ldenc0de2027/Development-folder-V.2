@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 
@@ -21,7 +22,13 @@ import { handleDualModeClickAction } from '../src/ui/views/dual-mode-click-actio
 
 const ajv = new Ajv2020({ strict: true, strictRequired: false, allErrors: true });
 addFormats(ajv);
-const validateReply = ajv.compile(JSON.parse(await fs.readFile(new URL('../../contracts/dialog.v1.schema.json', import.meta.url), 'utf8')));
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = process.env.DF_CONTROL_V2_ROOT
+  ? path.resolve(process.env.DF_CONTROL_V2_ROOT)
+  : path.resolve(HERE, '../..');
+const validateReply = ajv.compile(
+  JSON.parse(await fs.readFile(path.join(REPO_ROOT, 'contracts', 'dialog.v1.schema.json'), 'utf8')),
+);
 import { createModuleRegistry } from '../src/modules/registry.mjs';
 import { createSpecStudioModule } from '../src/modules/spec-studio.mjs';
 
