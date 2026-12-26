@@ -203,8 +203,20 @@ export async function handleCommercialIdeaAction(action, btn, deps = {}) {
         const res = await transport.callTool('app_commercial_idea_action', { action: 'launch_project_draft', id, confirmAction: true });
         const sc = res?.structuredContent || res;
         if (sc?.ok && sc?.handoff) {
-          state.cp = { ...(state.cp || {}), name: sc.handoff.suggestedName, brief: sc.handoff.brief, tier: sc.handoff.tier, preset: sc.handoff.preset };
+          const handoffDraft = {
+            ideaId: id,
+            name: sc.handoff.suggestedName,
+            brief: sc.handoff.brief,
+            tier: sc.handoff.tier,
+            preset: sc.handoff.preset,
+          };
+          state.cp = { ...(state.cp || {}), ...handoffDraft };
           state.specStudio = { ...(state.specStudio || {}), briefDraft: sc.handoff.brief };
+          try {
+            if (typeof window !== 'undefined' && window.localStorage) {
+              window.localStorage.setItem('df-cc-ci-handoff', JSON.stringify(handoffDraft));
+            }
+          } catch { /* ignore storage quota/sandbox errors */ }
           state.operatorMode = false;
           state.specStudioMode = false;
           state.createProjectMode = state.viewMode !== 'minimal';

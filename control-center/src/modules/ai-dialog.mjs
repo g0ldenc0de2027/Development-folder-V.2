@@ -43,19 +43,43 @@ function dialogStorePath(roots) {
 async function readDialogStore(roots) {
   const file = dialogStorePath(roots);
   if (!file) return { schemaVersion: 1, threads: [] };
+  let raw;
   try {
-    const raw = await fs.readFile(file, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (parsed && Array.isArray(parsed.threads)) return parsed;
-  } catch {}
-  return { schemaVersion: 1, threads: [] };
+    raw = await fs.readFile(file, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { schemaVersion: 1, threads: [] };
+    throw new Error(`DIALOG_STORE_CORRUPT:${err?.message || err}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('DIALOG_STORE_CORRUPT:INVALID_JSON');
+  }
+  if (!parsed || !Array.isArray(parsed.threads)) {
+    throw new Error('DIALOG_STORE_CORRUPT:INVALID_SCHEMA');
+  }
+  return parsed;
+}
+
+const dialogQueues = new Map();
+
+function withDialogLock(fileKey, fn) {
+  const key = fileKey || '__default__';
+  const prev = dialogQueues.get(key) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.then(() => undefined, () => undefined).finally(() => {
+    if (dialogQueues.get(key) === tail) dialogQueues.delete(key);
+  });
+  dialogQueues.set(key, tail);
+  return next;
 }
 
 async function writeDialogStore(roots, data) {
   const file = dialogStorePath(roots);
-  if (!file) return;
+  if (!file) throw new Error('DIALOG_STORE_PATH_UNAVAILABLE');
   await fs.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${file}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   await fs.writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
   await fs.rename(tmp, file);
 }
@@ -149,7 +173,7 @@ function buildReplyCard({
     })),
     proposed_actions: [
       { action_id: 'approve', label: 'Утвердить', gate_type: 'auto' },
-      { action_id: 'create_ticket', label: 'Поставить в работу', gate_type: 'auto' },
+      { action_id: 'create_ticket', label: 'В очередь (через подтверждение)', gate_type: 'permit', target_ref: 'app_create_ai_ticket', target_sha256: sha256Hex(summary) },
       { action_id: 'refine', label: 'Уточнить', gate_type: 'auto' },
     ],
     cost: {
@@ -214,7 +238,7 @@ export function createAiDialogModule() {
             modelId: { type: 'string', maxLength: 120 },
             projectPath: { type: 'string', maxLength: 1024 },
             projectName: { type: 'string', maxLength: 120 },
-            decision: { type: 'string', enum: ['approved', 'dispatched', 'refined'] },
+            decision: { type: 'string', enum: ['approved', 'dispatched', 'refined', 'create_ticket'] },
             live: { type: 'boolean' },
           },
           required: ['action'],
@@ -223,6 +247,8 @@ export function createAiDialogModule() {
         async handler(args, ctx) {
           const { roots, store } = ctx;
           const action = String(args?.action || '');
+          const lockKey = dialogStorePath(roots);
+          return withDialogLock(lockKey, async () => {
           const data = await readDialogStore(roots);
 
           if (action === 'list_threads') {
@@ -420,13 +446,25 @@ export function createAiDialogModule() {
             if (!msg) throw new Error('DIALOG_MESSAGE_NOT_FOUND');
             const decision = String(args?.decision || 'approved');
             const meta = msg.role_details?.developer || msg;
+            const isTicketRequest = decision === 'create_ticket';
             meta.operator_decision = {
-              decision,
+              decision: isTicketRequest ? 'ticket_requested' : decision,
               decidedAtUtc: new Date().toISOString(),
             };
             thread.updatedAtUtc = meta.operator_decision.decidedAtUtc;
             await writeDialogStore(roots, data);
-            await store?.appendOperatorAudit?.('ai_dialog_decision', msg.msg_id, decision);
+            await store?.appendOperatorAudit?.('ai_dialog_decision', msg.msg_id, meta.operator_decision.decision);
+            if (isTicketRequest) {
+              return {
+                ok: true,
+                ticketCreated: false,
+                nextAction: 'app_create_ai_ticket',
+                guidance: 'Запрос на создание тикета зафиксирован. Для запуска создайте тикет через app_create_ai_ticket с подтверждением.',
+                thread,
+                message: { msg_id: msg.msg_id, operator_decision: meta.operator_decision },
+                reply: msg,
+              };
+            }
             return { ok: true, thread, message: { msg_id: msg.msg_id, operator_decision: meta.operator_decision }, reply: msg };
           }
 
@@ -441,6 +479,7 @@ export function createAiDialogModule() {
           }
 
           throw new Error(`UNSUPPORTED_AI_DIALOG_ACTION:${action}`);
+          });
         },
       },
     ],

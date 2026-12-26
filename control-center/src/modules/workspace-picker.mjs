@@ -374,7 +374,21 @@ export function createWorkspacePickerModule() {
 
             let createdProjectPlan = null;
             if (profiles.length === 0 || presetObj.id === 'empty') {
-              await fs.mkdir(targetPath, { recursive: true });
+              let exists = false;
+              try {
+                const st = await fs.lstat(targetPath);
+                if (!st.isDirectory()) {
+                  return { ok: false, recoverable: true, code: 'PROJECT_DIR_ALREADY_EXISTS', targetPath, guidance: 'По указанному пути уже существует файл.' };
+                }
+                const existingEntries = await fs.readdir(targetPath);
+                if (existingEntries.length > 0) {
+                  return { ok: false, recoverable: true, code: 'PROJECT_DIR_ALREADY_EXISTS', targetPath, guidance: `Папка «${name}» уже существует и не пуста. Выберите другое имя или откройте её как существующий проект.` };
+                }
+                exists = true;
+              } catch (err) {
+                if (err?.code !== 'ENOENT') throw err;
+              }
+              if (!exists) await fs.mkdir(targetPath, { recursive: true });
             } else {
               const cliArgs = [
                 'new',
@@ -434,6 +448,30 @@ export function createWorkspacePickerModule() {
 
             let gitRemote = null;
             if (repoEntry && initGitRemote) {
+              if (fsSync.existsSync(path.join(targetPath, '.git'))) {
+                try {
+                  const { stdout: curOrigin } = await execFileAsync('git', ['-C', targetPath, 'remote', 'get-url', 'origin'], {
+                    cwd: targetPath,
+                    env: cleanGitEnv(),
+                    timeout: 5000,
+                    windowsHide: true,
+                  });
+                  const curNorm = normalizeGithubRepo(String(curOrigin || '').trim());
+                  if (!curNorm.ok || curNorm.empty || curNorm.slug.toLowerCase() !== repoEntry.slug.toLowerCase()) {
+                    return {
+                      ok: false,
+                      recoverable: true,
+                      code: 'GIT_REMOTE_CONFLICT',
+                      targetPath,
+                      existingOrigin: String(curOrigin || '').trim().slice(0, 160),
+                      requestedOrigin: repoEntry.slug,
+                      guidance: `В каталоге уже настроен origin (запрошен «${repoEntry.slug}»). Перезапись заблокирована.`,
+                    };
+                  }
+                } catch {
+                  // origin remote not yet configured — safe to proceed
+                }
+              }
               gitRemote = await applyGitOriginRemote(targetPath, repoEntry.url, { initGit: true });
               if (gitRemote && gitRemote.ok === false) {
                 warnings.push(`GIT_REMOTE_FAILED:${gitRemote.reason || gitRemote.error || 'unknown'}`);

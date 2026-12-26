@@ -204,18 +204,21 @@ function readArbiterDetailsFromDisk(dataRoot, arbiterDbPath = '') {
         }));
       }
       let runRows = [];
+      let activeRunRows = [];
       if (hasRuns) {
         const rc = cols('runs');
         const sel = ['run_id', 'state'];
         for (const c of ['task_id', 'started_at']) {
           if (rc.has(c)) sel.push(c);
         }
-        runRows = db.prepare(`SELECT ${sel.join(', ')} FROM runs LIMIT 100`).all().map((r) => ({
+        const mapRun = (r) => ({
           id: String(r.run_id || ''),
           taskId: String(r.task_id || ''),
           state: String(r.state || ''),
           startedAt: String(r.started_at || ''),
-        }));
+        });
+        runRows = db.prepare(`SELECT ${sel.join(', ')} FROM runs LIMIT 100`).all().map(mapRun);
+        activeRunRows = db.prepare(`SELECT ${sel.join(', ')} FROM runs WHERE UPPER(state) IN ('STARTING', 'RUNNING') LIMIT 100`).all().map(mapRun);
       }
       const projMap = new Map();
       for (const t of taskRows) {
@@ -232,14 +235,14 @@ function readArbiterDetailsFromDisk(dataRoot, arbiterDbPath = '') {
           tasks: p.tasks.map((t) => ({ id: t.id, title: t.title, status: t.state, priority: t.priority, waveId: t.waveId })),
         };
       });
-      return { status: 'ready', dbPresent: true, activeRuns, tasks, waves, taskRows, runRows, projects };
+      return { status: 'ready', dbPresent: true, activeRuns, tasks, waves, taskRows, runRows, activeRunRows, projects };
     } catch {
-      return { status: 'unreadable_or_stub', dbPresent: true, activeRuns: 0, tasks: 0, waves: 0, taskRows: [], runRows: [], projects: [] };
+      return { status: 'unreadable_or_stub', dbPresent: true, activeRuns: 0, tasks: 0, waves: 0, taskRows: [], runRows: [], activeRunRows: [], projects: [] };
     } finally {
       try { db?.close(); } catch {}
     }
   }
-  return { status: 'not_initialized', dbPresent: false, activeRuns: 0, tasks: 0, waves: 0, taskRows: [], runRows: [], projects: [] };
+  return { status: 'not_initialized', dbPresent: false, activeRuns: 0, tasks: 0, waves: 0, taskRows: [], runRows: [], activeRunRows: [], projects: [] };
 }
 
 function readArbiterSummaryFromDisk(dataRoot, arbiterDbPath = '') {
@@ -911,7 +914,16 @@ function buildDesktopDashboard({ dataRoot, arbiterDbPath, sharedKbRoot, desktopS
     summaries: {
       'mission-control': {
         queuePaused: false,
-        activeJobs: arbiter.runRows.filter((r) => /^(STARTING|RUNNING)$/i.test(r.state)),
+        activeJobs: (arbiter.activeRunRows || arbiter.runRows.filter((r) => /^(STARTING|RUNNING)$/i.test(r.state)))
+          .map((r) => ({
+            jobId: r.id,
+            kind: 'arbiter-run',
+            ticketId: r.taskId || r.id,
+            agent: r.agent || 'arbiter',
+            model: r.model || 'default',
+            startedAtUtc: r.startedAt || '',
+            status: r.state,
+          })),
         alerts: arbiter.status === 'ready' ? [] : [{ severity: 'warn', code: arbiter.status, title: `ARBITER: ${arbiter.status}`, message: 'Локальная база runtime.sqlite ещё не инициализирована.' }],
         arbiter: { status: arbiter.status, tasks: arbiter.tasks, activeRuns: arbiter.activeRuns, waves: arbiter.waves },
       },

@@ -181,9 +181,9 @@ test('T-534: pure installer plan (jsonDeepEqual, JSONC, TOML) and safe idempoten
 
   const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-mcp-home-'));
   t.after(() => fs.rm(homeDir, { recursive: true, force: true }));
-  await fs.mkdir(path.join(homeDir, '.gemini', 'antigravity'), { recursive: true });
+  await fs.mkdir(path.join(homeDir, '.gemini', 'config'), { recursive: true });
   await fs.writeFile(
-    path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'),
+    path.join(homeDir, '.gemini', 'config', 'mcp_config.json'),
     JSON.stringify({ mcpServers: { existing: { command: 'other' } } }, null, 2),
     'utf8',
   );
@@ -196,9 +196,9 @@ test('T-534: pure installer plan (jsonDeepEqual, JSONC, TOML) and safe idempoten
 
   const run1 = await applyFleetMcpInstall({ homeDir, pluginRoot: 'C:\\df-plugin', v2Root: 'C:\\df-v2' });
   assert.equal(run1.ok, true);
-  // Creating .gemini/antigravity also detects .gemini (gemini-cli) alongside codex.
+  // Creating .gemini/config also detects .gemini (gemini-cli) alongside codex.
   assert.equal(run1.summary.installed, 3);
-  const bakExists = await fs.access(path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json.df-bak')).then(() => true, () => false);
+  const bakExists = await fs.access(path.join(homeDir, '.gemini', 'config', 'mcp_config.json.df-bak')).then(() => true, () => false);
   assert.equal(bakExists, true);
 
   const run2 = await applyFleetMcpInstall({ homeDir, pluginRoot: 'C:\\df-plugin', v2Root: 'C:\\df-v2' });

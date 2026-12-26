@@ -15,7 +15,7 @@ function summarizeCheckRollup(rollup = []) {
     return 'PENDING';
   }
   if (conclusions.every((c) => c === 'SUCCESS' || c === 'SKIPPED' || c === 'NEUTRAL')) {
-    return 'SUCCESS';
+    return conclusions.some((c) => c === 'SUCCESS') ? 'SUCCESS' : 'NEUTRAL';
   }
   return 'PENDING';
 }
@@ -194,9 +194,26 @@ export function createPrReleaseGateModule() {
             const note = redactSecrets(String(args?.note || '').trim()).slice(0, 500);
             if (note) revArgs.push('--body', note);
             await runGh(revArgs, repoDir);
+            // Post-review TOCTOU check: fail closed if headRefOid is unreadable or changed mid-flight.
+            const postViewRes = await runGh(['pr', 'view', String(num), '--json', 'headRefOid'], repoDir);
+            const postSha = String(JSON.parse(String(postViewRes?.stdout || '{}'))?.headRefOid || '').trim().toLowerCase();
+            if (!postSha || postSha !== liveSha) {
+              cachedPrs = null;
+              return {
+                ok: false,
+                recoverable: true,
+                code: postSha ? 'PR_HEAD_SHA_CHANGED_TOCTOU' : 'PR_HEAD_SHA_UNVERIFIED_AFTER_APPROVE',
+                guidance: postSha
+                  ? `headSha изменился во время отправки approve (${liveSha.slice(0, 12)} -> ${postSha.slice(0, 12)}). Повторно проверьте новый коммит!`
+                  : 'Не удалось подтвердить неизменность headSha после approve. Проверьте PR вручную.',
+                reviewed: true,
+                previousHeadSha: liveSha,
+                currentHeadSha: postSha,
+              };
+            }
             cachedPrs = null;
             await ctx?.store?.appendOperatorAudit?.('approve_pr', `${repoLabel}#${num}`, `sha=${liveSha.slice(0, 12)}`);
-            return { ok: true, number: num, repoLabel, headRefOid: liveSha, url: String(pr?.url || ''), reviewed: true };
+            return { ok: true, number: num, repoLabel, headRefOid: liveSha, boundHeadSha: liveSha, url: String(pr?.url || ''), reviewed: true };
           } catch (err) {
             return {
               ok: false,

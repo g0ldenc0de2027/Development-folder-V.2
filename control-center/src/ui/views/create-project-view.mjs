@@ -102,7 +102,36 @@ function snapshotCreateForm(state) {
   state.cp.clientContour = readChk('cp-client-contour', Boolean(state.cp.clientContour));
 }
 
+export function clearPendingCommercialHandoff() {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem('df-cc-ci-handoff');
+    }
+  } catch { /* ignore storage errors */ }
+}
+
+export function restorePendingCommercialHandoff(state) {
+  if (!state) return false;
+  state.cp = state.cp || {};
+  if (state.cp.name || state.cp.brief) return false;
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return false;
+    const raw = window.localStorage.getItem('df-cc-ci-handoff');
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return false;
+    if (parsed.name) state.cp.name = String(parsed.name).slice(0, 64);
+    if (parsed.brief) state.cp.brief = String(parsed.brief).slice(0, 4000);
+    if (parsed.tier) state.cp.tier = String(parsed.tier).slice(0, 16);
+    if (parsed.preset) state.cp.preset = String(parsed.preset).slice(0, 32);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function renderCreateProjectView(dashboard = {}, state = {}) {
+  restorePendingCommercialHandoff(state);
   const ws = dashboard?.summaries?.['workspace-picker'] || {};
   const kbOk = dashboard?.summaries?.['knowledge-base']?.sharedKb?.vaultStatus === 'connected';
   const cp = state.cp || {};
@@ -265,6 +294,7 @@ export async function handleCreateProjectAction(action, btn, deps = {}) {
         state.cp.name = '';
         state.cp.githubRepo = '';
         state.cp.brief = '';
+        clearPendingCommercialHandoff();
         state.createProjectMode = false;
         state.minimalTab = 'projects';
         await refreshDashboard?.(true);
