@@ -1,5 +1,6 @@
 import { esc, fmtNum } from '../components.mjs';
 import { dfIcon } from '../df-icons.mjs';
+import { renderStudioV3CreativeSection } from './design-studio-v3-creative.mjs';
 
 const MODALITY_LABELS = Object.freeze([
   ['website', 'Сайты'],
@@ -214,9 +215,11 @@ export function renderStudioV3Subtab(ds, state) {
             </div>` : ''}
         </div>
 
+        ${renderStudioV3CreativeSection(ds, state)}
+
         ${recentLooks.length > 0 ? `
           <div class="sub-box">
-            <strong>6. Последние закреплённые решения (Look Ledger)</strong>
+            <strong>7. Последние закреплённые решения (Look Ledger)</strong>
             <div class="cards-grid-compact">
               ${recentLooks.map((entry) => `
                 <div class="sub-box">
