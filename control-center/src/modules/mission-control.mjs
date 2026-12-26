@@ -326,7 +326,12 @@ export function createMissionControlModule() {
             checks,
           };
           await store.appendOperatorAudit('run_doctor', 'ecosystem', `allOk=${cachedDoctor.allOk}`);
-          return cachedDoctor;
+          const failedNames = checks.filter((c) => !c.ok).map((c) => c.id || c.name || c.title).filter(Boolean);
+          return {
+            ...cachedDoctor,
+            ok: cachedDoctor.allOk,
+            ...(cachedDoctor.allOk ? {} : { error: `DOCTOR_CHECKS_FAILED${failedNames.length ? `: ${failedNames.join(', ')}` : ''}` }),
+          };
         },
       },
       {

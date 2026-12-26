@@ -28,6 +28,16 @@ async function build() {
     treeShaking: true,
     plugins: [
       {
+        name: 'tree-shake-zod-locales',
+        setup(b) {
+          b.onLoad({ filter: /[\\/]zod[\\/]v4[\\/]locales[\\/]index\.js$/ }, (args) => ({
+            contents: "export { default as en } from './en.js';\nexport { default as ru } from './ru.js';\n",
+            loader: 'js',
+            resolveDir: path.dirname(args.path),
+          }));
+        },
+      },
+      {
         name: 'tree-shake-mcp-client',
         setup(b) {
           b.onLoad({ filter: /[\\/]@modelcontextprotocol[\\/]client[\\/]dist[\\/]index\.mjs$/ }, async (args) => {

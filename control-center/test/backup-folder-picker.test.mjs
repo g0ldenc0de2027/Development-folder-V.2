@@ -216,7 +216,7 @@ test('backup-handover module enforces auth policy, persists global/project dirs,
     let cfg = {};
     const audits = [];
     const store = {
-      async getControlConfig() { return cfg; },
+      async readControlConfig() { return cfg; },
       async mutateControlConfig(fn) { fn(cfg); return cfg; },
       async appendOperatorAudit(op, target, detail) { audits.push({ op, target, detail }); },
     };

@@ -33,7 +33,7 @@ export function registerAppClickHandler({
   addLocalIsoOffsetDays,
   closeCmdPalette,
 }) {
-  const tr = (r, ok, fb = 'Err') => { const s = r?.structuredContent ?? r; const b = s?.ok === false || r?.isError === true; addToast(b ? String(s?.error || s?.stderr || s?.message || fb).slice(0, 120) : ok, b ? 'err' : 'ok'); return !b; };
+  const tr = (r, ok, fb = 'Err') => { const s = r?.structuredContent ?? r; const b = s?.ok === false || r?.isError === true; addToast(b ? String(s?.error || s?.stderr || s?.message || s?.guidance || s?.code || fb).slice(0, 120) : ok, b ? 'err' : 'ok'); return !b; };
   bindLocalKbBrainListeners({ state, render });
   bindDualModeFormListeners({ state, transport, refreshDashboard, render, addToast });
   document.addEventListener('click', async (ev) => {
@@ -174,9 +174,9 @@ export function registerAppClickHandler({
                 port: getViewerPort(),
               }
             : {};
-          await transport.callTool(toolName, toolArgs);
+          const res = await transport.callTool(toolName, toolArgs);
           await refreshDashboard(true);
-          return addToast(`Выполнено: ${toolName}`);
+          return res?.ok !== false && !res?.isError ? addToast(`Выполнено: ${toolName}`) : tr(res);
         }
         if (kind === 'open-add-provider') {
           state.operatorMode = false;
@@ -652,15 +652,15 @@ export function registerAppClickHandler({
         return render();
       }
       if (action === 'run-doctor') {
-        await transport.callTool('app_run_doctor', {});
+        const res = await transport.callTool('app_run_doctor', {});
         await refreshDashboard(true);
-        return addToast('Проверка Doctor завершена');
+        return res?.ok !== false && !res?.isError ? addToast('Проверка Doctor завершена') : tr(res);
       }
       if (action === 'toggle-pause') {
         const paused = Boolean(state.dashboard?.summaries?.['mission-control']?.queuePaused);
-        await transport.callTool('app_wave_action', { action: paused ? 'resume_queue' : 'pause_queue' });
+        const res = await transport.callTool('app_wave_action', { action: paused ? 'resume_queue' : 'pause_queue' });
         await refreshDashboard(true);
-        return addToast(paused ? 'Очередь возобновлена' : 'Очередь поставлена на паузу');
+        return res?.ok !== false && !res?.isError ? addToast(paused ? 'Очередь возобновлена' : 'Очередь поставлена на паузу') : tr(res);
       }
       if (action === 'run-wave') {
         const res = await transport.callTool('app_wave_action', {
@@ -669,7 +669,7 @@ export function registerAppClickHandler({
           confirmAction: true,
         });
         await refreshDashboard(true);
-        return addToast(`Волна запущена (${res?.job?.jobId || 'ok'})`);
+        return res?.ok !== false && !res?.isError ? addToast(`Волна запущена (${res?.job?.jobId || 'ok'})`) : tr(res);
       }
       if (action === 'stop-job') {
         const res = await transport.callTool('app_wave_action', { action: 'stop_process', jobId: btn.dataset.job, confirmAction: true });
@@ -906,6 +906,7 @@ export function registerAppClickHandler({
           agent: document.getElementById('nt-agent')?.value || 'auto',
           confirmAction: runNow,
         });
+        if (!(res?.ok !== false && !res?.isError)) return tr(res);
         state.createAiTicketModal = false;
         state.selectedManifest = res.manifestName || state.selectedManifest;
         await refreshDashboard(true);

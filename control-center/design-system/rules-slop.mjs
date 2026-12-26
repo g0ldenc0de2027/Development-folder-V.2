@@ -413,7 +413,7 @@ export const RUBRIC_AXIS_RULES = Object.freeze(
 
 const RULE_BY_ID = new Map(SLOP_RULES.map((r) => [r.id, r]));
 
-export function computeIndependentRubric(findings = [], { contrastPass = true } = {}) {
+export function computeIndependentRubric(findings = [], { contrastPass = true, contrastChecked = true } = {}) {
   const list = Array.isArray(findings) ? findings : [];
   const scores = {};
   for (const axis of RUBRIC_AXES) {
@@ -439,6 +439,8 @@ export function computeIndependentRubric(findings = [], { contrastPass = true } 
   }
   if (!contrastPass) {
     scores.accessibility = Math.min(scores.accessibility, 1);
+  } else if (contrastChecked === false) {
+    scores.accessibility = Math.min(scores.accessibility, 3);
   }
   if (list.some((f) => f && (f.rule || f.rule_id) === 'DS-SLOP-08')) {
     scores.truthfulness = 0;

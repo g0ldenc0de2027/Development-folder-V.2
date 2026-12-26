@@ -120,7 +120,9 @@ export async function handleWorkspacePickerAction(action, btn, deps = {}) {
         const res = await transport.callTool('app_workspace_action', { ...payload, dryRun: false, confirmAction: true });
         if (!res?.ok) { addToast?.(res?.error || 'Ошибка создания', 'err'); return; }
         Object.assign(state, { workspaceModalOpen: false, wsDryRunPreview: null, wsNewNameDraft: '', wsGithubRepoDraft: '' });
-        await refreshDashboard?.(true); addToast?.(`Создан и открыт «${name}» (DNA: ${designArchetype})`);
+        await refreshDashboard?.(true);
+        const warns = Array.isArray(res?.warnings) ? res.warnings : [];
+        addToast?.(warns.length ? `«${name}» создан с предупр.: ${warns.join('; ').slice(0, 100)}` : `Создан и открыт «${name}» (DNA: ${designArchetype})`, warns.length ? 'warn' : 'ok');
       },
     };
     render?.(); return true;

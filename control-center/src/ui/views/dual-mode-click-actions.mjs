@@ -311,26 +311,32 @@ export async function handleDualModeClickAction(action, btn, deps = {}) {
       addToast(`PR #${prId} не найден в актуальном снимке`, 'err');
       return true;
     }
+    const tuple = {
+      headSha: match.headSha || match.headRefOid || '',
+      baseSha: match.baseSha || match.baseRefOid || '',
+      mergeResultSha: match.mergeResultSha || '',
+      suiteRunId: match.suiteRunId || '',
+    };
+    const missing = ['headSha', 'baseSha'].filter((key) => !tuple[key]);
+    if (missing.length) {
+      addToast(`PR #${prId} заблокирован. Нет данных: ${missing.join(', ')}`, 'err');
+      return true;
+    }
     if (action === 'refresh-pr-digest') {
-      const tuple = {
-        headSha: match.headSha || match.headRefOid || '',
-        baseSha: match.baseSha || match.baseRefOid || '',
-        mergeResultSha: match.mergeResultSha || '',
-        suiteRunId: match.suiteRunId || '',
-      };
       state.prDigests[prId] = computeHbmsDigest(tuple);
       state.prReviewedHeads[prId] = tuple.headSha;
       addToast(`Дайджест H/B/M/S для PR #${prId} обновлён (${state.prDigests[prId].slice(0, 12)})`);
       render();
       return true;
     }
+    if (match.ciStatus === 'FAILURE' || match.ciStatus === 'PENDING') {
+      addToast(`PR #${prId}: CI не зелёный (${match.ciStatus})`, 'err');
+      return true;
+    }
     const gate = evaluatePrApproveGate(
       {
-        headSha: match.headSha || match.headRefOid || '',
+        ...tuple,
         reviewedHeadSha: state.prReviewedHeads?.[prId] || match.reviewedHeadSha || '',
-        baseSha: match.baseSha || match.baseRefOid || '',
-        mergeResultSha: match.mergeResultSha || '',
-        suiteRunId: match.suiteRunId || '',
       },
       state.prDigests?.[prId] || match.visibleDigest || '',
     );

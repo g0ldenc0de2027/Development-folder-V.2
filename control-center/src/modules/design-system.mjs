@@ -151,8 +151,8 @@ export function createDesignSystemModule() {
             const explicitName = String(args?.fileName || '').trim();
             const fileName = explicitName || (/<\s*[a-z]/i.test(snippet) ? 'snippet.html' : 'snippet.css');
             const rawReport = lintSource(snippet, fileName);
-            const rubric = computeIndependentRubric(rawReport.findings || [], { contrastPass: true });
-            const report = { ...rawReport, rubric };
+            const rubric = computeIndependentRubric(rawReport.findings || [], { contrastChecked: false });
+            const report = { ...rawReport, contrastChecked: false, rubric };
             return { action, doesNotDo: DOES_NOT_DO, report, rubric };
           }
 
@@ -163,8 +163,8 @@ export function createDesignSystemModule() {
             const fileName = explicitName || (/<\s*[a-z]/i.test(snippet) ? 'snippet.html' : 'snippet.css');
             const fixed = applySafeCodemods(snippet, fileName);
             const rawReport = lintSource(fixed.content, fileName);
-            const rubric = computeIndependentRubric(rawReport.findings || [], { contrastPass: true });
-            const report = { ...rawReport, rubric };
+            const rubric = computeIndependentRubric(rawReport.findings || [], { contrastChecked: false });
+            const report = { ...rawReport, contrastChecked: false, rubric };
             return { action, doesNotDo: DOES_NOT_DO, fixed, report, rubric };
           }
 

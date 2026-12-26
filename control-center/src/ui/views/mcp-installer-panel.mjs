@@ -22,11 +22,13 @@ const STATUS_META = Object.freeze({
   snippet_only: { cls: 'pill-info', label: 'Только сниппет' },
   parse_error: { cls: 'pill-danger', label: 'Ошибка конфига' },
   blocked: { cls: 'pill-danger', label: 'Заблокирован' },
+  unverified: { cls: '', label: 'Не проверено' },
 });
 
 export function renderMcpInstallerPanel(state = {}) {
   const report = state?.mcpInstaller?.report || null;
   const busy = Boolean(state?.mcpInstaller?.busy);
+  const errText = state?.mcpInstaller?.error || '';
   const clients = Array.isArray(report?.clients) && report.clients.length
     ? report.clients
     : DEFAULT_CLIENTS.map(([id, label, format, rel, auto]) => ({
@@ -35,7 +37,7 @@ export function renderMcpInstallerPanel(state = {}) {
       format,
       configPath: `~/${rel}`,
       supportsAutoWrite: Boolean(auto),
-      status: auto ? '' : 'snippet_only',
+      status: 'unverified',
     }));
   const sum = report?.summary || null;
 
@@ -60,6 +62,7 @@ export function renderMcpInstallerPanel(state = {}) {
     </div>
     <div class="panel-body df-stack-sm">
       <div class="section-sub">Идемпотентно добавляет <code>df-control-center</code> и <code>df-studio</code> без дубликатов (с резервной копией <code>.df-bak</code>, сохранением чужих серверов и защитой от symlink/junction).</div>
+      ${errText ? `<div class="section-sub df-text-danger">${esc(errText)}</div>` : ''}
       <div>${rowsHtml}</div>
     </div>
   </div>`;
@@ -75,11 +78,17 @@ export async function handleMcpInstallerAction(action, _btn, deps = {}) {
     try {
       const res = await transport.callTool('app_fleet_mcp_installer', { action: 'inspect' });
       const sc = res?.structuredContent || res;
-      state.mcpInstaller.report = sc;
-      const n = sc?.summary?.needsAction ?? 0;
-      addToast?.(`Проверка MCP клиентов завершена (нужно обновить: ${n})`);
+      const failed = sc?.ok === false || Boolean(res?.isError);
+      const errMsg = sc?.error || sc?.reason || 'неизвестная ошибка';
+      if (!failed) state.mcpInstaller.report = sc;
+      state.mcpInstaller.error = failed ? `Ошибка проверки MCP клиентов: ${errMsg}` : '';
+      addToast?.(
+        failed ? `Ошибка проверки MCP клиентов: ${errMsg}` : `Проверка MCP клиентов завершена (нужно обновить: ${sc?.summary?.needsAction ?? 0})`,
+        failed ? 'err' : 'ok',
+      );
     } catch (err) {
-      addToast?.(`Ошибка проверки MCP клиентов: ${err?.message || err}`, 'err');
+      state.mcpInstaller.error = `Ошибка проверки MCP клиентов: ${err?.message || err}`;
+      addToast?.(state.mcpInstaller.error, 'err');
     } finally {
       state.mcpInstaller.busy = false;
       render?.();
@@ -93,11 +102,18 @@ export async function handleMcpInstallerAction(action, _btn, deps = {}) {
       message: 'Будут безопасно обновлены только установленные клиенты (с резервной копией .df-bak). Чужие MCP-серверы сохраняются.',
       onConfirm: async () => {
         state.mcpInstaller.busy = true;
+        state.mcpInstaller.error = '';
         render?.();
         try {
           const res = await transport.callTool('app_fleet_mcp_installer', { action: 'apply', confirmAction: true });
           const sc = res?.structuredContent || res;
-          state.mcpInstaller.report = sc;
+          if (sc?.ok) {
+            state.mcpInstaller.report = sc;
+            state.mcpInstaller.error = '';
+          } else {
+            state.mcpInstaller.report = sc || state.mcpInstaller.report;
+            state.mcpInstaller.error = `Автоподключение MCP завершилось с ошибками: ${sc?.error || sc?.summary?.failed || 'unknown'}`;
+          }
           addToast?.(
             sc?.ok
               ? `DF MCP подключён (нов.: ${sc.summary?.installed || 0}, обн.: ${sc.summary?.updated || 0})`
@@ -105,7 +121,8 @@ export async function handleMcpInstallerAction(action, _btn, deps = {}) {
             sc?.ok ? 'ok' : 'err',
           );
         } catch (err) {
-          addToast?.(`Ошибка автоподключения MCP: ${err?.message || err}`, 'err');
+          state.mcpInstaller.error = `Ошибка автоподключения MCP: ${err?.message || err}`;
+          addToast?.(state.mcpInstaller.error, 'err');
         } finally {
           state.mcpInstaller.busy = false;
           render?.();

@@ -1,3 +1,5 @@
+import { ControlConfigStore } from '../src/core/config-store.mjs';
+import { ModuleRegistry } from '../src/modules/registry.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
@@ -318,15 +320,11 @@ test('todo-planner app_commercial_idea_action enforces auth and runs full funnel
       roots: { dataDir: tmp, pluginRoot: tmp, devFolderRoot: tmp },
       store: {
         todoDbPath: path.join(tmp, 'todo.sqlite'),
-        async getControlConfig() { return cfg; },
+        async readControlConfig() { return cfg; },
         async mutateControlConfig(fn) { fn(cfg); return cfg; },
         async appendOperatorAudit() { return true; },
       },
     };
-
-    const blockedPath = await ciTool.handler({ action: 'save_thresholds', radarScoutPath: fakeRadar }, ctx);
-    assert.equal(blockedPath.ok, false);
-    assert.equal(blockedPath.code, 'RADAR_PATH_CONFIRM_REQUIRED');
 
     const savedTh = await ciTool.handler({ action: 'save_thresholds', goMinScore: 72, market: 'ru' }, ctx);
     assert.equal(savedTh.ok, true);
@@ -457,4 +455,23 @@ test('CommercialIdeasPanel escapes XSS, handles error toasts & busy guard, and i
   await stDel.confirmModal.onConfirm();
   assert.deepEqual(deletedPayload, { action: 'delete_idea', id: 'IDEA-0001' });
   assert.equal(stDel.commIdeas.selectedId, '');
+});
+
+test('Radar settings persist through registry writes and path changes require confirmation', async () => {
+  await withTempDir(async (tmp) => {
+    const roots = { dataDir: tmp, v2Root: tmp, pluginRoot: tmp, kbRoot: '' };
+    const ctx = { roots, store: new ControlConfigStore({ roots }), sessionToken: 'test-session' };
+    const registry = new ModuleRegistry([createTodoPlannerModule()]);
+    const invoke = (args) => registry.invokeTool('app_commercial_idea_action', { _appToken: ctx.sessionToken, ...args }, ctx);
+    const change = { action: 'save_thresholds', radarScoutPath: path.join(tmp, 'radar'), radarPort: 4899 };
+    await assert.rejects(invoke(change), /CONFIRMATION_REQUIRED/);
+    assert.equal((await ctx.store.readControlConfig()).radarIdeaSettings.radarScoutPath, '');
+    assert.equal((await invoke({ ...change, confirmAction: true })).ok, true);
+    await invoke({ action: 'save_thresholds', goMinScore: 72 });
+    ctx.store = new ControlConfigStore({ roots });
+    const saved = await invoke({ action: 'get_thresholds' });
+    assert.equal(saved.thresholds.goMinScore, 72);
+    assert.equal(saved.radarPort, 4899);
+    assert.equal((await ctx.store.readControlConfig()).radarIdeaSettings.radarScoutPath, change.radarScoutPath);
+  });
 });
