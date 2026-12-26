@@ -6,6 +6,8 @@ import { isCtrl03ProtectedPath, readJsonSafe, readJsonStrict, withFileLock, writ
 import { runDfCli } from '../core/df-runner.mjs';
 import { resolvePwshExecutable } from '../core/process-supervisor.mjs';
 import { normalizeRepoPath, redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
+import { buildPreTaskRecallBlock } from '../core/audit-immunity-logic.mjs';
+import { openImprovementJournalStore } from '../core/improvement-journal-store.mjs';
 import { readTaskCardStatus } from '../core/task-card-status.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -622,7 +624,33 @@ export function createQueueWorkbenchesModule() {
           }
 
           const res = await runDfCli(roots, cliArgs, { timeoutMs: 25000, parseJson: action !== 'task_audit' });
-          lastDfTaskResult = { action, timestampUtc: new Date().toISOString(), ...res };
+          let preTaskRecall = null;
+          if (action === 'task_packet' && res?.ok) {
+            try {
+              const journal = openImprovementJournalStore(roots);
+              try {
+                const pkt = res.data?.packet || res.data || {};
+                const targetFiles = Array.isArray(pkt.allowedPaths)
+                  ? pkt.allowedPaths
+                  : (Array.isArray(pkt.scope) ? pkt.scope : []);
+                const projectId = String(pkt.projectId || 'v2:main').trim() || 'v2:main';
+                preTaskRecall = buildPreTaskRecallBlock(
+                  journal.query({ projectId, limit: 200 }),
+                  { targetFiles, maxTokens: 250, redactFn: redactSecrets },
+                );
+              } finally {
+                journal.close();
+              }
+            } catch {
+              preTaskRecall = null;
+            }
+          }
+          lastDfTaskResult = {
+            action,
+            timestampUtc: new Date().toISOString(),
+            ...res,
+            ...(preTaskRecall ? { preTaskRecall } : {}),
+          };
           await store.appendOperatorAudit(action, String(args?.taskId || 'v2_tasks'), `ok=${res.ok}`);
           return lastDfTaskResult;
         },

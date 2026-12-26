@@ -20,6 +20,7 @@
     "control-center/src/core/df-studio-mcp-catalog.mjs",
     "control-center/src/core/audit-analytics-logic.mjs",
     "control-center/src/core/audit-verifier-logic.mjs",
-    "control-center/src/core/audit-remediation-logic.mjs"
+    "control-center/src/core/audit-remediation-logic.mjs",
+    "control-center/src/core/audit-immunity-logic.mjs"
   ]
 }
