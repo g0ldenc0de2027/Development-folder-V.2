@@ -532,7 +532,10 @@ export class ImprovementJournalStore {
       for (const row of openCi) {
         if (closedStatuses.has(row.status) || row.autonomy_level === 'L3') continue;
         const hay = `${row.title} ${row.description}`.toLowerCase();
-        const matched = suites.some(s => hay.includes(s));
+        const matched = suites.some((s) => {
+          const escaped = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          return new RegExp(`(?:^|[^a-z0-9._-])${escaped}(?=$|[^a-z0-9._-])`, 'i').test(hay);
+        });
         if (!matched) continue;
         this.db.prepare('UPDATE improvements SET status = ?, updated_at_utc = ?, guard_test = CASE WHEN guard_test = ? THEN ? ELSE guard_test END WHERE id = ?')
           .run('fixed', now, '', 'scripts/quality-gate.ps1', row.id);
@@ -546,6 +549,49 @@ export class ImprovementJournalStore {
       }
       return { closedIds, count: closedIds.length };
     });
+  }
+
+  runLiveHygiene({ projectId = 'v2:main', passedSuites = [], closeStaleShelfware = false, activeShelfwareKeys = [], commitSha = '', actor = 'live-hygiene' } = {}) {
+    const safeProj = auditIdText(projectId, 120) || 'v2:main';
+    const before = this.getStats();
+    const ciRes = this.reconcileGreenCiGate({ projectId: safeProj, passedSuites, commitSha, actor });
+    const shelfwareClosedIds = [];
+    const skippedL3Ids = [];
+    if (closeStaleShelfware) {
+      const activeSet = new Set((Array.isArray(activeShelfwareKeys) ? activeShelfwareKeys : []).map((k) => String(k || '').trim()).filter(Boolean));
+      const closedStatuses = new Set(['fixed', 'auto_fixed', 'rejected', 'deferred']);
+      this.#mutate(() => {
+        const rows = this.db.prepare("SELECT * FROM improvements WHERE project_id = ? AND source_kind = 'shelfware_audit'").all(safeProj);
+        const now = new Date().toISOString();
+        for (const row of rows) {
+          if (closedStatuses.has(row.status)) continue;
+          if (row.autonomy_level === 'L3') { skippedL3Ids.push(row.id); continue; }
+          const m = String(row.title || '').match(/^(?:Неподключённый элемент|Спящий модуль \(baseline\)):\s*(.+)$/);
+          const key = (m?.[1] || '').trim();
+          if (!key || activeSet.has(key)) continue;
+          this.db.prepare('UPDATE improvements SET status = ?, updated_at_utc = ?, guard_test = CASE WHEN guard_test = ? THEN ? ELSE guard_test END WHERE id = ?')
+            .run('fixed', now, '', 'scripts/verify-no-shelfware.mjs', row.id);
+          this.appendTimeline(row.id, {
+            actor: auditIdText(actor, 80) || 'live-hygiene',
+            action: 'auto_resolved_by_hygiene',
+            summary: 'Автозакрыто Live Hygiene: модуль больше не числится в baseline/unwired.',
+            meta: { commitSha: auditIdText(commitSha, 40) },
+          });
+          shelfwareClosedIds.push(row.id);
+        }
+      });
+    }
+    const after = this.getStats();
+    return {
+      projectId: safeProj,
+      beforeAwaiting: before.awaitingDecision,
+      afterAwaiting: after.awaitingDecision,
+      ciClosedIds: ciRes.closedIds,
+      shelfwareClosedIds,
+      skippedL3Ids,
+      totalClosed: ciRes.closedIds.length + shelfwareClosedIds.length,
+      stats: after,
+    };
   }
 
   nextId() {
@@ -900,6 +946,44 @@ export function readSqliteCountsReadOnly(root, relPath) {
     return counts;
   } catch {
     return null;
+  } finally {
+    try { db?.close(); } catch { /* ignore close error */ }
+  }
+}
+
+export function readCodeGraphEdgesReadOnly(root, relPath = '.index/code-graph.sqlite', { limit = 2000 } = {}) {
+  let safe;
+  try {
+    safe = resolveScopedPath(root, relPath);
+    const st = fsSync.lstatSync(safe);
+    if (!st.isFile() || st.isSymbolicLink()) return [];
+  } catch {
+    return [];
+  }
+  let db;
+  try {
+    db = new DatabaseSync(safe, { readOnly: true });
+    const hasEdges = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='edges'").get();
+    if (!hasEdges) return [];
+    const cols = new Set(db.prepare('PRAGMA table_info("edges")').all().map((r) => String(r.name || '')));
+    const cap = Number.isInteger(Number(limit)) ? Math.max(1, Math.min(5000, Number(limit))) : 2000;
+    if (cols.has('from_file') && cols.has('to_file')) {
+      return db.prepare('SELECT from_file AS fromFile, to_file AS toFile FROM edges LIMIT ?').all(cap);
+    }
+    const hasNodes = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nodes'").get();
+    if (hasNodes && cols.has('src_id') && cols.has('dst_id')) {
+      return db.prepare(`
+        SELECT n1.file_path AS fromFile, n2.file_path AS toFile
+        FROM edges e
+        JOIN nodes n1 ON n1.id = e.src_id
+        JOIN nodes n2 ON n2.id = e.dst_id
+        WHERE n1.file_path != '' AND n2.file_path != '' AND n1.file_path != n2.file_path
+        LIMIT ?
+      `).all(cap);
+    }
+    return [];
+  } catch {
+    return [];
   } finally {
     try { db?.close(); } catch { /* ignore close error */ }
   }

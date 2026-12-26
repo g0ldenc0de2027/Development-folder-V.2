@@ -423,3 +423,25 @@ export async function runCombineAudit({
     findings: verification.results,
   };
 }
+
+/**
+ * Collects bounded git commit churn counts per relative file path (0 tokens, sanitized GIT_* env).
+ */
+export async function collectGitChurnMap(projectDir = '', { maxCommits = 120 } = {}) {
+  const root = projectDir ? path.resolve(projectDir) : process.cwd();
+  const safeMax = Number.isInteger(Number(maxCommits)) ? Math.max(10, Math.min(400, Number(maxCommits))) : 120;
+  const res = await runGitRead(root, ['--no-optional-locks', 'log', `-z`, `--max-count=${safeMax}`, '--name-only', '--pretty=format:']);
+  if (!res.ok) return { ok: false, churn: {}, commitsScanned: 0 };
+  const counts = new Map();
+  for (const rawEntry of res.stdout.split('\0')) {
+    const file = normalizeShardRel(rawEntry);
+    if (!file) continue;
+    counts.set(file, (counts.get(file) || 0) + 1);
+  }
+  const churn = {};
+  for (const [k, v] of counts.entries()) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    churn[k] = v;
+  }
+  return { ok: true, churn, filesWithChurn: counts.size, maxCommits: safeMax };
+}

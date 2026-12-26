@@ -10,6 +10,7 @@ import { computeHbmsDigest, deriveCockpitState, evaluatePrApproveGate } from '..
 import { buildAnalyticsExportRows, formatAnalyticsCsv } from './views/fleet-analytics.mjs';
 import './views/engineering-views.mjs';
 import './views/improvement-journal-view.mjs';
+import { handleAuditKeyboardTriage } from './views/audit-analytics-actions.mjs';
 import './views/design-system-view.mjs';
 import { renderGlobalSignalRibbon, renderGlobalSignalsDrawer } from './views/operations-views.mjs';
 import { shouldShowSharedKbGate } from './views/shared-kb-gate.mjs';
@@ -807,6 +808,8 @@ document.addEventListener('keydown', (ev) => {
     const el = document.getElementById('t282-exception-cockpit');
     if (el?.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     addToast('Переход к ближайшему блокеру (Exception Queue)', 'ok');
+    } else if (!isUserEditingInput() && !hasOpenModal() && state.activeTab === 'improvement-journal' && (isKeyJ || isKeyK) && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      handleAuditKeyboardTriage(ev, { state, render });
     } else if (!isUserEditingInput() && !hasOpenModal() && (state.activeTab === 'todo-planner' || (state.viewMode === 'minimal' && state.minimalTab === 'todo')) && isKeyQ && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       ev.preventDefault();
       document.getElementById('todo-capture-input')?.focus();
