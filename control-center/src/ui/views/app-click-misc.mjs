@@ -441,6 +441,99 @@ export async function handleAppClickMiscAction(action, btn, ev, deps = {}) {
     render();
     return true;
   }
+  if (action === 'ds-v3-video-compile') {
+    const getEl = (id) => (typeof document === 'object' && document?.getElementById ? document.getElementById(id) : null);
+    const videoFormat = getEl('ds-v3-video-format')?.value || state.dsV3VideoFormat || 'reels_9x16';
+    const soundProfile = getEl('ds-v3-sound-profile')?.value || state.dsV3SoundProfile || 'tactile-minimal';
+    const videoBpm = Number(getEl('ds-v3-video-bpm')?.value ?? state.dsV3VideoBpm ?? 120);
+    const videoDurationSec = Number(getEl('ds-v3-video-duration')?.value ?? state.dsV3VideoDurationSec ?? 15);
+    const videoTitle = getEl('ds-v3-video-title')?.value ?? state.dsV3VideoTitle ?? '';
+    state.dsV3VideoFormat = videoFormat;
+    state.dsV3SoundProfile = soundProfile;
+    state.dsV3VideoBpm = videoBpm;
+    state.dsV3VideoDurationSec = videoDurationSec;
+    state.dsV3VideoTitle = videoTitle;
+    const reqSeq = Number(state.dsV3VideoReqSeq || 0) + 1;
+    state.dsV3VideoReqSeq = reqSeq;
+    const res = await transport.callTool('app_design_system_action', {
+      action: 'compile_video_shot_plan',
+      videoFormat,
+      soundProfile,
+      videoBpm,
+      videoDurationSec,
+      videoTitle,
+      dna: state.dsV3ActiveDna || undefined,
+    });
+    if (state.dsV3VideoReqSeq !== reqSeq) return true;
+    const s = res?.structuredContent ?? res;
+    if (res?.isError === true || (!s?.validation && s?.ok === false)) {
+      state.dsV3VideoResult = null;
+      addToast(String(s?.error || s?.message || 'Ошибка сборки шот-плана').slice(0, 120), 'err');
+      render();
+      return true;
+    }
+    state.dsV3VideoResult = s;
+    addToast(`Шот-план ${videoFormat}: ${s?.ok ? 'PASS' : 'FAIL'} (${s?.validation?.score ?? 0}/100)`, s?.ok ? 'ok' : 'err');
+    render();
+    return true;
+  }
+  if (action === 'ds-v3-dna-guard' || action === 'ds-v3-dna-guard-drift') {
+    const isDriftDemo = action === 'ds-v3-dna-guard-drift';
+    const active = state.dsV3ActiveDna || (isDriftDemo ? {
+      project_id: state.dsV3ProjectId || 'studio-product',
+      axes: {
+        color: { surface_hex: '#11161C', ink_hex: '#F3F5F7', accent_hex: '#2563EB' },
+        typography: { display_family: 'Manrope' },
+      },
+      motion_dna: { easing: 'cubic-bezier(0.16, 1, 0.3, 1)', reduced_motion_fallback: true },
+    } : null);
+    if (!active) {
+      state.dsV3DnaGuardResult = null;
+      addToast('Сначала выберите направление DNA v2 выше (пункт 1)', 'err');
+      render();
+      return true;
+    }
+    const masterSurface = active.axes?.color?.surface_hex || '';
+    const masterInk = active.axes?.color?.ink_hex || '';
+    const masterAccent = active.axes?.color?.accent_hex || '';
+    const masterFont = active.axes?.typography?.display_family || '';
+    const masterEasing = active.motion_dna?.easing || '';
+    const modalArtifacts = isDriftDemo
+      ? {
+        website: { surfaceHex: masterSurface, inkHex: masterInk, accentHex: masterAccent, displayFont: masterFont, easing: masterEasing },
+        software: { surfaceHex: masterSurface, inkHex: masterInk, accentHex: '#E11D48', displayFont: 'Comic Sans MS', scrollStory: true },
+        photo: { accentHex: masterAccent, grainPct: 8, warnings: [{ id: 'PHOTO-SLOP-TERM' }] },
+        video: { surfaceHex: masterSurface, inkHex: masterInk, accentHex: masterAccent, displayFont: masterFont, reducedMotionFallback: false },
+        graphics: { accentHex: masterAccent, logoAuditOk: false, colors: ['#111', '#222', '#333', '#444', '#555'] },
+        social: { surfaceHex: '#FFFFFF', inkHex: '#11161C', accentHex: '#EEEEEE', ctaContrast: 1.2, displayFont: masterFont },
+      }
+      : {
+        ...(state.dsV3ActiveDna ? { website: { surfaceHex: masterSurface, inkHex: masterInk, accentHex: masterAccent, displayFont: masterFont, easing: masterEasing } } : {}),
+        ...(state.dsV3PhotoResult ? { photo: { accentHex: state.dsV3PhotoResult.film_color?.anchor_hex?.[2], grainPct: state.dsV3PhotoResult.film_color?.grain_pct, warnings: state.dsV3PhotoResult.warnings || [] } } : {}),
+        ...(state.dsV3VideoResult?.motionDna ? { video: { surfaceHex: state.dsV3VideoResult.motionDna.palette?.surface_hex, inkHex: state.dsV3VideoResult.motionDna.palette?.ink_hex, accentHex: state.dsV3VideoResult.motionDna.palette?.accent_hex, displayFont: state.dsV3VideoResult.motionDna.typography?.display_family, easing: state.dsV3VideoResult.motionDna.easing, reducedMotionFallback: state.dsV3VideoResult.motionDna.reduced_motion_fallback } } : {}),
+        ...(state.dsV3LogoResult ? { graphics: { logoAuditOk: Boolean(state.dsV3LogoResult.ok), colors: state.dsV3LogoResult.metrics?.colorCount !== undefined ? new Array(state.dsV3LogoResult.metrics.colorCount).fill(masterAccent) : undefined } } : {}),
+        ...(state.dsV3SocialResult?.validation ? { social: { ctaContrast: state.dsV3SocialResult.validation.ctaContrast } } : {}),
+      };
+    const reqSeq = Number(state.dsV3GuardReqSeq || 0) + 1;
+    state.dsV3GuardReqSeq = reqSeq;
+    const res = await transport.callTool('app_design_system_action', {
+      action: 'audit_visual_dna_guard',
+      dna: active,
+      modalArtifacts,
+    });
+    if (state.dsV3GuardReqSeq !== reqSeq) return true;
+    const s = res?.structuredContent ?? res;
+    if (res?.isError === true || (!s?.perModality && s?.ok === false)) {
+      state.dsV3DnaGuardResult = null;
+      addToast(String(s?.error || s?.message || 'Ошибка Visual DNA Guard').slice(0, 120), 'err');
+      render();
+      return true;
+    }
+    state.dsV3DnaGuardResult = s;
+    addToast(`Visual DNA Guard: ${s?.ok ? 'PASS' : 'FAIL'} (${s?.score ?? 0}/100)`, s?.ok ? 'ok' : 'err');
+    render();
+    return true;
+  }
 
   // Project analytics & plan actions
   if (action === 'open-project-analytics') {

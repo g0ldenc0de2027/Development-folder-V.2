@@ -42,6 +42,16 @@ import {
   buildMediaDispatchPlan,
   exportSocialPackArtifacts,
 } from '../../design-system/creative-studio-runner.mjs';
+import {
+  SHOT_RECIPES,
+  SOUND_DESIGN_PROFILES,
+  VIDEO_ASPECT_FORMATS,
+  auditCrossModalVisualDna,
+  compileVideoShotPlan,
+} from '../../design-system/video-shotcraft-logic.mjs';
+import {
+  buildVideoDispatchPlan,
+} from '../../design-system/video-shotcraft-runner.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DS_ROOT = path.resolve(THIS_DIR, '..', '..', 'design-system');
@@ -104,6 +114,8 @@ export function createDesignSystemModule() {
                 'compile_photo_prompt',
                 'audit_logo_svg',
                 'build_social_pack',
+                'compile_video_shot_plan',
+                'audit_visual_dna_guard',
               ],
             },
             findingId: { type: 'string', pattern: FINDING_ID.source, maxLength: 64 },
@@ -140,6 +152,13 @@ export function createDesignSystemModule() {
             carouselParadigm: { type: 'string', maxLength: 64 },
             packTitle: { type: 'string', maxLength: 140 },
             slides: { type: 'array', maxItems: 12, items: { type: 'object', additionalProperties: true } },
+            videoTitle: { type: 'string', maxLength: 160 },
+            videoFormat: { type: 'string', enum: ['reels_9x16', 'youtube_16x9', 'square_1x1', 'cinema_21x9'] },
+            videoBpm: { type: 'number', minimum: 60, maximum: 180 },
+            videoDurationSec: { type: 'number', minimum: 3, maximum: 180 },
+            videoShots: { type: 'array', maxItems: 16, items: { type: 'object', additionalProperties: true } },
+            soundProfile: { type: 'string', enum: ['tactile-minimal', 'editorial-pulse', 'cinematic-sub', 'voice-first-ducked'] },
+            modalArtifacts: { type: 'object', additionalProperties: true },
             layer: { type: 'string', enum: ['primitive', 'semantic', 'component'] },
             category: { type: 'string', enum: ['foundation', 'input', 'feedback', 'navigation', 'data', 'ai-native'] },
             maturity: { type: 'string', enum: ['draft', 'experimental', 'candidate', 'stable', 'deprecated'] },
@@ -435,6 +454,40 @@ export function createDesignSystemModule() {
             return { action, doesNotDo: DOES_NOT_DO, ...pack, exportAvailable: typeof exportSocialPackArtifacts === 'function' };
           }
 
+          if (action === 'compile_video_shot_plan') {
+            const plan = compileVideoShotPlan({
+              dna: args?.dna || null,
+              title: args?.videoTitle || args?.query || '',
+              formatId: args?.videoFormat || 'reels_9x16',
+              bpm: args?.videoBpm ?? 120,
+              targetDurationSec: args?.videoDurationSec ?? 15,
+              shots: args?.videoShots || [],
+              soundProfileId: args?.soundProfile || 'tactile-minimal',
+              locale: args?.locale || 'ru',
+              seed: args?.seed || '',
+            });
+            if (!plan.ok && plan.error) {
+              return { action, doesNotDo: DOES_NOT_DO, ...plan };
+            }
+            const dispatchPlan = buildVideoDispatchPlan({ videoPlan: plan });
+            return {
+              action,
+              doesNotDo: DOES_NOT_DO,
+              ...plan,
+              dispatchPlan,
+              exportMode: 'local_atomic_fs',
+              ffprobeReady: Boolean(dispatchPlan.ffprobeReady),
+            };
+          }
+
+          if (action === 'audit_visual_dna_guard') {
+            const guard = auditCrossModalVisualDna({
+              masterDna: args?.dna || null,
+              artifacts: args?.modalArtifacts || null,
+            });
+            return { action, doesNotDo: DOES_NOT_DO, ...guard };
+          }
+
           throw new Error(`UNSUPPORTED_DESIGN_SYSTEM_ACTION:${action}`);
         },
       },
@@ -544,6 +597,11 @@ export function createDesignSystemModule() {
           logoParadigms: LOGO_PARADIGMS,
           socialFormats: SOCIAL_FORMATS,
           carouselParadigms: CAROUSEL_PARADIGMS_8,
+        },
+        videoWave4: {
+          videoFormats: VIDEO_ASPECT_FORMATS,
+          shotRecipes: SHOT_RECIPES,
+          soundProfiles: SOUND_DESIGN_PROFILES,
         },
       };
       return {

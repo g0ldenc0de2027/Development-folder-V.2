@@ -53,6 +53,8 @@ const READ_ACTIONS_BY_TOOL = Object.freeze({
     'compile_photo_prompt',
     'audit_logo_svg',
     'build_social_pack',
+    'compile_video_shot_plan',
+    'audit_visual_dna_guard',
   ]),
   app_mimo_desktop_gateway: Object.freeze(['contacts', 'reply']),
   app_kb_action: Object.freeze(['recall', 'reflect', 'local_read', 'graph', 'radar', 'brief', 'contradiction_check', 'vault_inspect', 'vault_discover', 'inbox_list']),
