@@ -135,7 +135,13 @@ export function buildInspectorInvocation(inspector, prompt, { cwd = '', pluginRo
         closeStdin: true,
       };
     case 'mimo':
-      return { cmd: 'mimo', args: ['run', '-m', inspector.model, '--agent', 'plan', '--format', 'json', prompt], stdin: '', closeStdin: true };
+      return {
+        cmd: 'mimo',
+        args: ['run', '-m', inspector.model, '--agent', 'plan', '--format', 'json', prompt],
+        stdin: '',
+        closeStdin: true,
+        loopGuard: { maxSteps: 8, maxSameToolLoop: 4, forbidSubagentSpawn: true },
+      };
     case 'deepseek':
       return { cmd: 'dsh', args: ['--profile', 'headless', '--permission-mode', 'read-only', '--approval-policy', 'never', '--json', prompt], stdin: '' };
     case 'kimi':
@@ -256,16 +262,83 @@ export function extractInspectorVerdict(rawOutput) {
   };
 }
 
-function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INSPECTOR_TIMEOUT_MS } = {}) {
+function createNdjsonLoopGuard(loopGuard) {
+  if (!loopGuard || typeof loopGuard !== 'object') return null;
+  const maxSteps = Number(loopGuard.maxSteps) || 0;
+  const maxSameToolLoop = Number(loopGuard.maxSameToolLoop) || 0;
+  const forbidSubagentSpawn = Boolean(loopGuard.forbidSubagentSpawn);
+  let lineBuffer = '';
+  let stepFinishes = 0;
+  const toolCounts = new Map();
+  const seenCallIds = new Set();
+
+  return (chunk) => {
+    lineBuffer += String(chunk ?? '');
+    let nlIdx = lineBuffer.indexOf('\n');
+    while (nlIdx >= 0) {
+      const line = lineBuffer.slice(0, nlIdx).trim();
+      lineBuffer = lineBuffer.slice(nlIdx + 1);
+      nlIdx = lineBuffer.indexOf('\n');
+      if (!line.startsWith('{')) continue;
+      let evt;
+      try { evt = JSON.parse(line); } catch { continue; }
+      if (!evt || typeof evt !== 'object') continue;
+      if (evt.type === 'step_finish') {
+        stepFinishes += 1;
+        if (maxSteps > 0 && stepFinishes >= maxSteps) {
+          return `max_steps_exceeded (${stepFinishes}/${maxSteps})`;
+        }
+      } else if (evt.type === 'tool_use') {
+        const callId = String(evt.part?.callID || '').trim();
+        if (callId) {
+          if (seenCallIds.has(callId)) continue;
+          seenCallIds.add(callId);
+          if (seenCallIds.size > 512) seenCallIds.clear();
+        }
+        const toolName = String(evt.part?.tool || evt.part?.name || 'unknown').trim().toLowerCase();
+        if (forbidSubagentSpawn && (toolName === 'actor' || toolName === 'task')) {
+          return `forbidden_subagent_spawn (${toolName})`;
+        }
+        if (maxSameToolLoop > 0) {
+          const inp = evt.part?.state?.input ?? evt.part?.input ?? {};
+          let inpKey = '';
+          try { inpKey = JSON.stringify(inp).slice(0, 200); } catch { inpKey = ''; }
+          const key = `${toolName}:${inpKey}`;
+          const next = (toolCounts.get(key) || 0) + 1;
+          toolCounts.set(key, next);
+          if (next >= maxSameToolLoop) {
+            return `repeated_tool_loop (${toolName} x${next})`;
+          }
+        }
+      }
+    }
+    if (lineBuffer.length > 65536) lineBuffer = lineBuffer.slice(-8192);
+    return '';
+  };
+}
+
+function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INSPECTOR_TIMEOUT_MS, loopGuard = null } = {}) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
     let settled = false;
+    let guardTriggered = false;
     const finish = (res) => {
       if (settled) return;
       settled = true;
       resolve(res);
     };
+    const killTree = (reasonText, exitCode) => {
+      if (process.platform === 'win32' && child.pid) {
+        execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 4000 }, () => {
+          finish({ ok: false, stdout, stderr: reasonText, exitCode });
+        });
+      } else {
+        try { child.kill('SIGTERM'); } catch { /* ignore kill error */ }
+        finish({ ok: false, stdout, stderr: reasonText, exitCode });
+      }
+    };
+    const checkLoop = createNdjsonLoopGuard(loopGuard);
     const child = spawn(cmd, args, {
       cwd: cwd || undefined,
       env: cleanChildEnv(),
@@ -274,16 +347,19 @@ function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INS
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     const timer = setTimeout(() => {
-      if (process.platform === 'win32' && child.pid) {
-        execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 4000 }, () => {
-          finish({ ok: false, stdout, stderr: stderr ? `TIMEOUT: ${stderr.slice(0, 120)}` : 'TIMEOUT', exitCode: 124 });
-        });
-      } else {
-        try { child.kill('SIGTERM'); } catch { /* ignore kill error */ }
-        finish({ ok: false, stdout, stderr: stderr ? `TIMEOUT: ${stderr.slice(0, 120)}` : 'TIMEOUT', exitCode: 124 });
-      }
+      killTree(stderr ? `TIMEOUT: ${stderr.slice(0, 120)}` : 'TIMEOUT', 124);
     }, timeoutMs);
-    child.stdout?.on('data', (chunk) => { if (stdout.length < 262144) stdout += String(chunk); });
+    child.stdout?.on('data', (chunk) => {
+      if (stdout.length < 262144) stdout += String(chunk);
+      if (!guardTriggered && checkLoop) {
+        const tripReason = checkLoop(chunk);
+        if (tripReason) {
+          guardTriggered = true;
+          clearTimeout(timer);
+          killTree(`LOOP_GUARD: ${tripReason}`, 125);
+        }
+      }
+    });
     child.stderr?.on('data', (chunk) => { if (stderr.length < 65536) stderr += String(chunk); });
     child.stdin?.on('error', (err) => {
       if (err?.code !== 'EPIPE' && !stderr) stderr = err?.message || 'STDIN_ERROR';
@@ -303,8 +379,8 @@ function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INS
 
 export async function defaultCliExecutor(inv, { cwd = '', timeoutMs = DEFAULT_INSPECTOR_TIMEOUT_MS } = {}) {
   const resolved = resolveWindowsCliInvocation(inv.cmd, inv.args);
-  if (inv.closeStdin || inv.stdin || process.platform === 'win32') {
-    return runWithStdin(resolved.cmd, resolved.args, { stdin: inv.stdin || '', cwd, timeoutMs });
+  if (inv.closeStdin || inv.stdin || inv.loopGuard || process.platform === 'win32') {
+    return runWithStdin(resolved.cmd, resolved.args, { stdin: inv.stdin || '', cwd, timeoutMs, loopGuard: inv.loopGuard || null });
   }
   try {
     const res = await execFileAsync(resolved.cmd, resolved.args, {

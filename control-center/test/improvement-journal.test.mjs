@@ -17,11 +17,13 @@ import {
 import { ImprovementJournalStore } from '../src/core/improvement-journal-store.mjs';
 import {
   buildInspectorInvocation,
+  defaultCliExecutor,
   DEFAULT_INSPECTOR_TIMEOUT_MS,
   extractInspectorVerdict,
   resolveWindowsCliInvocation,
   runBlindTribunal,
 } from '../src/core/improvement-inspector-runner.mjs';
+import { runFleetPrompt } from '../src/core/fleet-prompt-runner.mjs';
 import { resolveToolAuthClass } from '../src/core/tool-auth-policy.mjs';
 import { createImprovementJournalModule, readNightlyScheduleStatus } from '../src/modules/improvement-journal.mjs';
 import { handleImprovementJournalAction, renderImprovementJournalView } from '../src/ui/views/improvement-journal-view.mjs';
@@ -584,4 +586,65 @@ test('T-558: commercial update rolls back on readback failure', async () => {
     store.close();
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test('T-563: MiMo invocation sets loopGuard & defaultCliExecutor kills runaway NDJSON loops/spawns/steps', async () => {
+  const inv = buildInspectorInvocation({ id: 'mimo', model: 'xiaomi/mimo-v2.6-flash' }, 'ping');
+  assert.equal(inv.closeStdin, true);
+  assert.ok(inv.args.includes('--agent') && inv.args.includes('plan'));
+  assert.deepEqual(inv.loopGuard, { maxSteps: 8, maxSameToolLoop: 4, forbidSubagentSpawn: true });
+
+  const makeEmitter = (lines) => ({
+    cmd: process.execPath,
+    args: ['-e', `const lines = ${JSON.stringify(lines)}; for (const l of lines) process.stdout.write(JSON.stringify(l) + '\\n'); setTimeout(() => {}, 15000);`],
+    stdin: '',
+    closeStdin: true,
+    loopGuard: inv.loopGuard,
+  });
+
+  // 0. Duplicate callID echoes from mimo.exe 0.1.18 must count as 1 call (never false-positive loop guard)
+  const echoRes = await defaultCliExecutor({
+    cmd: process.execPath,
+    args: ['-e', `for (let i = 0; i < 6; i++) process.stdout.write(JSON.stringify({ type: 'tool_use', part: { callID: 'call_same_1', tool: 'glob', state: { input: { pattern: '*.mjs' } } } }) + '\\n');`],
+    stdin: '',
+    closeStdin: true,
+    loopGuard: inv.loopGuard,
+  }, { timeoutMs: 12000 });
+  assert.equal(echoRes.ok, true);
+  assert.equal(echoRes.exitCode, 0);
+
+  // 1. Repeated identical tool_use loop (4x distinct callIDs) -> killed immediately with exitCode 125
+  const t0 = Date.now();
+  const loopRes = await defaultCliExecutor(makeEmitter(Array.from({ length: 5 }, (_, idx) => ({
+    type: 'tool_use', part: { callID: `call_dup_${idx}`, tool: 'grep', state: { input: { path: 'orchestrator/src', pattern: 'foo' } } },
+  }))), { timeoutMs: 12000 });
+  assert.equal(loopRes.ok, false);
+  assert.equal(loopRes.exitCode, 125);
+  assert.match(loopRes.stderr, /LOOP_GUARD:.*repeated_tool_loop/);
+  assert.ok(Date.now() - t0 < 5000, 'Loop guard must kill child well before timeout');
+
+  // 2. Recursive subagent spawn (actor) -> killed immediately with exitCode 125
+  const actorRes = await defaultCliExecutor(makeEmitter([
+    { type: 'tool_use', part: { tool: 'actor', state: { input: { operation: { action: 'spawn' } } } } },
+  ]), { timeoutMs: 12000 });
+  assert.equal(actorRes.ok, false);
+  assert.equal(actorRes.exitCode, 125);
+  assert.match(actorRes.stderr, /LOOP_GUARD:.*forbidden_subagent_spawn/);
+
+  // 3. Exceeding maxSteps (step_finish x8) -> killed immediately with exitCode 125
+  const stepsRes = await defaultCliExecutor(makeEmitter(Array.from({ length: 9 }, () => ({
+    type: 'step_finish', part: { reason: 'tool-calls' },
+  }))), { timeoutMs: 12000 });
+  assert.equal(stepsRes.ok, false);
+  assert.equal(stepsRes.exitCode, 125);
+  assert.match(stepsRes.stderr, /LOOP_GUARD:.*max_steps_exceeded/);
+
+  // 4. runFleetPrompt maps exitCode 125 to CLI_LOOP_GUARD
+  const fleetRes = await runFleetPrompt({
+    providerId: 'xiaomi-mimo',
+    prompt: 'audit orchestrator/src/',
+    cliExecutor: async () => ({ ok: false, stdout: '', stderr: 'LOOP_GUARD: forbidden_subagent_spawn (actor)', exitCode: 125 }),
+  });
+  assert.equal(fleetRes.ok, false);
+  assert.equal(fleetRes.errorCode, 'CLI_LOOP_GUARD');
 });
