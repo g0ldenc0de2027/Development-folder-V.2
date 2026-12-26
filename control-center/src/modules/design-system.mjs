@@ -24,6 +24,11 @@ import {
   recordLookEntry,
   resolveDefaultLookLedgerPath,
 } from '../../design-system/look-ledger.mjs';
+import {
+  discoverLocalCdpBrowser,
+  runBlindFinishReview,
+  runCdpVisualGate,
+} from '../../design-system/cdp-visual-gate.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DS_ROOT = path.resolve(THIS_DIR, '..', '..', 'design-system');
@@ -80,6 +85,9 @@ export function createDesignSystemModule() {
                 'get_context_slice',
                 'get_studio_v3_status',
                 'record_look_ledger',
+                'get_visual_gate_v2_status',
+                'run_visual_gate_v2',
+                'run_blind_finish_review',
               ],
             },
             findingId: { type: 'string', pattern: FINDING_ID.source, maxLength: 64 },
@@ -100,6 +108,12 @@ export function createDesignSystemModule() {
             copyRole: { type: 'string', enum: ['hero', 'headline', 'cta', 'body'] },
             fontFamily: { type: 'string', maxLength: 80 },
             maxTokens: { type: 'integer', minimum: 80, maximum: 2000 },
+            htmlSnippet: { type: 'string', maxLength: 65536 },
+            targetUrl: { type: 'string', maxLength: 512 },
+            matrixMode: { type: 'string', enum: ['quick', 'full8'] },
+            visualReport: { type: 'object', additionalProperties: true },
+            reviewerProvider: { type: 'string', enum: ['workbuddy', 'codex', 'kimi', 'deepseek', 'zcode', 'qoder', 'mimo'] },
+            reviewerRole: { type: 'string', enum: ['finish-reviewer', 'motion-reviewer'] },
             layer: { type: 'string', enum: ['primitive', 'semantic', 'component'] },
             category: { type: 'string', enum: ['foundation', 'input', 'feedback', 'navigation', 'data', 'ai-native'] },
             maturity: { type: 'string', enum: ['draft', 'experimental', 'candidate', 'stable', 'deprecated'] },
@@ -322,6 +336,45 @@ export function createDesignSystemModule() {
             return { action, doesNotDo: DOES_NOT_DO, ...saved };
           }
 
+          if (action === 'get_visual_gate_v2_status') {
+            const browser = discoverLocalCdpBrowser();
+            return {
+              action,
+              doesNotDo: DOES_NOT_DO,
+              ok: true,
+              cdpVisualGate: {
+                browserFound: browser.found,
+                browserName: browser.name,
+                widthsQuick: 3,
+                widthsFull: 8,
+              },
+            };
+          }
+
+          if (action === 'run_visual_gate_v2') {
+            const report = await runCdpVisualGate({
+              html: args?.htmlSnippet || '',
+              url: args?.targetUrl || '',
+              matrixMode: args?.matrixMode || 'quick',
+              surfaceMode: args?.surfaceMode || 'persuade',
+              modality: args?.modality || 'website',
+            });
+            return { action, doesNotDo: DOES_NOT_DO, ...report };
+          }
+
+          if (action === 'run_blind_finish_review') {
+            const review = await runBlindFinishReview({
+              visualReport: args?.visualReport,
+              providerId: args?.reviewerProvider || 'workbuddy',
+              role: args?.reviewerRole || 'finish-reviewer',
+              surfaceMode: args?.surfaceMode || 'persuade',
+              modality: args?.modality || 'website',
+              cwd: ctx?.roots?.v2Root || '',
+              pluginRoot: ctx?.roots?.pluginRoot || '',
+            });
+            return { action, doesNotDo: DOES_NOT_DO, ...review };
+          }
+
           throw new Error(`UNSUPPORTED_DESIGN_SYSTEM_ACTION:${action}`);
         },
       },
@@ -409,6 +462,7 @@ export function createDesignSystemModule() {
         lookLedger = { total: 0, entries: [], ok: false };
       }
       const mediaRuntime = probeLocalMediaRuntime();
+      const cdpBrowser = discoverLocalCdpBrowser();
       const studioV3 = {
         modalities: STUDIO_MODALITIES,
         surfaceModes: SURFACE_MODES,
@@ -419,6 +473,12 @@ export function createDesignSystemModule() {
         lookLedgerError,
         recentLooks: lookLedger.entries || [],
         mediaProviders: mediaRuntime.providers,
+        cdpVisualGate: {
+          browserFound: cdpBrowser.found,
+          browserName: cdpBrowser.name,
+          widthsQuick: 3,
+          widthsFull: 8,
+        },
       };
       return {
         descriptor: {

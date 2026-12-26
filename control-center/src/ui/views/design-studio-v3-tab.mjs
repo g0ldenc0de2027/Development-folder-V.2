@@ -55,6 +55,12 @@ export function renderStudioV3Subtab(ds, state) {
   const recentLooks = v3.recentLooks || [];
   const ledgerErr = v3.lookLedgerError || '';
   const undoAvailable = Boolean(state.dsV3UndoPatch && activeDna);
+  const cdpInfo = v3.cdpVisualGate || { browserFound: false, browserName: 'none', widthsQuick: 3, widthsFull: 8 };
+  const vgHtml = state.dsV3VgHtml || '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;font-family:sans-serif;font-size:16px}main{padding:24px}h1{font-size:44px;margin:0 0 12px}.btn-primary{display:inline-block;padding:12px 20px;min-height:44px;border:1px solid currentColor}.btn-primary:focus{outline:2px solid currentColor}</style></head><body><main><h1>Соберите бренд из одного кода</h1><p>Шесть форматов без шаблонов.</p><button class="btn-primary" type="button">Запустить проверку</button></main></body></html>';
+  const vgMatrix = state.dsV3VgMatrix || 'quick';
+  const vgReport = state.dsV3VgReport || null;
+  const vgBlind = state.dsV3BlindReview || null;
+  const vgReviewer = state.dsV3ReviewerProvider || 'workbuddy';
 
   return `
     <div class="panel">
@@ -167,9 +173,50 @@ export function renderStudioV3Subtab(ds, state) {
           </div>
         </div>
 
+        <div class="sub-box">
+          <strong>5. Живой Visual Gate v2 (Chrome/Edge CDP · 3/8 ширин · 25% тест · Hero-First · Слепой ревьюер)</strong>
+          <div class="inline-actions">
+            <span class="pill ${cdpInfo.browserFound ? 'pill-ok' : 'pill-warn'}">${cdpInfo.browserFound ? `CDP готов: ${esc(cdpInfo.browserName)}` : 'CDP браузер не найден'}</span>
+            <select class="select" id="ds-v3-vg-matrix" aria-label="Матрица ширин Visual Gate">
+              <option value="quick" ${vgMatrix === 'quick' ? 'selected' : ''}>Быстро (3 ширины)</option>
+              <option value="full8" ${vgMatrix === 'full8' ? 'selected' : ''}>Полная (8 ширин)</option>
+            </select>
+            <select class="select" id="ds-v3-reviewer-provider" aria-label="ИИ для слепого ревью">
+              ${['workbuddy', 'codex', 'kimi', 'deepseek', 'zcode', 'qoder', 'mimo'].map((p) => `<option value="${esc(p)}" ${vgReviewer === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
+            </select>
+            <button type="button" class="btn btn-sm" data-action="ds-v3-vg-preset" data-preset="clean">Чистый эталон</button>
+            <button type="button" class="btn btn-sm" data-action="ds-v3-vg-preset" data-preset="slop">Тест на слоп</button>
+            <button type="button" class="btn btn-sm btn-primary" data-action="ds-v3-run-vg">Запустить CDP-проверку</button>
+            <button type="button" class="btn btn-sm" data-action="ds-v3-blind-review" ${!vgReport ? 'disabled' : ''}>Слепой ревьюер</button>
+          </div>
+          <textarea class="input ds-snippet-box" id="ds-v3-vg-html" aria-label="HTML для живой CDP-проверки">${esc(vgHtml)}</textarea>
+          ${vgReport ? `
+            <div class="section-sub">
+              <strong>Вердикт CDP: <span class="pill ${vgReport.status === 'PASS' ? 'pill-ok' : vgReport.status === 'NOT_COVERED' ? 'pill-warn' : 'pill-danger'}">${esc(vgReport.status)}</span></strong>
+              ${vgReport.score !== undefined ? `· Оценка: ${fmtNum(vgReport.score)}/100 (${esc(vgReport.grade || '—')}) · Блокеры: ${fmtNum(vgReport.blockersCount || 0)} · Предупреждения: ${fmtNum(vgReport.warningsCount || 0)}` : ''}
+            </div>
+            ${vgReport.quarterHierarchy ? `<div class="section-sub">25% иерархия: <span class="mono">${esc(vgReport.quarterHierarchy.dominantSignal)}</span> (H1/body=${esc(vgReport.quarterHierarchy.ratio)}, медиа=${esc(vgReport.quarterHierarchy.foldCoveragePct)}%)</div>` : ''}
+            ${(vgReport.widthReports || []).length > 0 ? `
+              <div class="cards-grid-compact">
+                ${(vgReport.widthReports || []).map((wr) => `
+                  <div class="sub-box">
+                    <div class="section-sub"><strong>${fmtNum(wr.width)}px</strong> · ${wr.pass ? 'PASS' : 'FAIL'} · overflow +${fmtNum(wr.overflowPx || 0)}px</div>
+                  </div>
+                `).join('')}
+              </div>` : ''}
+            ${(vgReport.blockers || []).map((b) => `<div class="section-sub">[${esc(b.width || '')}px ${esc(b.id)}] ${esc(b.message)}</div>`).join('')}
+            ${vgReport.error ? `<div class="section-sub">Ошибка: ${esc(vgReport.error)}</div>` : ''}` : ''}
+          ${vgBlind ? `
+            <div class="sub-box">
+              <strong>Слепой ревьюер (${esc(vgBlind.providerId || '—')} · ${esc(vgBlind.role || 'finish-reviewer')}): <span class="pill ${vgBlind.verdict?.verdict === 'PASS' ? 'pill-ok' : 'pill-warn'}">${esc(vgBlind.verdict?.verdict || vgBlind.status)}</span></strong>
+              ${vgBlind.error ? `<div class="section-sub">${esc(vgBlind.error)}</div>` : ''}
+              ${(vgBlind.verdict?.improvements || []).map((line) => `<div class="section-sub">• ${esc(line)}</div>`).join('')}
+            </div>` : ''}
+        </div>
+
         ${recentLooks.length > 0 ? `
           <div class="sub-box">
-            <strong>5. Последние закреплённые решения (Look Ledger)</strong>
+            <strong>6. Последние закреплённые решения (Look Ledger)</strong>
             <div class="cards-grid-compact">
               ${recentLooks.map((entry) => `
                 <div class="sub-box">
