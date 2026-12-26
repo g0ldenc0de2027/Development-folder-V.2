@@ -71,8 +71,8 @@ function serializeFileMutation(filePath, fn) {
               let ownerState = 'UNKNOWN';
               try {
                 const rawOwner = fs.readFileSync(lockPath, 'utf8').trim();
-                const ownerPid = Number.parseInt(rawOwner.split(':')[0], 10);
-                if (Number.isInteger(ownerPid) && ownerPid > 0) {
+                const ownerPid = Number(/^([1-9]\d*)(?::\d+)?$/.exec(rawOwner)?.[1]);
+                if (Number.isSafeInteger(ownerPid) && ownerPid > 0 && ownerPid <= 0x7fffffff) {
                   try {
                     process.kill(ownerPid, 0);
                     ownerState = 'ALIVE';
@@ -758,7 +758,7 @@ export class LocalCasCache {
     return sha256Hex(`${prefixHash}::${action}::${serialized}`);
   }
 
-  async get({ key, providerId = 'global', usdPer1MTokens = 2.0, nowMs = Date.now() } = {}) {
+  async get({ key, providerId = 'global', usdPer1MTokens = 2.0, resolveInputRate, nowMs = Date.now() } = {}) {
     const out = await serializeFileMutation(this.cacheFilePath || 'cas-mem', async () => {
       const data = await this._load(nowMs);
       const idx = data.entries.findIndex((e) => e.key === key);
@@ -782,16 +782,18 @@ export class LocalCasCache {
       }
       return { hit: false, value: null, tokensSaved: 0 };
     }
-    const usdSaved = (out.tokensSaved * Math.max(0, Number(usdPer1MTokens) || 0)) / 1_000_000;
+    const hitProvider = out.entry.providerId && out.entry.providerId !== 'global' ? out.entry.providerId : providerId;
+    const rate = await resolveInputRate?.(hitProvider);
+    const usdSaved = (out.tokensSaved * Math.max(0, Number(rate?.inputPer1M ?? usdPer1MTokens) || 0)) / 1_000_000;
     if (this.store) {
       await recordLocalCacheSaving(this.store, {
-        providerId: out.entry.providerId || providerId,
+        providerId: hitProvider,
         kind: 'cas_hit',
         tokensSaved: out.tokensSaved,
         usdSaved,
       });
     }
-    return { hit: true, value: out.value, tokensSaved: out.tokensSaved, entry: out.entry };
+    return { hit: true, value: out.value, tokensSaved: out.tokensSaved, entry: out.entry, usdSaved, ...rate };
   }
 
   async put({ key, value, providerId = 'global', tokens = null, ttlMs = this.ttlMs, nowMs = Date.now() } = {}) {

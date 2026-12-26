@@ -20,7 +20,7 @@ const SS = 'section-sub',
   },
   flt = (ts, c, q) => { const k = String(q || '').trim().toLowerCase(); return ts.filter((t) => (c === 'all' || t.category === c) && (!k || `${t.name} ${t.titleRu || ''} ${t.descriptionRu || ''}`.toLowerCase().includes(k))); },
   fld = (tn, f, vs) => {
-    const id = `dfm-${tn}-${f.key}`, v = Object.hasOwn(vs, f.key) ? vs[f.key] : f.defaultValue ?? '', da = `${at('id', id)}${at('data-f', f.key)}`;
+    const id = `dfm-${tn}-${f.key}`, v = Object.hasOwn(vs, f.key) ? vs[f.key] : f.defaultValue ?? '', da = `${at('id', id)}${at('data-f', f.key)}${at('data-tool', tn)}`;
     if (f.type === 'boolean') return `<label class="df-row-gap"${at('for', id)}><input type="checkbox"${da}${v === true || v === 'true' ? ' checked' : ''}/>${esc(f.labelRu)}</label>`;
     const ph = at('placeholder', f.placeholder || ''), el = f.type === 'select'
       ? `<select class="select"${da}>${(f.options || []).map((o) => opt(o, o || '—', String(v) === String(o))).join('')}</select>`
@@ -30,7 +30,32 @@ const SS = 'section-sub',
     return dv('df-stack-sm', `<label class="${SS}"${at('for', id)}>${esc(f.labelRu)}${f.required ? '*' : ''}</label>${el}`);
   };
 
+const boundMcpStates = new WeakSet();
+
+export function syncDfStudioMcpField(state, target) {
+  if (!state || !target) return false;
+  const ui = (state.dfMcp = state.dfMcp || {});
+  if (target.id === 'dfmcp-search') { ui.query = target.value; return true; }
+  if (target.id === 'dfmcp-target') { ui.targetId = target.value; return true; }
+  const key = target.dataset?.f;
+  const toolName = target.dataset?.tool;
+  if (!key || !toolName) return false;
+  const pb = (ui.paramsByTool = ui.paramsByTool || {});
+  const toolParams = (pb[toolName] = pb[toolName] || {});
+  toolParams[key] = target.type === 'checkbox' ? !!target.checked : target.value;
+  return true;
+}
+
+function ensureDfStudioMcpInputBinding(state) {
+  if (typeof document === 'undefined' || !state || typeof state !== 'object' || boundMcpStates.has(state)) return;
+  boundMcpStates.add(state);
+  const onFieldEvent = (ev) => syncDfStudioMcpField(state, ev.target);
+  document.addEventListener('input', onFieldEvent);
+  document.addEventListener('change', onFieldEvent);
+}
+
 export function renderDfStudioMcpPanel(state = {}) {
+  ensureDfStudioMcpInputBinding(state);
   const u = st(state), ts = state?.dashboard?.summaries?.['spec-gate-security']?.targets || [];
   const tgt = state.dfMcp?.targetId || state.selectedEngTarget || ts[0]?.id || 'v2:main';
   const list = flt(u.tools, u.cat, u.q), cur = u.tools.find((t) => t.name === u.sel) || list[0] || u.tools[0], cnt = {};
@@ -49,10 +74,11 @@ export function renderDfStudioMcpPanel(state = {}) {
   }
   const hist = u.hist.length ? dv(RW, u.hist.slice(0, 5).map((h) => bt('select', `${esc(h.tool)}·${h.ok ? 'OK' : '!'}`, 'mono', at('data-tool', h.tool))).join('')) : '';
   const opts = ts.map((t) => opt(t.id, t.label, t.id === tgt)).join('') || opt('v2:main', 'V.2', true);
-  return `<section class="panel" data-df-studio-mcp="v1" role="region" aria-label="DF Studio MCP Cockpit">${dv('panel-head', dv('panel-title df-inline-ico', `${ic('terminal', 14)}DF Studio MCP Cockpit`) + dv(RW, p(u.total, 'pill-info mono') + sr('dfmcp-target', 'Проект') + `<select class="select" id="dfmcp-target">${opts}</select>` + bt('load', ic('refresh'), '', ` aria-label="Обновить"${dis}`) + bt('reset', 'Сброс', '', dis)))}${dv('panel-body df-stack-sm', `<div class="${RW}" role="group" aria-label="Категории">${cats}</div>${dv('df-row-gap', `${sr('dfmcp-search', 'Поиск')}<input class="input df-flex-input" id="dfmcp-search"${at('value', u.q)} placeholder="Поиск"/>${bt('apply-search', ic('search'), '', ' aria-label="Найти"')}`)}${dv('split-2', `<div class="df-stack-sm dfmcp-list" role="listbox" aria-label="df-studio">${rows}</div>${det}`)}${hist}`)}</section>`;
+  return `<section class="panel" data-df-studio-mcp="v1" role="region" aria-label="DF Studio MCP Cockpit">${dv('panel-head', dv('panel-title df-inline-ico', `${ic('terminal', 14)}DF Studio MCP Cockpit`) + dv(RW, p(u.total, 'pill-info mono') + sr('dfmcp-target', 'Проект') + `<select class="select" id="dfmcp-target">${opts}</select>` + bt('load', ic('refresh'), '', ` aria-label="Обновить"${dis}`) + bt('reset', 'Сброс', '', dis)))}${dv('panel-body df-stack-sm', `<div class="${RW}" role="group" aria-label="Категории">${cats}</div>${dv('df-row-gap', `${sr('dfmcp-search', 'Поиск')}<input class="input df-flex-input" id="dfmcp-search"${at('value', u.q)} placeholder="Поиск"/>${bt('apply-search', ic('search'), '', ' aria-label="Найти"')}`)}${dv('split-2', `<div class="df-stack-sm dfmcp-list" role="group" aria-label="df-studio">${rows}</div>${det}`)}${hist}`)}</section>`;
 }
 
 export async function handleDfStudioMcpAction(action, el, { state, transport, render, addToast } = {}) {
+  ensureDfStudioMcpInputBinding(state);
   const ui = (state.dfMcp = state.dfMcp || {}), pb = (ui.paramsByTool = ui.paramsByTool || {}), u = st(state);
   if (typeof document !== 'undefined') {
     const q = document.getElementById('dfmcp-search'), t = document.getElementById('dfmcp-target');

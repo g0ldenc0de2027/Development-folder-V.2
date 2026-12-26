@@ -339,7 +339,8 @@ test('T-532 polish: config persistence, confirmModal priority, XSS escape, repo 
   assert.match(dlg, /aidlg-delete-thread/);
 
   // 6. Static checks for modal Escape/close-modal/hasOpenModal/hasOpenFormModal wiring
-  const appJs = await fs.readFile(path.join(CC_ROOT, 'src', 'ui', 'app.mjs'), 'utf8');
+  const appJs = await fs.readFile(path.join(CC_ROOT, 'src', 'ui', 'app.mjs'), 'utf8')
+    + '\n' + await fs.readFile(path.join(CC_ROOT, 'src', 'ui', 'app-helpers.mjs'), 'utf8');
   const clickJs = await fs.readFile(path.join(CC_ROOT, 'src', 'ui', 'views', 'app-click-handler.mjs'), 'utf8');
   assert.match(clickJs, /state\.workspaceModalOpen = false; state\.quotaModalProviderId = '';/);
   assert.match(clickJs, /if \(state\.confirmModal\) \{ state\.confirmModal = null; return render\(\); \}/);

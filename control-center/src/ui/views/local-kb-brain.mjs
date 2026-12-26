@@ -1,4 +1,5 @@
 import { esc, fmtNum } from '../components.mjs';
+import { dfIcon } from '../df-icons.mjs';
 
 const KIND_LABELS = Object.freeze({
   'mental-model': 'Модель', decision: 'ADR', lesson: 'Урок', reference: 'Справка',
@@ -22,7 +23,7 @@ function renderReader(r, loading, err) {
     : '';
   return `<div class="panel u-mt-3" data-kb-reader="open" data-trust="untrusted">
 <div class="panel-head"><div><div class="panel-title">${esc(rec.title)}</div><div class="section-sub mono">${esc(rec.id)} · ${esc(kLabel(rec.kind))} · ${esc(rec.path)}${rec.contentSha256 ? ` · ${esc(String(rec.contentSha256).slice(0, 10))}` : ''}</div></div>
-<div class="inline-actions">${freshPill(rec.freshnessStatus)}<span class="pill">untrusted</span><button class="btn btn-sm" data-action="kb-local-promote-fill" data-record-id="${esc(rec.id)}">↗ Promote</button><button class="btn btn-sm" data-action="kb-local-reader-close">✕</button></div></div>
+<div class="inline-actions">${freshPill(rec.freshnessStatus)}<span class="pill">untrusted</span><button class="btn btn-sm" data-action="kb-local-promote-fill" data-record-id="${esc(rec.id)}">↗ Promote</button><button class="btn btn-sm" data-action="kb-local-reader-close" aria-label="Закрыть">${dfIcon('close', { size: 12 })}</button></div></div>
 <div class="panel-body">${clashHtml}${ents.length ? `<div class="inline-actions u-wrap u-gap-2 u-mb-2">${entityChips(ents)}</div>` : ''}
 ${rels.length ? `<div class="section-sub mono u-mb-2">${rels.map((x) => `${esc(x.from)} —[${esc(x.rel)}]→ ${esc(x.to)}`).join('<br />')}</div>` : ''}
 ${backlinks.length ? `<div class="inline-actions u-wrap u-gap-2 u-mb-2"><span class="kpi-label">Backlinks:</span>${backlinks.slice(0, 12).map((b) => `<button class="btn btn-sm" data-action="kb-local-read" data-record-id="${esc(b.id)}" title="${esc(`${b.title}${b.idfScore ? ` · IDF ${b.idfScore}` : ''}${b.sharedFiles?.length ? ` · файлы: ${b.sharedFiles.join(', ')}` : ''}`)}">${b.derivedFrom ? '★ ' : ''}${esc(b.id)}</button>`).join('')}</div>` : ''}

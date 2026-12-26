@@ -70,7 +70,10 @@ export function computeSubscriptionExpiry(expiresAt, { warnDays = 7, critDays = 
   if (diffMs <= 0) subscriptionStatus = 'expired';
   else if (daysUntilExpiry <= cDays) subscriptionStatus = 'crit';
   else if (daysUntilExpiry <= wDays) subscriptionStatus = 'warn';
-  return { subscriptionExpiresAt: clean, daysUntilExpiry, subscriptionStatus };
+  const expiryLabel = diffMs > 0 && diffMs < 86_400_000
+    ? Math.ceil(diffMs / 3_600_000) + 'ч'
+    : daysUntilExpiry + 'д';
+  return { subscriptionExpiresAt: clean, daysUntilExpiry, subscriptionStatus, expiryLabel };
 }
 
 function resolveBottleneck(hourlyLimitPct, weeklyLimitPct) {
@@ -154,6 +157,7 @@ export function normalizeFleetAccount(raw) {
     plan,
     enabled,
     tokens,
+    cacheHitPercent: toSafeLimitPct(raw.cacheHitPercent),
     limitPct,
     hourlyLimitPct,
     weeklyLimitPct,
@@ -381,8 +385,8 @@ export function extractLiveProviderQuota(providerId, provObj = {}, nowMs = Date.
   if (q && (q.primary || q.secondary)) {
     const hourlyLimitPct = q.primary ? toSafeLimitPct(q.primary.remainingPercent) : null;
     const weeklyLimitPct = q.secondary ? toSafeLimitPct(q.secondary.remainingPercent) : null;
-    const hourlyResetIso = q.primary?.resetsAtIso || null;
-    const weeklyResetIso = q.secondary?.resetsAtIso || null;
+    const hourlyResetIso = toSafeDateIso(q.primary?.resetsAtIso) || toSafeDateIso(q.primary?.resetTime);
+    const weeklyResetIso = toSafeDateIso(q.secondary?.resetsAtIso) || toSafeDateIso(q.secondary?.resetTime);
     const bottleneckWindow = resolveBottleneck(hourlyLimitPct, weeklyLimitPct);
     const limitPct = computeEffectiveLimit(hourlyLimitPct, weeklyLimitPct, null);
     const parts = [];
@@ -410,7 +414,7 @@ export function extractLiveProviderQuota(providerId, provObj = {}, nowMs = Date.
     const gMin = geminiNums.length ? Math.min(...geminiNums) : null;
     const cMin = claudeNums.length ? Math.min(...claudeNums) : null;
     const low = toSafeLimitPct(q.lowestQuotaPercent ?? gMin ?? cMin);
-    const resetIso = gemini[0]?.resetTime || models[0]?.resetTime || null;
+    const resetIso = toSafeDateIso(q.resetsAtIso) || toSafeDateIso(gemini[0]?.resetsAtIso || models[0]?.resetsAtIso) || gemini[0]?.resetTime || models[0]?.resetTime || null;
     const inferred = inferWindowFromReset(low, resetIso, nowMs);
     const hourlyLimitPct = toSafeLimitPct(q.hourlyRemainingPercent) ?? inferred.hourlyLimitPct;
     const weeklyLimitPct = toSafeLimitPct(q.weeklyRemainingPercent) ?? inferred.weeklyLimitPct;
@@ -434,7 +438,7 @@ export function extractLiveProviderQuota(providerId, provObj = {}, nowMs = Date.
     const rem = q?.remainingPercent ?? q?.lowestQuotaPercent;
     if (rem !== undefined && rem !== null) {
       const limitPct = toSafeLimitPct(rem);
-      const resetIso = typeof q.resetTime === 'string' ? q.resetTime : null;
+      const resetIso = toSafeDateIso(q.resetsAtIso) || toSafeDateIso(q.resetTime);
       const inferred = inferWindowFromReset(limitPct, resetIso, nowMs);
       const hourlyLimitPct = toSafeLimitPct(q.hourlyRemainingPercent) ?? inferred.hourlyLimitPct;
       const weeklyLimitPct = toSafeLimitPct(q.weeklyRemainingPercent) ?? inferred.weeklyLimitPct;
@@ -454,7 +458,7 @@ export function extractLiveProviderQuota(providerId, provObj = {}, nowMs = Date.
 
   if (q && q.lowestQuotaPercent !== undefined && q.lowestQuotaPercent !== null) {
     const limitPct = toSafeLimitPct(q.lowestQuotaPercent);
-    const resetIso = typeof q.resetTime === 'string' ? q.resetTime : null;
+    const resetIso = toSafeDateIso(q.resetsAtIso) || toSafeDateIso(q.resetTime);
     const inferred = inferWindowFromReset(limitPct, resetIso, nowMs);
     const hourlyLimitPct = toSafeLimitPct(q.hourlyRemainingPercent) ?? inferred.hourlyLimitPct;
     const weeklyLimitPct = toSafeLimitPct(q.weeklyRemainingPercent) ?? inferred.weeklyLimitPct;
@@ -508,6 +512,7 @@ export function buildMultiAccountPoolSummary({
 } = {}) {
   const accounts = [];
   const providerAgg = new Map();
+  const explicitHits = new Map();
   const metaMap = normalizeProviderMetaMap(providerMeta);
   const expOpts = { warnDays: subWarnDays, critDays: subCritDays, nowMs };
 
@@ -564,6 +569,7 @@ export function buildMultiAccountPoolSummary({
       if (agg.daysUntilExpiry === null || (acc.daysUntilExpiry !== null && acc.daysUntilExpiry < agg.daysUntilExpiry)) {
         agg.subscriptionExpiresAt = acc.subscriptionExpiresAt;
         agg.daysUntilExpiry = acc.daysUntilExpiry;
+        agg.expiryLabel = acc.expiryLabel;
         agg.subscriptionStatus = acc.subscriptionStatus;
       }
     }
@@ -615,6 +621,7 @@ export function buildMultiAccountPoolSummary({
       weeklyResetIso,
       subscriptionExpiresAt: expiry.subscriptionExpiresAt,
       daysUntilExpiry: expiry.daysUntilExpiry,
+      expiryLabel: expiry.expiryLabel,
       subscriptionStatus: expiry.subscriptionStatus,
       subscriptionAutoRenew: Boolean(meta?.subscriptionAutoRenew),
     };
@@ -627,6 +634,8 @@ export function buildMultiAccountPoolSummary({
       agg.tokens[k] += tokens[k];
       const wk = wins[k] || {};
       const bd = agg.breakdownByPeriod[k];
+      const hit = toSafeLimitPct(wk.cacheHitPercent ?? pObj.cacheHitPercent);
+      if (hit !== null) explicitHits.set(bd, hit);
       bd.uncached += toSafeInt(wk.uncachedInputTokens);
       bd.cacheWrite += toSafeInt(wk.cacheWriteTokens);
       bd.cached += toSafeInt(wk.cachedInputTokens);
@@ -656,6 +665,7 @@ export function buildMultiAccountPoolSummary({
       accountName: acc.accountName || acc.label,
       subscriptionExpiresAt: expiry.subscriptionExpiresAt,
       daysUntilExpiry: expiry.daysUntilExpiry,
+      expiryLabel: expiry.expiryLabel,
       subscriptionStatus: expiry.subscriptionStatus,
       primary: false,
     };
@@ -665,10 +675,17 @@ export function buildMultiAccountPoolSummary({
     if (!acc.enabled) continue;
     agg.enabledAccountCount += 1;
     for (const k of TOKEN_KEYS) {
-      agg.tokens[k] += acc.tokens[k];
-      agg.breakdownByPeriod[k].uncached += acc.tokens[k];
+      const count = acc.tokens[k];
+      const cached = Math.round(count * (acc.cacheHitPercent ?? 0) / 100);
+      if (acc.cacheHitPercent !== null) explicitHits.set(agg.breakdownByPeriod[k], acc.cacheHitPercent);
+      agg.tokens[k] += count;
+      agg.breakdownByPeriod[k].uncached += count - cached;
+      agg.breakdownByPeriod[k].cached += cached;
+      if (k === 'today') {
+        agg.uncached += count - cached;
+        agg.cached += cached;
+      }
     }
-    agg.uncached += acc.tokens.today;
     if (acc.limitPct !== null) {
       agg._limitSum += acc.limitPct;
       agg._limitCount += 1;
@@ -690,13 +707,13 @@ export function buildMultiAccountPoolSummary({
 
   for (const [pid, agg] of providerAgg.entries()) {
     for (const k of TOKEN_KEYS) totals[k] += agg.tokens[k];
-    const promptDenom = agg.uncached + agg.cached;
-    agg.cacheHitPercent = promptDenom > 0 ? Math.round((agg.cached / promptDenom) * 1000) / 10 : 0;
     for (const k of TOKEN_KEYS) {
       const bd = agg.breakdownByPeriod[k];
       const denom = bd.uncached + bd.cached;
-      bd.cacheHitPercent = denom > 0 ? Math.round((bd.cached / denom) * 1000) / 10 : 0;
+      const explicit = agg.enabledAccountCount === 1 ? explicitHits.get(bd) : null;
+      bd.cacheHitPercent = explicit ?? (denom > 0 ? Math.round((bd.cached / denom) * 1000) / 10 : 0);
     }
+    agg.cacheHitPercent = agg.breakdownByPeriod.today.cacheHitPercent;
     agg.bottleneckWindow = resolveBottleneck(agg.hourlyRemainingPercent, agg.weeklyRemainingPercent);
     if (agg.bottleneckWindow === 'weekly' && agg.weeklyResetIso) {
       agg.resetIso = agg.weeklyResetIso;

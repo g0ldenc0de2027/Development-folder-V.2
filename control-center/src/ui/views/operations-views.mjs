@@ -325,8 +325,8 @@ export function renderGlobalSignalRibbon(d = {}, state = {}) {
       <div class="signal-strip">
         <button type="button" class="signal-pill signal-free" data-action="open-signals-drawer" data-tab="free" data-filter="all" title="Открыть полный список бесплатных ИИ (подключённые vs неподключённые)">
           <span>★ FREE ИИ:</span>
-          <span>🟢 ${esc(connectedCount)} раб.</span>
-          <span>· 🔴 ${esc(disconnectedCount)} не подкл.</span>
+          <span><span class="df-status-dot is-ok" aria-hidden="true"></span> ${esc(connectedCount)} раб.</span>
+          <span>· <span class="df-status-dot is-danger" aria-hidden="true"></span> ${esc(disconnectedCount)} не подкл.</span>
           <span>(★ ${esc(radar.freeCount)} мод.)</span>
         </button>
 
@@ -400,7 +400,7 @@ export function renderGlobalSignalsDrawer(d = {}, state = {}) {
           <div class="inline-actions">
             <button type="button" class="btn btn-sm ${tab === 'free' ? 'btn-primary' : ''}" data-action="switch-signals-drawer-tab" data-tab="free">★ Бесплатные ИИ (${esc(radar.connectedFreeAiCount)} / ${esc(radar.disconnectedFreeAiCount)})</button>
             <button type="button" class="btn btn-sm ${tab === 'alerts' ? 'btn-primary' : ''}" data-action="switch-signals-drawer-tab" data-tab="alerts">⚠ Алерты (${esc(alerts.length)})</button>
-            <button type="button" class="btn btn-sm" data-action="close-signals-drawer">✕ Закрыть</button>
+            <button type="button" class="btn btn-sm" data-action="close-signals-drawer" aria-label="Закрыть">${dfIcon('close', { size: 12 })} Закрыть</button>
           </div>
         </div>
         <div class="drawer-body">
@@ -688,7 +688,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
             ${cfg.enabled ? `${dfIcon('check-circle')} Вкл` : `${dfIcon('stop')} Выкл`}
           </button>
           <input type="checkbox" data-field="enabled" ${cfg.enabled ? 'checked' : ''} class="u-hidden" />
-          ${p.group === 'custom' ? `<button class="btn btn-sm btn-danger" data-action="remove-provider" data-provider="${esc(p.providerId)}">✕</button>` : ''}
+          ${p.group === 'custom' ? `<button class="btn btn-sm btn-danger" data-action="remove-provider" data-provider="${esc(p.providerId)}" aria-label="Удалить провайдера">${dfIcon('close', { size: 12 })}</button>` : ''}
         </div>
       </div>
 

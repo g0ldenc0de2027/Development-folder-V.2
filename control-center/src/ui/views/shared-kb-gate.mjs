@@ -1,4 +1,5 @@
 import { esc, fmtNum } from '../components.mjs';
+import { dfIcon } from '../df-icons.mjs';
 
 const REASON_LABELS = {
   KB_ROOT_NOT_CONFIGURED: 'Путь к общей БЗ ещё не задан.',
@@ -88,7 +89,7 @@ export function renderSharedKbGateModal(state = {}) {
             <strong id="shared-kb-gate-title">◈ Подключение переносной общей Базы знаний</strong>
             ${formatSharedKbStatusPill(sh.vaultStatus)}
           </div>
-          <button type="button" class="btn btn-sm" data-action="shared-kb-dismiss" aria-label="Продолжить без общей БЗ">✕</button>
+          <button type="button" class="btn btn-sm" data-action="shared-kb-dismiss" aria-label="Продолжить без общей БЗ">${dfIcon('close', { size: 12 })}</button>
         </div>
         <div class="modal-body">
           ${!isConnected && reasonText ? `<div class="section-sub u-mb-2">${esc(reasonText)}</div>` : ''}

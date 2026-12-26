@@ -303,7 +303,8 @@ test('T-550: honest UI/backend failures (doctor missing kbRoot/scripts, spec dow
   assert.equal(insp.errorCode, 'NO_INSPECTORS_AVAILABLE');
   assert.equal(insp.availableInspectorsCount, 0);
 
-  const handlerSrc = await fs.readFile(path.resolve('src/ui/views/app-click-handler.mjs'), 'utf8');
+  const handlerSrc = await fs.readFile(path.resolve('src/ui/views/app-click-handler.mjs'), 'utf8')
+    + '\n' + await fs.readFile(path.resolve('src/ui/views/app-click-misc.mjs'), 'utf8');
   assert.ok(handlerSrc.includes("return tr(res, 'Остановлен',"));
   assert.ok(handlerSrc.includes("tr(res, 'Все остановлены',"));
   assert.ok(handlerSrc.includes("return tr(res, `Бэкап: ${btn.dataset.cmd}`,"));
@@ -378,7 +379,8 @@ test('T-554: app_approve_pr confirmed-write, SHA mismatch, list_catalog bridgeRe
   assert.ok(!emptyModal.includes('114'));
   assert.ok(!emptyModal.includes('ai-agent-workbench'));
 
-  const handlerSrc = await fs.readFile(path.resolve('src/ui/views/app-click-handler.mjs'), 'utf8');
+  const handlerSrc = await fs.readFile(path.resolve('src/ui/views/app-click-handler.mjs'), 'utf8')
+    + '\n' + await fs.readFile(path.resolve('src/ui/views/app-click-misc.mjs'), 'utf8');
   assert.ok(handlerSrc.includes("'gpt-6.3-astra'"));
   assert.ok(!handlerSrc.includes('lintRes?.compiled?.lint?.score ?? 100'));
 
@@ -402,4 +404,56 @@ test('T-554: app_approve_pr confirmed-write, SHA mismatch, list_catalog bridgeRe
   assert.equal(compRes.ok, true);
   assert.equal(compRes.inputPer1M, 5.0);
   assert.equal(compRes.rateSource, 'custom_override');
+});
+
+test('T-559: Token Craft preserves UTC and supports local day boundaries', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { summarizeTokenCraftDb } = await import('../src/core/token-craft-telemetry.mjs');
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('CREATE TABLE ccr_entries(id, command, content_type, exit_code, raw_bytes, compact_bytes, raw_tokens, compact_tokens, created_at)');
+  const now = Date.parse('2026-06-10T23:30:00Z');
+  t.mock.method(Date, 'now', () => now);
+  assert.equal(summarizeTokenCraftDb(db).periodStartsUtc.today, '2026-06-10T00:00:00.000Z');
+  const local = new Date(now);
+  const start = new Date(local.getFullYear(), local.getMonth(), local.getDate());
+  assert.equal(summarizeTokenCraftDb(db, { dayBoundary: 'local' }).periodStartsUtc.today, start.toISOString());
+});
+
+test('T-559: CAS and compression use the model rate including explicit zero', async (t) => {
+  const { createUsageEconomicsModule } = await import('../src/modules/usage-economics.mjs');
+  const { ModuleRegistry } = await import('../src/modules/registry.mjs');
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-rate-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const store = { roots: { dataDir }, readControlConfig: async () => ({
+    agents: { demo: { model: 'paid' } },
+    customPricing: { 'demo:paid': { inputPer1M: 7 }, 'demo:free': { inputPer1M: 0 } },
+  }) };
+  const registry = new ModuleRegistry([createUsageEconomicsModule()]);
+  const run = (args) => registry.invokeTool('app_cache_engine_action', { ...args, _appToken: 'local' }, { store, sessionToken: 'local' });
+  await run({ action: 'cas_put', providerId: 'demo', key: 'k', value: 'v', tokens: 1000 });
+  const hit = await run({ action: 'cas_get', key: 'k' });
+  assert.equal(hit.usdSaved, 0.007);
+  const free = await run({ action: 'compress_output', providerId: 'demo', modelId: 'free', rawText: 'ok\n'.repeat(500) });
+  assert.equal(free.inputPer1M, 0);
+  assert.equal(free.usdSaved, 0);
+});
+
+test('T-559: malformed aged owner remains UNKNOWN, only ESRCH reclaims a valid PID', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-owner-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
+  const cas = new LocalCasCache({ store: { roots: { dataDir } } });
+  const lock = cas.cacheFilePath + '.lock';
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => (now += 11000));
+  const probe = t.mock.method(process, 'kill', () => { throw Object.assign(new Error(), { code: 'ESRCH' }); });
+  await fs.writeFile(lock, '123junk:1');
+  await fs.utimes(lock, 1, 1);
+  await assert.rejects(cas.put({ key: 'k' }), { code: 'ERR_CACHE_LOCK_TIMEOUT' });
+  assert.equal(probe.mock.callCount(), 0);
+  assert.equal(await fs.readFile(lock, 'utf8'), '123junk:1');
+  await fs.writeFile(lock, '123:1');
+  await fs.utimes(lock, 1, 1);
+  assert.equal((await cas.put({ key: 'k' })).ok, true);
+  assert.equal(probe.mock.callCount(), 1);
 });
