@@ -57,6 +57,16 @@ export function createWalValve({
     lastCheckpointMode,
   });
 
+  function checkpoint(mode) {
+    const sql = 'PRAGMA wal_checkpoint(' + mode + ');';
+    try {
+      const row = db?.prepare ? db.prepare(sql).get() : db?.exec?.(sql);
+      return { checkpointBusy: Boolean(row?.busy), checkpointedPages: row?.checkpointed ?? null, logPages: row?.log ?? null };
+    } catch (err) {
+      return { checkpointBusy: err.errcode === 5, checkpointedPages: null, logPages: null, checkpointError: err.message };
+    }
+  }
+
   const maybeCheckpoint = ({ force = false, afterBulkBackfill = false } = {}) => {
     const walBytes = inspectWalBytes();
     lastWalBytes = walBytes;
@@ -67,22 +77,22 @@ export function createWalValve({
       checkpoints += 1;
       truncateCheckpoints += 1;
       lastCheckpointMode = 'TRUNCATE';
-      try { db?.exec?.('PRAGMA wal_checkpoint(TRUNCATE);'); } catch {}
+      const result = checkpoint('TRUNCATE');
       const afterBytes = inspectWalBytes();
       sizeAtLastFullBackfill = afterBytes;
       lastWalBytes = afterBytes;
-      return { walBytes: afterBytes, deltaBytes, mode: 'TRUNCATE', backpressure: true, stats: getStats() };
+      return { ...result, walBytes: afterBytes, deltaBytes, mode: 'TRUNCATE', backpressure: true, stats: getStats() };
     }
 
     if (force || deltaBytes >= effectiveSoft) {
       checkpoints += 1;
       passiveCheckpoints += 1;
       lastCheckpointMode = 'PASSIVE';
-      try { db?.exec?.('PRAGMA wal_checkpoint(PASSIVE);'); } catch {}
+      const result = checkpoint('PASSIVE');
       const afterBytes = inspectWalBytes();
       if (afterBulkBackfill) sizeAtLastFullBackfill = afterBytes;
       lastWalBytes = afterBytes;
-      return { walBytes: afterBytes, deltaBytes, mode: 'PASSIVE', backpressure: false, stats: getStats() };
+      return { ...result, walBytes: afterBytes, deltaBytes, mode: 'PASSIVE', backpressure: false, stats: getStats() };
     }
 
     if (afterBulkBackfill) {
@@ -99,4 +109,18 @@ export function createWalValve({
 export function maybeCheckpointWal(db, dbPath, opts = {}) {
   const valve = createWalValve({ db, dbPath, ...opts });
   return valve.maybeCheckpoint(opts);
+}
+
+export function withImmediateTransaction(db, mutate) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = mutate();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch (rollbackError) {
+      if (!/no transaction is active/i.test(rollbackError.message)) throw rollbackError;
+    }
+    throw err;
+  }
 }

@@ -642,7 +642,7 @@ function pinnedRequest(urlObj, pinnedIp, { method, headers, body, signal, maxRes
           Object.entries(res.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(', ') : String(v ?? '')]),
         );
         if (REDIRECT_STATUSES.has(status)) {
-          res.resume();
+          res.destroy();
           if (!settled) {
             settled = true;
             resolve({ status, headers: headersOut, bodyBuffer: Buffer.alloc(0) });

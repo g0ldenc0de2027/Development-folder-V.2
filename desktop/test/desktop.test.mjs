@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
@@ -836,4 +837,86 @@ test('T-552: Desktop serves read-only improvement-journal and commercial-ideas, 
   assert.equal(paRes.readOnly, true);
   assert.equal(paRes.forecastsAvailable, false);
   assert.equal(paRes.action, 'sync');
+});
+
+function httpRequestWithHost({ port, hostHeader, urlPath = '/api/health', headers = {} }) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port,
+      path: urlPath,
+      method: 'GET',
+      headers: { host: hostHeader, ...headers },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+test('T-558: Desktop rejects non-loopback Host headers (DNS-rebinding guard) when allowLan=false and invalidates catalog cache', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desk-host-'));
+  const kbRoot = path.join(root, 'shared-kb');
+  await fs.mkdir(path.join(kbRoot, 'knowledge'), { recursive: true });
+  await fs.writeFile(path.join(kbRoot, '.kb-vault.json'), JSON.stringify({
+    schemaVersion: 1,
+    vaultRole: 'unified-kb-obsidian',
+    projectId: 'portfolio-kb',
+  }), 'utf8');
+  const catalogPath = path.join(kbRoot, 'knowledge', 'catalog.json');
+  await fs.writeFile(catalogPath, JSON.stringify({
+    schemaVersion: 2,
+    projectId: 'portfolio-kb',
+    records: [{ id: 'KB-1', title: 'Alpha guard', summary: 'first', status: 'accepted', classification: 'portfolio-general' }],
+  }), 'utf8');
+
+  const launchToken = 't558-launch-token-0123456789abcdef0123456789abcdef';
+  const srv = await createDesktopServer({ dataRoot: root, sharedKbRoot: kbRoot, port: 0, allowLan: false, launchToken });
+  await srv.listen();
+  t.after(async () => {
+    await srv.close();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const port = srv.server.address().port;
+  const auth = { authorization: `Bearer ${launchToken}` };
+
+  // Negative Host matrix (DNS-rebinding attempts)
+  for (const badHost of ['evil.com', '127.0.0.1.evil.com', 'localhost@evil.com', `localhost :${port}`, 'localhost:65536', 'localhost:0']) {
+    const res = await httpRequestWithHost({ port, hostHeader: badHost, urlPath: '/api/health', headers: auth });
+    assert.equal(res.status, 403, `Expected 403 for Host=${badHost}`);
+    const json = JSON.parse(res.body);
+    assert.equal(json.ok, false);
+    assert.equal(json.error, 'INVALID_HOST_HEADER');
+  }
+  const badLaunch = await httpRequestWithHost({ port, hostHeader: 'evil.com', urlPath: '/auth/launch?code=abc' });
+  assert.equal(badLaunch.status, 403);
+  assert.equal(JSON.parse(badLaunch.body).error, 'INVALID_HOST_HEADER');
+
+  // Positive loopback Host headers succeed
+  for (const goodHost of [`127.0.0.1:${port}`, `localhost:${port}`, `LOCALHOST:${port}`, '127.0.0.1', '[::1]']) {
+    const res = await httpRequestWithHost({ port, hostHeader: goodHost, urlPath: '/api/health', headers: auth });
+    assert.equal(res.status, 200, `Expected 200 for Host=${goodHost}`);
+  }
+
+  // Catalog cache invalidates when catalog.json changes (mtime/size)
+  const hit1 = await invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'Beta' }, dataRoot: root, sharedKbRoot: kbRoot });
+  assert.equal(hit1.ok, true);
+  assert.equal(hit1.payload.hits.length, 0);
+  await fs.writeFile(catalogPath, JSON.stringify({
+    schemaVersion: 2,
+    projectId: 'portfolio-kb',
+    records: [
+      { id: 'KB-1', title: 'Alpha guard', summary: 'first', status: 'accepted', classification: 'portfolio-general' },
+      { id: 'KB-2', title: 'Beta cache invalidation', summary: 'second', status: 'accepted', classification: 'portfolio-general' },
+    ],
+  }), 'utf8');
+  const future = new Date(Date.now() + 5000);
+  await fs.utimes(catalogPath, future, future);
+  const hit2 = await invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'Beta' }, dataRoot: root, sharedKbRoot: kbRoot });
+  assert.equal(hit2.ok, true);
+  assert.equal(hit2.payload.hits.length, 1);
+  assert.equal(hit2.payload.hits[0].id, 'KB-2');
 });

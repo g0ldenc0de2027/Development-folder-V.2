@@ -365,3 +365,17 @@ test('T-503 regressions: expanded IPv6/NAT64/6to4/multicast SSRF blocked, sensit
     await new Promise((r) => targetServer.close(r));
   }
 });
+
+test('T-558: rejected redirect closes an unfinished response', async (t) => {
+  let closed = false;
+  const server = http.createServer((req, res) => {
+    res.on('close', () => { closed = true; });
+    res.writeHead(302);
+    res.write('unfinished');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await assert.rejects(safeFetch('http://127.0.0.1:' + server.address().port, { allowLoopbackForTest: true }), /NO_LOCATION/);
+  for (let i = 0; !closed && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(closed, true);
+});

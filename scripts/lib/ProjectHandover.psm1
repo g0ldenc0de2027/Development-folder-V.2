@@ -712,9 +712,13 @@ function Export-HandoverGitSnapshotMetadata {
             $batch.inS.Flush()
 
             $lb = [Collections.Generic.List[byte]]::new()
+            $hdrTerminated = $false
             while (($b = $batch.outS.ReadByte()) -ge 0) {
-                if ($b -eq 10) { break }
+                if ($b -eq 10) { $hdrTerminated = $true; break }
                 $lb.Add([byte]$b)
+            }
+            if (-not $hdrTerminated) {
+                throw "HANDOVER_GIT_STREAM_TRUNCATED:$rel"
             }
             $hdr = $script:HandoverUtf8.GetString($lb.ToArray())
             $hdrParts = $hdr -split ' '
@@ -744,7 +748,13 @@ function Export-HandoverGitSnapshotMetadata {
             } finally {
                 $outFs.Dispose()
             }
-            $null = $batch.outS.ReadByte()
+            $trail = $batch.outS.ReadByte()
+            if ($trail -eq -1) {
+                throw "HANDOVER_GIT_STREAM_TRUNCATED:$rel"
+            }
+            if ($trail -ne 10) {
+                throw "HANDOVER_GIT_STREAM_DESYNC:$rel"
+            }
         }
     } finally {
         try { $batch.inS.Close() } catch {}
@@ -795,9 +805,13 @@ function Read-HandoverGitBatchBlob {
     $BatchReader.inS.Flush()
 
     $lb = [Collections.Generic.List[byte]]::new()
+    $hdrTerminated = $false
     while (($b = $BatchReader.outS.ReadByte()) -ge 0) {
-        if ($b -eq 10) { break }
+        if ($b -eq 10) { $hdrTerminated = $true; break }
         $lb.Add([byte]$b)
+    }
+    if (-not $hdrTerminated) {
+        throw "HANDOVER_GIT_STREAM_TRUNCATED:$RelPath"
     }
     $hdr = $script:HandoverUtf8.GetString($lb.ToArray())
     $hdrParts = $hdr -split ' '
@@ -819,7 +833,10 @@ function Read-HandoverGitBatchBlob {
         -MaxFileBytes $MaxFileBytes `
         -DestStream $DestStream
     $trail = $BatchReader.outS.ReadByte()
-    if ($trail -ne 10 -and $trail -ne -1) {
+    if ($trail -eq -1) {
+        throw "HANDOVER_GIT_STREAM_TRUNCATED:$RelPath"
+    }
+    if ($trail -ne 10) {
         throw "HANDOVER_GIT_STREAM_DESYNC:$RelPath"
     }
     return $res

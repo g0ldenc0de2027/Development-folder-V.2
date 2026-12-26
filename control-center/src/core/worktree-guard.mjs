@@ -75,7 +75,8 @@ export function inspectGitWorktreeState(projectDir, { checkRelPaths = ['spec/SPE
     const toplevel = runGit(['rev-parse', '--show-toplevel']);
     const commonRaw = runGit(['rev-parse', '--git-common-dir']);
     const commonDir = path.isAbsolute(commonRaw) ? path.resolve(commonRaw) : path.resolve(projectDir, commonRaw);
-    const branch = runGit(['symbolic-ref', '--quiet', '--short', 'HEAD']) || 'DETACHED';
+    let branch;
+    try { branch = runGit(['symbolic-ref', '--quiet', '--short', 'HEAD']) || 'DETACHED'; } catch { branch = 'DETACHED'; }
     const headSha = runGit(['rev-parse', '--short', 'HEAD']);
     const norm = (p) => path.resolve(p).replace(/\\/g, '/').toLowerCase();
     const expectedCommon = norm(path.join(toplevel, '.git'));

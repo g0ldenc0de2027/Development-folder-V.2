@@ -451,7 +451,12 @@ export function normalizeControlConfig(raw) {
       }
       return out;
     })(),
-    backupSettings: normalizeBackupSettings(raw.backupSettings),
+    backupSettings: {
+      ...normalizeBackupSettings(raw.backupSettings),
+      ...(Array.isArray(raw.backupSettings?.sqlitePaths) && { sqlitePaths: raw.backupSettings.sqlitePaths.filter(p => typeof p === 'string') }),
+      ...(typeof raw.backupSettings?.signingKeyPath === 'string' && { signingKeyPath: raw.backupSettings.signingKeyPath }),
+      ...(raw.backupSettings?.requirePinnedKey === true && { requirePinnedKey: true }),
+    },
     radarIdeaSettings: (() => {
       const rs = raw.radarIdeaSettings && typeof raw.radarIdeaSettings === 'object' ? raw.radarIdeaSettings : {};
       return {
@@ -744,7 +749,7 @@ export async function withFileLock(lockPath, fn, kind, timeoutMs = 4000) {
           const deadHolder = hasPid ? isPidDead(parsed.pid) : false;
           const orphanWithoutPid = !hasPid && (Date.now() - lockStat.mtimeMs) > staleLockMs;
           if (deadHolder || orphanWithoutPid) {
-            await fs.unlink(lockPath).catch(() => {});
+            if (await fs.readFile(lockPath, 'utf8') === rawLock) await fs.unlink(lockPath).catch(() => {});
             continue;
           }
         } catch (probeErr) {
@@ -760,18 +765,24 @@ export async function withFileLock(lockPath, fn, kind, timeoutMs = 4000) {
     }
   }
 
+  const owner = JSON.stringify({ pid: process.pid, token: crypto.randomUUID(), atUtc: new Date().toISOString() });
   let operationSucceeded = false;
+  let ownerWritten = false;
   try {
-    await handle.writeFile(JSON.stringify({ pid: process.pid, atUtc: new Date().toISOString() }), 'utf8');
+    await handle.writeFile(owner, 'utf8');
+    ownerWritten = true;
     const result = await fn();
     operationSucceeded = true;
     return result;
   } finally {
     try {
       await handle.close();
-      await fs.unlink(lockPath);
+      const current = await fs.readFile(lockPath, 'utf8');
+      if (current === owner || (!ownerWritten && current.length === 0)) {
+        await fs.unlink(lockPath);
+      }
     } catch (err) {
-      if (operationSucceeded) throw new Error(`${kind}_LOCK_RELEASE_FAILED`, { cause: err });
+      if (operationSucceeded && err?.code !== 'ENOENT') throw new Error(`${kind}_LOCK_RELEASE_FAILED`, { cause: err });
     }
   }
 }

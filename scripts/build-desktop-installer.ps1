@@ -109,21 +109,45 @@ try {
         $defaultUiBundle = Join-Path $repoRoot 'control-center/dist/app.html'
         $ccRoot = Join-Path $repoRoot 'control-center'
         $ccUiDir = Join-Path $ccRoot 'src/ui'
+        $ccDesignSystemDir = Join-Path $ccRoot 'design-system'
+        $ccBuildUiScript = Join-Path $ccRoot 'scripts/build-ui.mjs'
         $ccNodeModules = Join-Path $ccRoot 'node_modules'
         $needsUiBuild = $RebuildUi.IsPresent -or (-not (Test-Path -LiteralPath $defaultUiBundle -PathType Leaf))
-        if (-not $needsUiBuild -and (Test-Path -LiteralPath $ccUiDir -PathType Container)) {
+        if (-not $needsUiBuild) {
             $bundleMtime = (Get-Item -LiteralPath $defaultUiBundle).LastWriteTimeUtc
-            $newerUi = Get-ChildItem -LiteralPath $ccUiDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -gt $bundleMtime } | Select-Object -First 1
+            $watchedUiInputs = [Collections.Generic.List[object]]::new()
+            if (Test-Path -LiteralPath $ccUiDir -PathType Container) {
+                foreach ($item in @(Get-ChildItem -LiteralPath $ccUiDir -Recurse -File -ErrorAction SilentlyContinue)) {
+                    $watchedUiInputs.Add($item)
+                }
+            }
+            if (Test-Path -LiteralPath $ccDesignSystemDir -PathType Container) {
+                foreach ($item in @(Get-ChildItem -LiteralPath $ccDesignSystemDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/]design-system[\\/]dist[\\/]' })) {
+                    $watchedUiInputs.Add($item)
+                }
+            }
+            if (Test-Path -LiteralPath $ccBuildUiScript -PathType Leaf) {
+                $buildUiItem = Get-Item -LiteralPath $ccBuildUiScript -ErrorAction SilentlyContinue
+                if ($null -ne $buildUiItem) { $watchedUiInputs.Add($buildUiItem) }
+            }
+            $newerUi = $watchedUiInputs | Where-Object { $_.LastWriteTimeUtc -gt $bundleMtime } | Select-Object -First 1
             if ($null -ne $newerUi) { $needsUiBuild = $true }
         }
         if ($needsUiBuild -and (Test-Path -LiteralPath $ccNodeModules -PathType Container) -and (Get-Command npm -CommandType Application -ErrorAction SilentlyContinue)) {
             $prevNpmPy = $env:npm_config_python
             Remove-Item Env:npm_config_python -ErrorAction SilentlyContinue
             try {
-                & npm --prefix $ccRoot run ds:generate | Out-Host
-                if ($LASTEXITCODE -ne 0) { throw "INSTALLER_DS_GENERATE_FAILED:$LASTEXITCODE" }
-                & npm --prefix $ccRoot run build | Out-Host
-                if ($LASTEXITCODE -ne 0) { throw "INSTALLER_UI_BUILD_FAILED:$LASTEXITCODE" }
+                if ($Json) {
+                    & npm --prefix $ccRoot run ds:generate 2>&1 | ForEach-Object { [Console]::Error.WriteLine($_) }
+                    if ($LASTEXITCODE -ne 0) { throw "INSTALLER_DS_GENERATE_FAILED:$LASTEXITCODE" }
+                    & npm --prefix $ccRoot run build 2>&1 | ForEach-Object { [Console]::Error.WriteLine($_) }
+                    if ($LASTEXITCODE -ne 0) { throw "INSTALLER_UI_BUILD_FAILED:$LASTEXITCODE" }
+                } else {
+                    & npm --prefix $ccRoot run ds:generate | Out-Host
+                    if ($LASTEXITCODE -ne 0) { throw "INSTALLER_DS_GENERATE_FAILED:$LASTEXITCODE" }
+                    & npm --prefix $ccRoot run build | Out-Host
+                    if ($LASTEXITCODE -ne 0) { throw "INSTALLER_UI_BUILD_FAILED:$LASTEXITCODE" }
+                }
             } finally {
                 if ($null -ne $prevNpmPy) { $env:npm_config_python = $prevNpmPy }
             }
@@ -142,6 +166,7 @@ try {
 
     $cmdLauncher = @'
 @echo off
+chcp 65001 >nul
 setlocal
 set "APP_DIR=%~dp0"
 set "CFG_DATA="
@@ -153,7 +178,7 @@ if "%DF_DATA_ROOT%"=="" set "DF_DATA_ROOT=%LOCALAPPDATA%\DF-Studio-Desktop"
 if exist "%APP_DIR%ui\app.html" set "DF_DESKTOP_UI_BUNDLE=%APP_DIR%ui\app.html"
 node "%APP_DIR%src\main.mjs" "%DF_DATA_ROOT%"
 '@
-    [IO.File]::WriteAllBytes((Join-Path $stagingDir 'df-studio-desktop.cmd'), $utf8.GetBytes(($cmdLauncher -replace "`r`n", "`n")))
+    [IO.File]::WriteAllBytes((Join-Path $stagingDir 'df-studio-desktop.cmd'), $utf8.GetBytes((($cmdLauncher -replace "`r`n", "`n") -replace "`n", "`r`n")))
 
     $desktopPathHelpers = @'
 function Get-SafeDesktopPath {
@@ -926,6 +951,7 @@ Write-Output ([pscustomobject][ordered]@{
     $pubStageDir = (New-Item -ItemType Directory -Path (Join-Path $resolvedOut $pubStageName) -ErrorAction Stop).FullName
     $asciiStageDir = $null
     $publishRollback = [Collections.Generic.List[hashtable]]::new()
+    $preservePubStage = $false
     try {
         $stagedZip = Join-Path $pubStageDir $zipFileName
         $fixedTime = [DateTimeOffset]::new(2026, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
@@ -990,6 +1016,7 @@ Write-Output ([pscustomobject][ordered]@{
             }
             $bootstrapCmd = @'
 @echo off
+chcp 65001 >nul
 setlocal
 set "PS_EXE=pwsh.exe"
 where pwsh.exe >nul 2>nul || set "PS_EXE=powershell.exe"
@@ -1022,7 +1049,7 @@ try {
     }
 }
 '@
-            [IO.File]::WriteAllBytes((Join-Path $iexSourceDir 'bootstrap.cmd'), $utf8.GetBytes(($bootstrapCmd -replace "`r`n", "`n")))
+            [IO.File]::WriteAllBytes((Join-Path $iexSourceDir 'bootstrap.cmd'), $utf8.GetBytes((($bootstrapCmd -replace "`r`n", "`n") -replace "`n", "`r`n")))
             [IO.File]::WriteAllBytes((Join-Path $iexSourceDir 'bootstrap.ps1'), $utf8.GetBytes(($bootstrapPs1 -replace "`r`n", "`n")))
             $iexSrcList = [Collections.Generic.List[string]]::new()
             $iexSrcList.AddRange([string[]]@('payload.zip=', 'bootstrap.cmd=', 'bootstrap.ps1='))
@@ -1102,6 +1129,7 @@ try {
         }
 
         $publishNames = @($zipFileName) + $(if ($exeOut) { @($exeOut) } else { @() }) + @($versionedSumsName, $versionedManifestName, 'SHA256SUMS.txt', 'installer-manifest.json')
+        $publishCommitted = $false
         try {
             foreach ($pName in $publishNames) {
                 $srcPub = Join-Path $pubStageDir $pName
@@ -1111,27 +1139,53 @@ try {
                     $bakPub = Join-Path $pubStageDir ('bak-' + $pName)
                     [IO.File]::Move($dstPub, $bakPub, $true)
                 }
-                [IO.File]::Move($srcPub, $dstPub, $false)
                 $publishRollback.Add(@{ dst = $dstPub; bak = $bakPub })
+                [IO.File]::Move($srcPub, $dstPub, $false)
             }
-            foreach ($rb in $publishRollback) {
-                if ($null -ne $rb.bak -and [IO.File]::Exists($rb.bak)) { [IO.File]::Delete($rb.bak) }
-            }
+            $publishCommitted = $true
         } catch {
+            $publishFailure = $_
             for ($ri = $publishRollback.Count - 1; $ri -ge 0; $ri--) {
                 $rb = $publishRollback[$ri]
                 try {
-                    if ([IO.File]::Exists($rb.dst)) { [IO.File]::Delete($rb.dst) }
-                    if ($null -ne $rb.bak -and [IO.File]::Exists($rb.bak)) { [IO.File]::Move($rb.bak, $rb.dst, $true) }
-                } catch {}
+                    if ($null -ne $rb.bak) {
+                        if (-not [IO.File]::Exists($rb.bak)) {
+                            $preservePubStage = $true
+                            Write-Warning ("Publish rollback backup missing for {0}: {1}" -f $rb.dst, $rb.bak)
+                            continue
+                        }
+                        if ([IO.File]::Exists($rb.dst)) { [IO.File]::Delete($rb.dst) }
+                        [IO.File]::Move($rb.bak, $rb.dst, $true)
+                    } elseif ([IO.File]::Exists($rb.dst)) {
+                        [IO.File]::Delete($rb.dst)
+                    }
+                } catch {
+                    $preservePubStage = $true
+                    Write-Warning ("Publish rollback restore failed for {0}: {1}. Backup preserved at {2}" -f $rb.dst, $_.Exception.Message, [string]$rb.bak)
+                }
             }
-            throw
+            throw $publishFailure
+        }
+        if ($publishCommitted) {
+            foreach ($rb in $publishRollback) {
+                if ($null -ne $rb.bak -and [IO.File]::Exists($rb.bak)) {
+                    try {
+                        [IO.File]::Delete($rb.bak)
+                    } catch {
+                        Write-Warning ("Could not remove published backup {0}: {1}" -f $rb.bak, $_.Exception.Message)
+                    }
+                }
+            }
         }
     } finally {
         if ($null -ne $asciiStageDir -and [IO.Directory]::Exists($asciiStageDir)) {
             Remove-Item -LiteralPath $asciiStageDir -Recurse -Force -ErrorAction SilentlyContinue
         }
-        if ([IO.Directory]::Exists($pubStageDir)) {
+        if ($preservePubStage) {
+            if ([IO.Directory]::Exists($pubStageDir)) {
+                Write-Warning ("Publish backup directory preserved for manual recovery: {0}" -f $pubStageDir)
+            }
+        } elseif ([IO.Directory]::Exists($pubStageDir)) {
             Remove-Item -LiteralPath $pubStageDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }

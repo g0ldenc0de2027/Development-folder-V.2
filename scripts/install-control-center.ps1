@@ -183,22 +183,47 @@ if ([IO.Directory]::Exists($pluginDirFull) -and -not $Force) {
         throw "PLUGIN_DIR_NOT_MANAGED:$pluginDirFull (missing or invalid $ownershipMarkerName; pass -Force to adopt)"
     }
     $srcFiles = @{}
-    foreach ($rf in (Get-ChildItem -LiteralPath $sourceDir -Recurse -File -Include '*.mjs', '*.json' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/](?:node_modules|\.git|dist)[\\/]' })) {
+    $sourceScanErrors = @()
+    $sourceFileItems = @(Get-ChildItem -LiteralPath $sourceDir -Recurse -File -Include '*.mjs', '*.json' -ErrorAction SilentlyContinue -ErrorVariable sourceScanErrors | Where-Object { $_.FullName -notmatch '[\\/](?:node_modules|\.git|dist)[\\/]' })
+    if ($null -ne $sourceScanErrors -and $sourceScanErrors.Count -gt 0) {
+        $scanDetail = (@($sourceScanErrors) | ForEach-Object { $_.Exception.Message }) -join '; '
+        throw "LIVE_PLUGIN_DRIFT_SOURCE_SCAN_FAILED:$sourceDir ($scanDetail)"
+    }
+    foreach ($rf in $sourceFileItems) {
         $rel = $rf.FullName.Substring($sourceDir.Length).TrimStart('\', '/')
         if ($rel -notmatch '^(?:runtime-|\.df-)') {
-            $srcFiles[$rel] = (Get-FileHash -LiteralPath $rf.FullName -Algorithm SHA256).Hash
+            try {
+                $srcFiles[$rel] = (Get-FileHash -LiteralPath $rf.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
+            } catch {
+                throw "LIVE_PLUGIN_DRIFT_SOURCE_UNREADABLE:$rel"
+            }
         }
     }
     $drifted = [Collections.Generic.List[string]]::new()
-    foreach ($lf in (Get-ChildItem -LiteralPath $pluginDirFull -Recurse -File -Include '*.mjs' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '[\\/](?:node_modules|\.git|dist)[\\/]' })) {
+    $pluginScanErrors = @()
+    $pluginFileItems = @(Get-ChildItem -LiteralPath $pluginDirFull -Recurse -File -Include '*.mjs' -ErrorAction SilentlyContinue -ErrorVariable pluginScanErrors | Where-Object { $_.FullName -notmatch '[\\/](?:node_modules|\.git|dist)[\\/]' })
+    if ($null -ne $pluginScanErrors -and $pluginScanErrors.Count -gt 0) {
+        $scanDetail = (@($pluginScanErrors) | ForEach-Object { $_.Exception.Message }) -join '; '
+        throw "LIVE_PLUGIN_DRIFT_SCAN_FAILED:$pluginDirFull ($scanDetail)"
+    }
+    foreach ($lf in $pluginFileItems) {
         $rel = $lf.FullName.Substring($pluginDirFull.Length).TrimStart('\', '/')
         if (-not $srcFiles.ContainsKey($rel)) {
             $drifted.Add("extra:$rel")
-        } else {
-            $lHash = (Get-FileHash -LiteralPath $lf.FullName -Algorithm SHA256).Hash
-            if ($lHash -cne $srcFiles[$rel]) {
-                $drifted.Add("modified:$rel")
-            }
+            continue
+        }
+        if (-not [IO.File]::Exists($lf.FullName)) {
+            $drifted.Add("missing:$rel")
+            continue
+        }
+        try {
+            $lHash = (Get-FileHash -LiteralPath $lf.FullName -Algorithm SHA256 -ErrorAction Stop).Hash
+        } catch {
+            $drifted.Add("unreadable:$rel")
+            continue
+        }
+        if ($lHash -cne $srcFiles[$rel]) {
+            $drifted.Add("modified:$rel")
         }
     }
     if ($drifted.Count -gt 0) {
@@ -609,18 +634,26 @@ try {
         }
     }
 } catch {
-    if ($movedBackup -and [IO.Directory]::Exists($backupDir)) {
-        try {
-            Assert-OwnedInstallerRun
-            if ([IO.Directory]::Exists($pluginDirFull)) {
-                Remove-Item -LiteralPath $pluginDirFull -Recurse -Force -ErrorAction Stop
+    $installFailure = $_
+    $rollbackFailed = $false
+    if ($movedBackup) {
+        if (-not [IO.Directory]::Exists($backupDir)) {
+            $rollbackFailed = $true
+            Write-Warning ("Rollback backup directory missing: '{0}'. Manual recovery required; run directory '{1}' was preserved." -f $backupDir, $runDir)
+        } else {
+            try {
+                Assert-OwnedInstallerRun
+                if ([IO.Directory]::Exists($pluginDirFull)) {
+                    Remove-Item -LiteralPath $pluginDirFull -Recurse -Force -ErrorAction Stop
+                }
+                Move-DirectoryWithRetry -SourcePath $backupDir -DestPath $pluginDirFull
+            } catch {
+                $rollbackFailed = $true
+                Write-Warning ("Rollback restore failed: {0}. Manual recovery required: restore backup directory '{1}' to '{2}'; run directory '{3}' was preserved." -f $_.Exception.Message, $backupDir, $pluginDirFull, $runDir)
             }
-            Move-DirectoryWithRetry -SourcePath $backupDir -DestPath $pluginDirFull
-        } catch {
-            Write-Warning ("Rollback restore failed: " + $_.Exception.Message)
         }
     }
-    if ([IO.Directory]::Exists($runDir)) {
+    if (-not $rollbackFailed -and [IO.Directory]::Exists($runDir)) {
         try {
             Assert-OwnedInstallerRun
             Remove-Item -LiteralPath $runDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -628,7 +661,7 @@ try {
             Write-Warning ("Could not remove run directory {0}: {1}" -f $runDir, $_.Exception.Message)
         }
     }
-    throw
+    throw $installFailure
 }
 
 Write-Output ("DF_CONTROL_CENTER_DEPLOYED: {0}" -f $pluginDirFull)

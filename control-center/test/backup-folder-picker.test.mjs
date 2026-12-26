@@ -290,3 +290,30 @@ test('renderBackupFolderModal escapes XSS, omits inline styles, and command pale
   const cmdItems = buildCommandPaletteItems({ groups: [], modules: [], summaries: {} }, '');
   assert.equal(cmdItems.some((it) => it.id === 'act:open-backup-folder' && it.kind === 'open-backup-folder-modal'), true);
 });
+
+test('T-558: backup flags and positive drill evidence', async () => {
+  const { backupScriptArgs, drillSucceeded } = await import('../src/modules/backup-handover.mjs');
+  assert.deepEqual(backupScriptArgs({ sqlitePaths: ['a.db', 'b.db'] }, { signingKeyPath: 'key.pem', requirePinnedKey: true }),
+    ['-SqlitePaths', 'a.db,b.db', '-SigningKeyPath', 'key.pem', '-RequirePinnedKey']);
+  assert.equal(drillSucceeded({ ok: true }), false);
+  const data = { snapshotMatch: true, rpoTargetOk: true };
+  assert.equal(drillSucceeded({ ok: true, data }), true);
+  assert.equal(drillSucceeded({ ok: true, data: { ...data, integrity: 'PASS' } }), true);
+  assert.equal(drillSucceeded({ ok: true, data: { ...data, integrity: 'partial' } }), false);
+  assert.equal(drillSucceeded({ ok: true, data: { ...data, drillOk: false } }), false);
+});
+
+test('T-558: release preserves a replacement lock', async () => {
+  const { withFileLock } = await import('../src/core/config-store.mjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-t558-l-'));
+  const lock = path.join(dir, 'test.lock');
+  try {
+    await withFileLock(lock, async () => {
+      assert.ok(JSON.parse(await fs.readFile(lock, 'utf8')).token);
+      await fs.writeFile(lock, 'replacement');
+    }, 'TEST');
+    assert.equal(await fs.readFile(lock, 'utf8'), 'replacement');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

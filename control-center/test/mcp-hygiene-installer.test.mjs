@@ -279,3 +279,45 @@ test('T-550: MiMo opencode-local schema, --data-dir, canonical df-studio flags, 
   const codexCreated = await fs.access(path.join(homeDir, '.codex')).then(() => true, () => false);
   assert.equal(codexCreated, false);
 });
+
+test('T-558: detached HEAD preserves repository and commit', async (t) => {
+  const dir = os.tmpdir();
+  const { default: cp } = await import('node:child_process');
+  const { syncBuiltinESMExports } = await import('node:module');
+  t.mock.method(cp, 'execFileSync', (_, args) => {
+    if (args.includes('symbolic-ref')) throw new Error('detached');
+    if (args.includes('--show-toplevel')) return dir;
+    return args.includes('--git-common-dir') ? '.git' : 'abcdef0';
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const state = inspectGitWorktreeState(dir);
+  assert.equal(state.inGitRepo, true);
+  assert.equal(state.branch, 'DETACHED');
+  assert.equal(state.headSha, 'abcdef0');
+});
+
+test('T-558: MCP failures carry ok false and guidance stays recoverable', async () => {
+  const { createControlCenterMcpServer } = await import('../src/server/mcp-server.mjs');
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const server = createControlCenterMcpServer({ registry: {
+    hasTool: () => true,
+    invokeTool: async name => name === 'guide' ? { recoverable: true, guidance: 'Index first' } : { error: 'failed' },
+  } });
+  const client = new Client({ name: 'test', version: '1' });
+  const [left, right] = InMemoryTransport.createLinkedPair();
+  try {
+    await server.connect(left);
+    await client.connect(right);
+    const guide = await client.callTool({ name: 'guide', arguments: {} });
+    assert.equal(guide.structuredContent.ok, false);
+    assert.notEqual(guide.isError, true);
+    assert.match(guide.content[0].text, /Index first/);
+    const failed = await client.callTool({ name: 'failure', arguments: {} });
+    assert.equal(failed.structuredContent.ok, false);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});

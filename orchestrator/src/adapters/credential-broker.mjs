@@ -303,9 +303,24 @@ export class CredentialBroker {
   async startEgressProxy({ forwardUpstream = false, upstreamFetch = null, timeoutMs = 15000 } = {}) {
     if (this.server) return this.listenPort;
     const hopByHop = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'authorization']);
+    const maxBytes = 5 * 1024 * 1024;
     this.server = http.createServer(async (req, res) => {
       const chunks = [];
-      for await (const ch of req) chunks.push(ch);
+      let bytes = 0;
+      try {
+        for await (const ch of req.iterator({ destroyOnReturn: false })) {
+          bytes += ch.length;
+          if (bytes > maxBytes) {
+            res.writeHead(413, { 'content-type': 'application/json', connection: 'close' });
+            res.end(JSON.stringify({ ok: false, code: 'ERR_PAYLOAD_TOO_LARGE' }), () => req.destroy());
+            return;
+          }
+          chunks.push(ch);
+        }
+      } catch {
+        res.destroy();
+        return;
+      }
       const rawBody = Buffer.concat(chunks).toString('utf8');
       const targetUrl = String(req.headers['x-df-target-url'] || '');
       try {
@@ -353,7 +368,19 @@ export class CredentialBroker {
             });
             upStatus = upRes.status;
             upContentType = upRes.headers?.get?.('content-type') || 'application/json';
-            respText = await upRes.text();
+            if (upRes.body?.[Symbol.asyncIterator]) {
+              let total = 0;
+              const parts = [];
+              for await (const chunk of upRes.body) {
+                total += Buffer.byteLength(chunk);
+                if (total > maxBytes) throw new Error('ERR_UPSTREAM_PAYLOAD_TOO_LARGE');
+                parts.push(Buffer.from(chunk));
+              }
+              respText = Buffer.concat(parts).toString('utf8');
+            } else {
+              respText = await upRes.text();
+              if (Buffer.byteLength(respText) > maxBytes) throw new Error('ERR_UPSTREAM_PAYLOAD_TOO_LARGE');
+            }
           } else {
             const parsed = new URL(targetUrl);
             const isHttps = parsed.protocol === 'https:';
@@ -375,7 +402,18 @@ export class CredentialBroker {
                 },
               }, (upRes) => {
                 const parts = [];
-                upRes.on('data', (c) => parts.push(c));
+                let total = 0;
+                upRes.on('error', reject);
+                upRes.on('data', (c) => {
+                  total += c.length;
+                  if (total > maxBytes) {
+                    const err = new Error('ERR_UPSTREAM_PAYLOAD_TOO_LARGE');
+                    reject(err);
+                    upRes.destroy(err);
+                    return;
+                  }
+                  parts.push(c);
+                });
                 upRes.on('end', () => resolve({
                   status: upRes.statusCode || 502,
                   contentType: String(upRes.headers?.['content-type'] || 'application/json'),
