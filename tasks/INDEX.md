@@ -488,3 +488,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-571 | done | T-571 — DF Design Studio v3.0 Wave 2: Live Chrome/Edge CDP Visual Gate v2 & Blind Cross-AI Finish Reviewer | [T-571-design-studio-v3-wave2-cdp-visual-gate.md](T-571-design-studio-v3-wave2-cdp-visual-gate.md) |
 | T-572 | done | T-572 — DF Design Studio v3.0 Wave 3: Photo Prompt-as-Code, Logo/SVG Craft & Social/App Store/Deck Factory | [T-572-design-studio-v3-wave3-multimodal-creative.md](T-572-design-studio-v3-wave3-multimodal-creative.md) |
 | T-573 | done | T-573 — DF Design Studio v3.0 Wave 4: Video & Shotcraft Engine & Cross-Modal Visual DNA Guard | [T-573-design-studio-v3-wave4-video-dna-guard.md](T-573-design-studio-v3-wave4-video-dna-guard.md) |
+| T-574 | done | T-574 — Isolate stderr from JSON stdout in desktop-installer-checks.ps1 | [T-574-desktop-installer-json-stderr-isolation.md](T-574-desktop-installer-json-stderr-isolation.md) |

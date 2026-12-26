@@ -174,14 +174,23 @@ console.log('DESKTOP_RUNTIME_CHECKS=PASS');
     } catch { $badVerRejected = $true }
     Assert-That $badVerRejected 'build-desktop-installer rejects traversal in Version fail-closed'
 
-    function Invoke-DesktopBuild([string]$Destination, [switch]$BuildExe) {
+    function Invoke-DesktopBuild([string]$Destination, [switch]$BuildExe, [string[]]$ExtraArgs = @(), [string]$ScriptOverride = '') {
+        $targetScript = if ([string]::IsNullOrWhiteSpace($ScriptOverride)) { $buildScript } else { $ScriptOverride }
         $arguments = @('-OutDir', $Destination, '-Version', '1.0.0-test', '-Json')
         if ($BuildExe) { $arguments += '-BuildExe' }
-        $output = @(& pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript @arguments 2>&1)
-        if ($LASTEXITCODE -ne 0) {
-            throw ("Desktop packaging failed with exit code " + $LASTEXITCODE + ": " + ($output -join "`n"))
+        if ($ExtraArgs.Count -gt 0) { $arguments += $ExtraArgs }
+        $errFile = Join-Path $tmpRoot ('build-stderr-' + [guid]::NewGuid().ToString('N') + '.log')
+        try {
+            $output = @(& pwsh -NoLogo -NoProfile -NonInteractive -File $targetScript @arguments 2>$errFile)
+            $exitCode = $LASTEXITCODE
+            if ($exitCode -ne 0) {
+                $errText = if (Test-Path -LiteralPath $errFile) { [IO.File]::ReadAllText($errFile) } else { '' }
+                throw ("Desktop packaging failed with exit code " + $exitCode + ": " + ($output -join "`n") + "`n" + $errText)
+            }
+            return ($output -join "`n") | ConvertFrom-Json
+        } finally {
+            Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue
         }
-        return ($output -join "`n") | ConvertFrom-Json
     }
 
     $outA = Join-Path $tmpRoot 'outA'
@@ -197,16 +206,43 @@ console.log('DESKTOP_RUNTIME_CHECKS=PASS');
     Assert-That ($manA.artifacts[0].sha256 -ceq $manB.artifacts[0].sha256 -and (Test-Path -LiteralPath (Join-Path $outA 'SHA256SUMS.txt'))) 'Desktop build produces deterministic reproducible ZIP SHA-256 across builds'
 
     # P10 (Wave 3): Desktop installer honesty (edition, uiBundled, -RequireUiBundle)
+    # Run BEFORE -RebuildUi so initially clean checkouts still execute the shell-only assertions.
     $tmpUiHtml = Join-Path $tmpRoot 'fake-ui.html'
     [IO.File]::WriteAllText($tmpUiHtml, '<!doctype html><title>UI</title>')
     $outFullUi = Join-Path $tmpRoot 'out-full-ui'
-    $manFullUi = (@(& pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir $outFullUi -Version '1.0.0-p10' -UiBundlePath $tmpUiHtml -RequireUiBundle -Json 2>&1) -join "`n") | ConvertFrom-Json
-    Assert-That ($LASTEXITCODE -eq 0 -and $manFullUi.edition -ceq 'full-with-ui' -and $manFullUi.uiBundled -eq $true) 'P10: build-desktop-installer records edition=full-with-ui and uiBundled=true when UI bundle is included'
+    $p10ErrFile = Join-Path $tmpRoot ('p10-stderr-' + [guid]::NewGuid().ToString('N') + '.log')
+    try {
+        $p10Out = @(& pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir $outFullUi -Version '1.0.0-p10' -UiBundlePath $tmpUiHtml -RequireUiBundle -Json 2>$p10ErrFile)
+        $p10Exit = $LASTEXITCODE
+        $manFullUi = if ($p10Exit -eq 0) { ($p10Out -join "`n") | ConvertFrom-Json } else { $null }
+    } finally {
+        Remove-Item -LiteralPath $p10ErrFile -Force -ErrorAction SilentlyContinue
+    }
+    Assert-That ($p10Exit -eq 0 -and $null -ne $manFullUi -and $manFullUi.edition -ceq 'full-with-ui' -and $manFullUi.uiBundled -eq $true) 'P10: build-desktop-installer records edition=full-with-ui and uiBundled=true when UI bundle is included'
     if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'control-center/dist/app.html') -PathType Leaf)) {
         Assert-That ($manB.edition -ceq 'shell-only' -and $manB.uiBundled -eq $false) 'P10: build-desktop-installer marks package without bundled UI honestly as shell-only'
         $reqUiOut = @(& pwsh -NoLogo -NoProfile -NonInteractive -File $buildScript -OutDir (Join-Path $tmpRoot 'out-req-fail') -Version '1.0.0-p10' -RequireUiBundle -Json 2>&1)
         Assert-That ($LASTEXITCODE -ne 0 -and ($reqUiOut -join "`n").Contains('INSTALLER_UI_BUNDLE_REQUIRED')) 'P10: build-desktop-installer -RequireUiBundle fails closed when UI bundle is absent'
     }
+
+    # T-574 regression (deterministic stderr producer + -RebuildUi):
+    # Prove Invoke-DesktopBuild isolates non-empty stderr noise (e.g. npm notice) from JSON stdout.
+    $noisyWrapper = Join-Path $tmpRoot 'noisy-build-wrapper.ps1'
+    $wrapperCode = @"
+[Console]::Error.WriteLine('npm notice deterministic stderr noise for T-574')
+& pwsh -NoLogo -NoProfile -NonInteractive -File '$($buildScript.Replace("'", "''"))' @args
+exit `$LASTEXITCODE
+"@
+    [IO.File]::WriteAllText($noisyWrapper, $wrapperCode)
+    $outNoisy = Join-Path $tmpRoot 'out-noisy-stderr'
+    $manNoisy = Invoke-DesktopBuild $outNoisy -ScriptOverride $noisyWrapper -ExtraArgs @('-UiBundlePath', $tmpUiHtml)
+    Assert-That ($null -ne $manNoisy -and $manNoisy.edition -ceq 'full-with-ui' -and $manNoisy.uiBundled -eq $true -and @($manNoisy.artifacts).Count -ge 1) 'T-574: Invoke-DesktopBuild isolates deterministic non-empty stderr from JSON stdout'
+
+    $outRebuild = Join-Path $tmpRoot 'out-rebuild-ui'
+    $manRebuild = Invoke-DesktopBuild $outRebuild -ExtraArgs @('-RebuildUi')
+    $hasUiBundleAfterRebuild = Test-Path -LiteralPath (Join-Path $repoRoot 'control-center/dist/app.html') -PathType Leaf
+    $expectedEdition = if ($hasUiBundleAfterRebuild) { 'full-with-ui' } else { 'shell-only' }
+    Assert-That ($null -ne $manRebuild -and $manRebuild.edition -ceq $expectedEdition -and $manRebuild.uiBundled -eq $hasUiBundleAfterRebuild -and @($manRebuild.artifacts).Count -ge 1) 'T-574: build-desktop-installer -RebuildUi -Json returns valid manifest matching bundle presence'
 
 
     # Exercise the builder's exit contract with a handle held until the child process exits.
