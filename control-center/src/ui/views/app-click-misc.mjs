@@ -160,8 +160,138 @@ export async function handleAppClickMiscAction(action, btn, ev, deps = {}) {
   if (action === 'ds-advisor-decide') {
     const findingId = btn.dataset.findingId || '';
     const decision = btn.dataset.decision || 'deferred';
-    await transport.callTool('app_design_system_action', { action: 'set_advisor_decision', findingId, decision });
+    const res = await transport.callTool('app_design_system_action', { action: 'set_advisor_decision', findingId, decision });
+    const s = res?.structuredContent ?? res;
+    if (s?.ok === false || res?.isError === true) {
+      addToast(String(s?.error || s?.message || 'Ошибка сохранения решения').slice(0, 120), 'err');
+      return true;
+    }
     await refreshDashboard(true);
+    return true;
+  }
+  if (action === 'ds-v3-deal') {
+    const projectId = (document.getElementById('ds-v3-project-id')?.value || state.dsV3ProjectId || 'studio-product').trim();
+    const modality = document.getElementById('ds-v3-modality')?.value || state.dsV3Modality || 'website';
+    const surfaceMode = document.getElementById('ds-v3-surface-mode')?.value || state.dsV3SurfaceMode || 'persuade';
+    const domain = document.getElementById('ds-v3-domain')?.value || state.dsV3Domain || 'editorial product studio';
+    state.dsV3ProjectId = projectId;
+    state.dsV3Modality = modality;
+    state.dsV3SurfaceMode = surfaceMode;
+    state.dsV3Domain = domain;
+    const res = await transport.callTool('app_design_system_action', { action: 'deal_directions', projectId, modality, surfaceMode, domain });
+    const s = res?.structuredContent ?? res;
+    if (s?.ok === false || res?.isError === true) {
+      addToast(String(s?.error || s?.message || 'Не удалось подобрать направления').slice(0, 120), 'err');
+      return true;
+    }
+    state.dsV3DealResult = s;
+    state.dsV3SelectedIdx = 0;
+    state.dsV3ActiveDna = s?.concepts?.[0] || null;
+    state.dsV3UndoPatch = null;
+    state.dsV3SteeringResult = null;
+    addToast(`Подобрано ${s?.concepts?.length || 0} контрастных направления из ${s?.candidatesEvaluated || 6}`);
+    render();
+    return true;
+  }
+  if (action === 'ds-v3-select-concept') {
+    const idx = Math.max(0, Number(btn.dataset.idx ?? 0));
+    const chosen = state.dsV3DealResult?.concepts?.[idx];
+    if (!chosen) {
+      addToast('Направление не найдено', 'err');
+      return true;
+    }
+    state.dsV3SelectedIdx = idx;
+    state.dsV3ActiveDna = chosen;
+    state.dsV3UndoPatch = null;
+    state.dsV3SteeringResult = null;
+    addToast(`Выбрано направление: ${chosen.material}`);
+    render();
+    return true;
+  }
+  if (action === 'ds-v3-lock-look') {
+    const idx = Math.max(0, Number(btn.dataset.idx ?? state.dsV3SelectedIdx ?? 0));
+    const isSelectedCard = idx === Number(state.dsV3SelectedIdx ?? 0);
+    const dna = (isSelectedCard && state.dsV3ActiveDna) ? state.dsV3ActiveDna : (state.dsV3DealResult?.concepts?.[idx] || state.dsV3ActiveDna);
+    if (!dna) {
+      addToast('Нет активной концепции для записи в Look Ledger', 'err');
+      return true;
+    }
+    const res = await transport.callTool('app_design_system_action', { action: 'record_look_ledger', dna });
+    const s = res?.structuredContent ?? res;
+    if (s?.ok === false || res?.isError === true) {
+      addToast(String(s?.error || s?.message || 'Не удалось записать Look Ledger').slice(0, 120), 'err');
+      return true;
+    }
+    addToast(`Закреплено в Look Ledger (${s?.entry?.material || dna.material})`);
+    await refreshDashboard(true);
+    return true;
+  }
+  if (action === 'ds-v3-steer') {
+    const verb = btn.dataset.verb || '';
+    const dna = state.dsV3ActiveDna || state.dsV3DealResult?.concepts?.[state.dsV3SelectedIdx || 0];
+    if (!dna) {
+      addToast('Сначала выберите направление', 'err');
+      return true;
+    }
+    const res = await transport.callTool('app_design_system_action', { action: 'steer_concept', dna, verb });
+    const s = res?.structuredContent ?? res;
+    if (s?.ok === false || res?.isError === true) {
+      addToast(String(s?.error || s?.message || `Команда ${verb} отклонена`).slice(0, 120), 'err');
+      return true;
+    }
+    state.dsV3SteeringResult = s;
+    if (s?.mutated && s?.dna) {
+      state.dsV3ActiveDna = s.dna;
+      state.dsV3UndoPatch = s.inversePatch || null;
+      addToast(`Применён глагол: ${verb}`);
+    } else {
+      addToast('Разбор critique готов (14 пунктов)');
+    }
+    render();
+    return true;
+  }
+  if (action === 'ds-v3-undo-steer') {
+    if (!state.dsV3ActiveDna || !state.dsV3UndoPatch) {
+      addToast('Нет правки для отката', 'err');
+      return true;
+    }
+    const res = await transport.callTool('app_design_system_action', {
+      action: 'steer_concept',
+      verb: 'undo',
+      dna: state.dsV3ActiveDna,
+      inversePatch: state.dsV3UndoPatch,
+    });
+    const s = res?.structuredContent ?? res;
+    if (s?.ok === false || res?.isError === true) {
+      addToast(String(s?.error || s?.message || 'Ошибка отката правки').slice(0, 120), 'err');
+      return true;
+    }
+    state.dsV3ActiveDna = s.dna;
+    state.dsV3UndoPatch = null;
+    state.dsV3SteeringResult = null;
+    addToast('Последняя правка отменена');
+    render();
+    return true;
+  }
+  if (action === 'ds-v3-lint-copy') {
+    const copyText = document.getElementById('ds-v3-copy-input')?.value ?? state.dsV3CopyText ?? '';
+    const locale = document.getElementById('ds-v3-copy-locale')?.value || state.dsV3CopyLocale || 'ru';
+    state.dsV3CopyText = copyText;
+    state.dsV3CopyLocale = locale;
+    const res = await transport.callTool('app_design_system_action', {
+      action: 'lint_copy',
+      copyText,
+      locale,
+      surfaceMode: state.dsV3SurfaceMode || 'persuade',
+      fontFamily: state.dsV3ActiveDna?.axes?.typography?.display_family || '',
+    });
+    const s = res?.structuredContent ?? res;
+    if (s?.isError === true || (!s?.copyReport && s?.ok === false)) {
+      addToast(String(s?.error || s?.message || 'Ошибка проверки текста').slice(0, 120), 'err');
+      return true;
+    }
+    state.dsV3CopyResult = s?.copyReport || null;
+    render();
     return true;
   }
 

@@ -1,4 +1,5 @@
 import { esc, fmtBytes, fmtNum } from '../components.mjs';
+import { renderStudioV3Subtab } from './design-studio-v3-tab.mjs';
 import { registerView } from './registry.mjs';
 
 const LOCALE_SAMPLES = Object.freeze([
@@ -428,6 +429,7 @@ registerView({
 
       <div class="ds-subtabs" role="tablist" aria-label="Разделы Design Studio">
         ${[
+          { id: 'studio-v3', label: 'Студия v3 (6 форматов)' },
           { id: 'tokens', label: 'Токены и 18 тем' },
           { id: 'synthesizer', label: 'Синтезатор G4 (3 концепта)' },
           { id: 'registry', label: 'Реестр и 15 состояний' },
@@ -438,6 +440,7 @@ registerView({
         `).join('')}
       </div>
 
+      ${subtab === 'studio-v3' ? renderStudioV3Subtab(ds, state) : ''}
       ${subtab === 'tokens' ? renderTokensSubtab(ds, state, activeTheme, activeDensity, activeAccent, isRtl) : ''}
       ${subtab === 'synthesizer' ? renderSynthesizerSubtab(state) : ''}
       ${subtab === 'registry' ? renderRegistrySubtab(ds, state) : ''}
