@@ -11,6 +11,7 @@
 - `scripts/quality-gate.ps1`
 - `.github/workflows/quality-gate.yml`
 - `tests/quality-gate-regressions.ps1`
+- `tests/df-factory-regressions.ps1`
 
 ## Критерии приёмки
 

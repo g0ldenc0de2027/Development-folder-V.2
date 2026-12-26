@@ -695,7 +695,7 @@ function Assert-PinnedDownloadGate([string]$Text) {
             throw 'Quality gate must not replace protected command resolution through a provider assignment'
         }
     }
-    $expectedGateScriptSha256 = 'B28002065B02884A6BBD6430B8D081CCE7DAC88106A7BD94F3BD9EE3930085DB'
+    $expectedGateScriptSha256 = 'E7A23851F6EEFC5A1D3757785ACAFE7A3E951C98C64F744FF0BCCED5C3DE0276'
     $normalizedGateScript = $Text -replace "`r`n", "`n"
     $actualGateScriptSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedGateScript)))
     if ($actualGateScriptSha256 -cne $expectedGateScriptSha256) {

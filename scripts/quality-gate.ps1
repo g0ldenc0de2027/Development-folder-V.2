@@ -811,11 +811,10 @@ try {
         @($parallelSuites)
     }
     $needsSecretScanTool = @($selectedSuites | Where-Object { $_.Name -ceq 'git-object-secret-scan-regressions.ps1' }).Count -gt 0
-    if ((-not $SuitesOnly) -or $needsSecretScanTool) {
-        $manifest = Get-Content -LiteralPath (Join-Path $repoRoot 'config/security/tools.json') -Raw | ConvertFrom-Json
-        $gitleaks = Get-PinnedExecutable -Tool $manifest.tools.gitleaks -Name 'gitleaks' -CacheRoot $toolCacheRoot
-        $gitleaksArchive = Join-Path (Join-Path $toolCacheRoot 'gitleaks') ($manifest.tools.gitleaks.sha256.ToLowerInvariant() + '.zip')
-    }
+    # Always ensure pinned gitleaks exists in $toolCacheRoot (task-worktree-regressions pre-commit hooks invoke scan-git-objects.ps1).
+    $manifest = Get-Content -LiteralPath (Join-Path $repoRoot 'config/security/tools.json') -Raw | ConvertFrom-Json
+    $gitleaks = Get-PinnedExecutable -Tool $manifest.tools.gitleaks -Name 'gitleaks' -CacheRoot $toolCacheRoot
+    $gitleaksArchive = Join-Path (Join-Path $toolCacheRoot 'gitleaks') ($manifest.tools.gitleaks.sha256.ToLowerInvariant() + '.zip')
     if ($SkipRegressionSuites) {
         Write-Output 'QUALITY-GATE: regression suite pool delegated to sharded CI jobs (-SkipRegressionSuites)'
     } else {
