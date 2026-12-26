@@ -15,7 +15,7 @@ import {
 } from './improvement-journal-logic.mjs';
 import { createWalValve, withImmediateTransaction } from './sqlite-wal-valve.mjs';
 
-import { redactSecrets } from './redaction.mjs';
+import { redactSecrets, resolveScopedPath } from './redaction.mjs';
 
 import {
   applyActiveSuppressions,
@@ -873,4 +873,34 @@ export class ImprovementJournalStore {
 export function openImprovementJournalStore(roots = {}) {
   const baseDir = roots?.dataDir || roots?.pluginRoot || process.cwd();
   return new ImprovementJournalStore(path.join(baseDir, 'improvement-journal.sqlite'));
+}
+
+export function readSqliteCountsReadOnly(root, relPath) {
+  let safe;
+  try {
+    safe = resolveScopedPath(root, relPath);
+    const st = fsSync.lstatSync(safe);
+    if (!st.isFile() || st.isSymbolicLink()) return null;
+  } catch {
+    return null;
+  }
+  let db;
+  try {
+    db = new DatabaseSync(safe, { readOnly: true });
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(r => r.name);
+    const counts = {};
+    for (const t of tables.slice(0, 30)) {
+      if (!/^[a-zA-Z0-9_]+$/.test(t)) continue;
+      try {
+        counts[t] = Number(db.prepare(`SELECT COUNT(*) AS c FROM "${t}"`).get()?.c || 0);
+      } catch {
+        counts[t] = null;
+      }
+    }
+    return counts;
+  } catch {
+    return null;
+  } finally {
+    try { db?.close(); } catch { /* ignore close error */ }
+  }
 }

@@ -193,7 +193,7 @@ export async function runFleetPrompt({
     const errRaw = raw?.stderr || raw?.stdout || `exit=${raw?.exitCode ?? 1}`;
     return {
       ok: false,
-      errorCode: raw?.exitCode === 124 ? 'CLI_TIMEOUT' : (raw?.exitCode === 125 ? 'CLI_LOOP_GUARD' : 'CLI_EXEC_FAILED'),
+      errorCode: raw?.exitCode === 124 ? 'CLI_TIMEOUT' : (raw?.exitCode === 125 ? 'CLI_LOOP_GUARD' : (raw?.exitCode === 126 ? 'CLI_IDLE_TIMEOUT' : 'CLI_EXEC_FAILED')),
       error: redactSecrets(String(errRaw)).slice(0, 240),
       providerId: runnerId,
       modelId: model,
