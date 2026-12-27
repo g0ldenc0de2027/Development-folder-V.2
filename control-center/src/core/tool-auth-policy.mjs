@@ -68,6 +68,7 @@ const READ_ACTIONS_BY_TOOL = Object.freeze({
   app_todo_action: Object.freeze(['query', 'export_json', 'export_markdown', 'format_df_draft', 'hotkey_status']),
   app_cache_engine_action: Object.freeze(['status']),
   app_token_craft_guard_config: Object.freeze(['get']),
+  app_token_watch: Object.freeze(['poll', 'get_config']),
   app_fleet_accounts: Object.freeze(['list']),
   app_improvement_journal_action: Object.freeze([
     'list', 'get', 'stats', 'preview_kb_promotion', 'list_audit_runs', 'get_audit_analytics', 'export_audit_report',
@@ -194,6 +195,10 @@ export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
   },
   app_token_craft_guard_config: (args) => {
     if (READ_ACTIONS_BY_TOOL.app_token_craft_guard_config.includes(args?.action)) return 'public-read';
+    return 'authenticated-write';
+  },
+  app_token_watch: (args) => {
+    if (READ_ACTIONS_BY_TOOL.app_token_watch.includes(args?.action)) return 'public-read';
     return 'authenticated-write';
   },
   app_fleet_accounts: (args) => {

@@ -14,6 +14,12 @@ import { collectAllTelemetry, resolvePricingRate } from '../core/telemetry-colle
 import { readAutoCalibrateSummary } from '../core/auto-calibrate-telemetry.mjs';
 import { readTokenCraftGuardConfig, readTokenCraftSummary, writeTokenCraftGuardConfig } from '../core/token-craft-telemetry.mjs';
 import {
+  collectTokenWatchSnapshot,
+  readTokenWatchConfig,
+  resetTokenWatchConfig,
+  writeTokenWatchConfig,
+} from '../core/token-watch.mjs';
+import {
   buildMultiAccountPoolSummary,
   buildSafeAccountsExport,
   buildWaveCostBreakdown,
@@ -748,6 +754,76 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
             return { ok: true, source: res.source, guardConfig: res.config };
           }
           throw new Error(`UNSUPPORTED_GUARD_ACTION:${action}`);
+        },
+      },
+      {
+        name: 'app_token_watch',
+        title: 'Token Watch Live Telemetry & Thresholds',
+        description: 'App-only polling and threshold configuration for the live Token Watch side-pane widget.',
+        authPolicy: (args) => (['poll', 'get_config'].includes(args?.action) ? 'public-read' : 'authenticated-write'),
+        inputSchema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            action: { type: 'string', enum: ['poll', 'get_config', 'save_config', 'reset_config'] },
+            windowMinutes: { type: 'integer', minimum: 5, maximum: 180 },
+            config: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                windowMinutes: { type: 'integer', minimum: 5, maximum: 180 },
+                pollIntervalSec: { type: 'integer', minimum: 5, maximum: 120 },
+                warnBurn2h30Pct: { type: 'number', minimum: 10, maximum: 150 },
+                critBurn2h30Pct: { type: 'number', minimum: 15, maximum: 200 },
+                warnContextK: { type: 'integer', minimum: 50, maximum: 900 },
+                critContextK: { type: 'integer', minimum: 60, maximum: 1000 },
+                warnNeonPct: { type: 'number', minimum: 5, maximum: 95 },
+                critNeonPct: { type: 'number', minimum: 10, maximum: 100 },
+                alertOnXHigh: { type: 'boolean' },
+                warnCacheHitPct: { type: 'number', minimum: 50, maximum: 99 },
+                critCacheHitPct: { type: 'number', minimum: 30, maximum: 98 },
+                critColdMisses: { type: 'integer', minimum: 1, maximum: 30 },
+                leakDiffThreshold: { type: 'integer', minimum: 2, maximum: 50 },
+                quotaPctPerRawM: { type: 'number', minimum: 1, maximum: 20 },
+              },
+            },
+          },
+          required: ['action'],
+        },
+        visibility: ['app'],
+        async handler(args, ctx) {
+          const action = String(args?.action || 'poll');
+          const dataDir = ctx?.roots?.dataDir || '';
+          const pluginRoot = ctx?.roots?.pluginRoot || '';
+          if (action === 'get_config') {
+            const cfg = readTokenWatchConfig({ dataDir });
+            return { ok: true, source: cfg.source, config: cfg.config };
+          }
+          if (action === 'save_config') {
+            const saved = writeTokenWatchConfig(args?.config || {}, { dataDir });
+            const snapshot = await collectTokenWatchSnapshot({ dataDir, pluginRoot });
+            await ctx.store?.appendOperatorAudit?.('update_token_watch_config', 'token_watch', `burn=${saved.config.critBurn2h30Pct}% ctx=${saved.config.critContextK}K`);
+            return { ok: true, source: saved.source, config: saved.config, snapshot };
+          }
+          if (action === 'reset_config') {
+            const reset = resetTokenWatchConfig({ dataDir });
+            const snapshot = await collectTokenWatchSnapshot({ dataDir, pluginRoot });
+            await ctx.store?.appendOperatorAudit?.('reset_token_watch_config', 'token_watch', 'defaults');
+            return { ok: true, source: reset.source, config: reset.config, snapshot };
+          }
+          if (action === 'poll') {
+            const baseCfg = readTokenWatchConfig({ dataDir }).config;
+            const override = Number.isInteger(args?.windowMinutes)
+              ? { ...baseCfg, windowMinutes: args.windowMinutes }
+              : null;
+            const snapshot = await collectTokenWatchSnapshot({
+              dataDir,
+              pluginRoot,
+              configOverride: override,
+            });
+            return { ok: true, snapshot };
+          }
+          throw new Error(`UNSUPPORTED_TOKEN_WATCH_ACTION:${action}`);
         },
       },
       {

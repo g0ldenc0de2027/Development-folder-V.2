@@ -564,6 +564,9 @@ try {
     }
     $sourceCommit = if ($sourceState -eq 'unavailable') { $null } else { $sourceAfter.commit }
     $shippedPaths += 'dist/app.html'
+    if ([IO.File]::Exists((Join-Path $stagingDir 'dist/token-watch.html'))) {
+        $shippedPaths += 'dist/token-watch.html'
+    }
     $dsDistDir = Join-Path $stagingDir 'design-system/dist'
     if ([IO.Directory]::Exists($dsDistDir)) {
         Get-ChildItem -LiteralPath $dsDistDir -File -Recurse | ForEach-Object {

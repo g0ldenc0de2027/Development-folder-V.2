@@ -12,6 +12,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { ControlConfigStore, PLUGIN_ROOT, resolveWorkspaceRoots } from '../core/config-store.mjs';
 import { tokenCraftChange, tokenCraftPercent } from '../core/token-craft-change.mjs';
+import { buildTokenWatchSummaryLine, collectTokenWatchSnapshot, readTokenWatchConfig } from '../core/token-watch.mjs';
 import { ProcessSupervisor } from '../core/process-supervisor.mjs';
 import { ProjectViewerBridge } from '../core/project-viewer-bridge.mjs';
 import { redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
@@ -39,6 +40,7 @@ import { createSpecStudioModule } from '../modules/spec-studio.mjs';
 import { createImprovementJournalModule } from '../modules/improvement-journal.mjs';
 
 export const UI_RESOURCE_URI = 'ui://df-control-center/app.html';
+export const TOKEN_WATCH_RESOURCE_URI = 'ui://df-control-center/token-watch.html';
 
 const INITIAL_TABS = [
   'ai-dialog', 'mission-control', 'todo-planner', 'project-progress', 'project-cost', 'project-velocity', 'fleet-models',
@@ -259,6 +261,17 @@ export function createControlCenterMcpServer(ctx) {
           },
         },
       },
+      {
+        uri: TOKEN_WATCH_RESOURCE_URI,
+        name: 'Token Watch Live Widget UI',
+        description: 'Compact live traffic-light widget for Antigravity token quota, KV-cache health, and model mix.',
+        mimeType: 'text/html;profile=mcp-app',
+        _meta: {
+          ui: {
+            prefersBorder: false,
+          },
+        },
+      },
     ],
     };
   });
@@ -266,12 +279,15 @@ export function createControlCenterMcpServer(ctx) {
   server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
     touchLiveness();
     const uri = request.params?.uri;
-    if (uri !== UI_RESOURCE_URI) {
+    if (uri !== UI_RESOURCE_URI && uri !== TOKEN_WATCH_RESOURCE_URI) {
       throw new Error(`UNKNOWN_RESOURCE_URI:${uri}`);
     }
-    let htmlPath = path.join(ctx.roots.pluginRoot, 'dist', 'app.html');
-    if (process.env.DF_CONTROL_CENTER_HTML) {
-      const candidateAbs = path.resolve(process.env.DF_CONTROL_CENTER_HTML);
+    const isTokenWatch = uri === TOKEN_WATCH_RESOURCE_URI;
+    const defaultRel = isTokenWatch ? path.join('dist', 'token-watch.html') : path.join('dist', 'app.html');
+    const overrideEnv = isTokenWatch ? process.env.DF_TOKEN_WATCH_HTML : process.env.DF_CONTROL_CENTER_HTML;
+    let htmlPath = path.join(ctx.roots.pluginRoot, defaultRel);
+    if (overrideEnv) {
+      const candidateAbs = path.resolve(overrideEnv);
       const relToPlugin = path.relative(path.resolve(ctx.roots.pluginRoot), candidateAbs);
       htmlPath = resolveScopedPath(ctx.roots.pluginRoot, relToPlugin);
     }
@@ -279,7 +295,7 @@ export function createControlCenterMcpServer(ctx) {
     return {
       contents: [
         {
-          uri: UI_RESOURCE_URI,
+          uri,
           mimeType: 'text/html;profile=mcp-app',
           text: html,
           _meta: {
@@ -308,6 +324,33 @@ export function createControlCenterMcpServer(ctx) {
             entrypoints: [
               { type: 'aux_pane', title: 'DF Control Center' },
               { type: 'global', title: 'DF Control Center' },
+            ],
+          },
+        },
+      },
+      {
+        name: 'open_token_watch',
+        title: 'Token Watch',
+        description: 'Opens the compact live Token Watch traffic-light side-pane widget for Antigravity quota, KV-cache health, and model mix.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            windowMinutes: {
+              type: 'integer',
+              minimum: 5,
+              maximum: 180,
+              description: 'Optional rolling observation window in minutes (default 30).',
+            },
+          },
+        },
+        _meta: {
+          ui: {
+            resourceUri: TOKEN_WATCH_RESOURCE_URI,
+          },
+          'com.google.antigravity/ui': {
+            entrypoints: [
+              { type: 'aux_pane', title: 'Token Watch' },
+              { type: 'global', title: 'Token Watch' },
             ],
           },
         },
@@ -381,6 +424,31 @@ export function createControlCenterMcpServer(ctx) {
           structuredContent: {
             initialTab,
             dashboard: safeDashboard,
+          },
+        };
+      }
+
+      if (name === 'open_token_watch') {
+        const cleanArgs = validateToolArgs(name, {
+          type: 'object',
+          properties: {
+            windowMinutes: { type: 'integer', minimum: 5, maximum: 180 },
+          },
+        }, args);
+        const baseCfg = readTokenWatchConfig({ dataDir: ctx.roots.dataDir }).config;
+        const override = Number.isInteger(cleanArgs?.windowMinutes)
+          ? { ...baseCfg, windowMinutes: cleanArgs.windowMinutes }
+          : null;
+        const snapshot = await collectTokenWatchSnapshot({
+          dataDir: ctx.roots.dataDir,
+          pluginRoot: ctx.roots.pluginRoot,
+          configOverride: override,
+        });
+        return {
+          content: [{ type: 'text', text: buildTokenWatchSummaryLine(snapshot) }],
+          structuredContent: {
+            ok: true,
+            snapshot,
           },
         };
       }
