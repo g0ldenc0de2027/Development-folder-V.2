@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param(
     [ValidateSet('Audit','Commit','Publish')]
@@ -382,6 +382,20 @@ try {
 
         $statusIndexFile = $null
         if ($isCurrent -and $Mode -ceq 'Commit') { $statusIndexFile = $commitIndexFile }
+        $lsFlags = @(Invoke-GitText -Directory $treePath -Arguments @('-c','core.quotepath=false','ls-files','-v') -Operation 'ls-files-flags' -IndexFile $statusIndexFile)
+        $hiddenFlagPaths = @(foreach ($entry in $lsFlags) {
+            if ($entry.Length -ge 3 -and $entry[1] -ceq ' ') {
+                $tag = $entry[0]
+                if ($tag -ceq 'S' -or ([char]::IsAsciiLetterLower($tag))) {
+                    $entry.Substring(2)
+                }
+            }
+        })
+        if ($hiddenFlagPaths.Count -gt 0) {
+            Write-Output ('BLOCKED: INDEX_FLAG_HIDDEN_CHANGES (' + $hiddenFlagPaths.Count + ' files): ' + $relativeWorktree)
+            $failed = $true
+            continue
+        }
         $allStatusLines = @(Invoke-GitText -Directory $treePath -Arguments @('-c','core.quotepath=false','status','--porcelain=v1','--ignored=matching','--untracked-files=all','--ignore-submodules=none') -Operation 'status' -IndexFile $statusIndexFile)
         $statusLines = @($allStatusLines | Where-Object { -not $_.StartsWith('!! ',[StringComparison]::Ordinal) })
         $ignoredPaths = @(foreach ($line in $allStatusLines) {

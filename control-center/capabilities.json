@@ -2,7 +2,7 @@
   "schemaVersion": 3,
   "product": "DF Control Center",
   "version": "1.0.0-v3.27",
-  "modelOnlyTools": [],
+  "modelOnlyTools": ["app_estimate_project_effort"],
   "groups": [
     {
       "id": "projects",
@@ -139,7 +139,7 @@
       "order": 25,
       "status": "active",
       "description": "Расход за сегодня/7д/30д/всё время, 14-дневный график, экономия кэша, живые квоты и редактор тарифов моделей.",
-      "tools": ["app_refresh_usage", "app_update_model_pricing", "app_cache_engine_action", "app_token_craft_guard_config"],
+      "tools": ["app_refresh_usage", "app_update_model_pricing", "app_cache_engine_action", "app_token_craft_guard_config", "app_estimate_project_effort"],
       "ctrl03Safe": true
     },
     {
