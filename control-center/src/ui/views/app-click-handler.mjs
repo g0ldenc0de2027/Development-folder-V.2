@@ -537,6 +537,20 @@ export function registerAppClickHandler({
         await refreshDashboard(true);
         return tr(res, 'PR обновлены', 'Ошибка PR');
       }
+      if (action === 'runner-check-status') {
+        const repoSlug = document.getElementById('runner-repo-slug')?.value?.trim() || '';
+        if (!repoSlug) return addToast('Укажите репозиторий owner/repo', 'err');
+        const res = await transport.callTool('app_self_hosted_runner_action', { action: 'status', repoSlug });
+        await refreshDashboard(true);
+        return tr(res, `Стратегия CI: ${res?.strategy?.mode || 'готово'}`, res?.guidance || 'Ошибка проверки раннера');
+      }
+      if (action === 'runner-drain') {
+        const repoSlug = document.getElementById('runner-repo-slug')?.value?.trim() || '';
+        if (!repoSlug) return addToast('Укажите репозиторий owner/repo', 'err');
+        const res = await transport.callTool('app_self_hosted_runner_action', { action: 'drain', repoSlug, confirmAction: true });
+        await refreshDashboard(true);
+        return tr(res, 'On-demand drain выполнен', res?.guidance || 'Запуск раннера заблокирован');
+      }
       if (action === 'open-link') { const ok = await transport.openExternalLink(btn.dataset.url); if (!ok) addToast('Ссылка недоступна', 'err'); return; }
       if (action === 'viewer-cmd') {
         const cmd = btn.dataset.cmd || 'status';

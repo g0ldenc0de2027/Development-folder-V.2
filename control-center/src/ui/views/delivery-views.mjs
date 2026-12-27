@@ -380,6 +380,17 @@ registerView({
     const prs = state.dashboard.summaries['pr-release-gate'] || {};
     const repos = prs.repos || [];
     const caps = state.hostCaps || {};
+    const rm = prs.runnerManager || {};
+    const safety = rm.safety || null;
+    const strategy = rm.strategy || null;
+    const inv = rm.runners || null;
+    const safetyBadge = !safety
+      ? '<span class="pill">Не проверялся</span>'
+      : safety.allowed
+        ? `<span class="pill pill-ok">${esc(safety.code)}</span>`
+        : `<span class="pill pill-danger">${esc(safety.code)}</span>`;
+    const modeBadge = strategy ? `<span class="pill pill-info">${esc(strategy.mode)}</span>` : '';
+    const planBadge = rm.githubPlan ? `<span class="pill">plan: ${esc(rm.githubPlan)}</span>` : '';
 
     return `
       <div class="panel">
@@ -419,6 +430,27 @@ registerView({
                   </div>`}
               </div>
             </div>`).join('')}
+        </div>
+      </div>
+
+      <div class="panel u-mt-1">
+        <div class="panel-head">
+          <div class="panel-title">Адаптивный CI & On-Demand Runner (Private Guard)</div>
+          <div class="inline-actions">
+            ${safetyBadge}
+            ${modeBadge}
+            ${planBadge}
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="inline-actions">
+            <input id="runner-repo-slug" class="input input-sm mono" type="text" aria-label="GitHub репозиторий owner/repo" placeholder="owner/private-repo" value="${esc(rm.repoSlug || '')}">
+            <button type="button" class="btn btn-sm" data-action="runner-check-status">${dfIcon('search')} Проверить план и раннер</button>
+            <button type="button" class="btn btn-sm btn-primary" data-action="runner-drain">${dfIcon('play')} Запустить drain</button>
+          </div>
+          ${strategy ? `<div class="section-sub u-mt-1">${esc(strategy.summary)}</div>` : '<div class="section-sub u-mt-1">Проверьте репозиторий, чтобы автоматически выбрать cloud-public, cloud-lean или hybrid-private (self-hosted разрешён строго для PRIVATE).</div>'}
+          ${inv ? `<div class="section-sub mono u-mt-1">Раннеры: всего ${esc(inv.total)} · online ${esc(inv.online)} · offline ${esc(inv.offline)} · busy ${esc(inv.busy)}</div>` : ''}
+          ${rm.error ? `<div class="section-sub u-mt-1"><span class="pill pill-danger">${esc(rm.error)}</span></div>` : ''}
         </div>
       </div>
     `;

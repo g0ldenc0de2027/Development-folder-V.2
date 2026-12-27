@@ -76,6 +76,7 @@ const READ_ACTIONS_BY_TOOL = Object.freeze({
     'build_immunity_lock', 'get_pre_task_recall',
   ]),
   app_commercial_idea_action: Object.freeze(['list', 'get', 'stats', 'get_thresholds']),
+  app_self_hosted_runner_action: Object.freeze(['status', 'preflight']),
 });
 
 const CONFIRMED_ACTIONS_BY_TOOL = Object.freeze({
@@ -91,6 +92,7 @@ const CONFIRMED_ACTIONS_BY_TOOL = Object.freeze({
   app_todo_action: Object.freeze(['send_to_df_kb', 'hotkey_start', 'import_json']),
   app_improvement_journal_action: Object.freeze(['promote_to_shared_kb', 'approve_l3_gate']),
   app_commercial_idea_action: Object.freeze(['launch_project_draft']),
+  app_self_hosted_runner_action: Object.freeze(['drain']),
 });
 
 export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
@@ -208,6 +210,12 @@ export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
     if (CONFIRMED_ACTIONS_BY_TOOL.app_commercial_idea_action.includes(args?.action)) return 'confirmed-write';
     if (args?.action === 'save_thresholds' && typeof args?.radarScoutPath === 'string') return 'confirmed-write';
     if (READ_ACTIONS_BY_TOOL.app_commercial_idea_action.includes(args?.action)) return 'public-read';
+    return 'authenticated-write';
+  },
+  app_self_hosted_runner_action: (args) => {
+    const act = String(args?.action || '').trim();
+    if (READ_ACTIONS_BY_TOOL.app_self_hosted_runner_action.includes(act)) return 'authenticated-read';
+    if (CONFIRMED_ACTIONS_BY_TOOL.app_self_hosted_runner_action.includes(act)) return 'confirmed-write';
     return 'authenticated-write';
   },
   app_workspace_action: (args) => {
