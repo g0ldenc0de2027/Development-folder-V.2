@@ -1,0 +1,105 @@
+rules:
+  - id: df.typescript.tainted-eval
+    message: Untrusted HTTP or browser location input reaches eval; use a non-executable parser or an explicit allowlist.
+    languages:
+      - typescript
+    mode: taint
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: CWE-95
+      confidence: MEDIUM
+      subcategory: vuln
+    pattern-sources:
+      - pattern-either:
+          - pattern: $REQ.query.$FIELD
+          - pattern: $REQ.query[$KEY]
+          - pattern: $REQ.body.$FIELD
+          - pattern: $REQ.body[$KEY]
+          - pattern: $REQ.params.$FIELD
+          - pattern: $REQ.params[$KEY]
+          - pattern: window.location.search
+          - pattern: window.location.hash
+          - pattern: window.location.href
+          - pattern: location.search
+          - pattern: location.hash
+          - pattern: location.href
+          - pattern: document.location.search
+          - pattern: document.location.hash
+          - pattern: document.location.href
+    pattern-sinks:
+      - pattern: eval($DATA, ...)
+
+  - id: df.python.tainted-eval
+    message: Untrusted HTTP request input reaches eval; use ast.literal_eval or an explicit parser.
+    languages:
+      - python
+    mode: taint
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: CWE-95
+      confidence: HIGH
+      subcategory: vuln
+    pattern-sources:
+      - pattern-either:
+          - pattern: request.args.get(...)
+          - pattern: request.args[...]
+          - pattern: request.form.get(...)
+          - pattern: request.get_json(...)
+    pattern-sinks:
+      - pattern: eval($DATA, ...)
+
+  - id: df.go.sql-injection-sprintf
+    message: SQL query constructed with fmt.Sprintf may allow SQL injection; use parameterized placeholders.
+    languages:
+      - go
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: CWE-89
+      confidence: HIGH
+      subcategory: vuln
+    patterns:
+      - pattern: |
+          $Q := fmt.Sprintf($FMT, ...)
+          ...
+          $DB.Query($Q)
+      - metavariable-regex:
+          metavariable: $FMT
+          regex: (?i)"\s*(SELECT|INSERT|UPDATE|DELETE)\b
+
+  - id: df.java.sql-injection-concat
+    message: SQL query built via string concatenation passed to Statement.executeQuery; use PreparedStatement.
+    languages:
+      - java
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: CWE-89
+      confidence: HIGH
+      subcategory: vuln
+    patterns:
+      - pattern: $STMT.executeQuery($SQL + $VAR)
+      - metavariable-regex:
+          metavariable: $SQL
+          regex: (?i)"\s*(SELECT|INSERT|UPDATE|DELETE)\b
+
+  - id: df.csharp.sql-injection-concat
+    message: SQL command built via string concatenation; use parameterized SqlCommand parameters.
+    languages:
+      - csharp
+    severity: ERROR
+    metadata:
+      category: security
+      cwe: CWE-89
+      confidence: HIGH
+      subcategory: vuln
+    patterns:
+      - pattern: |
+          string $Q = $SQL + $VAR;
+          ...
+          new SqlCommand($Q, ...)
+      - metavariable-regex:
+          metavariable: $SQL
+          regex: (?i)"\s*(SELECT|INSERT|UPDATE|DELETE)\b

@@ -396,9 +396,9 @@ switch ($commandKey) {
     }
 
     'gate' {
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Intake', 'Contract', 'Lifecycle', 'Oracle', 'AgenticSbom', 'Capabilities', 'HighTrust', 'Design', 'LocalCi', 'TrackedEol', 'ZeQuick', 'ProjectCi', 'DesktopInstaller', 'RequireEvidenceReports', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'ProtocolPath', 'QuestionsPath', 'GlossaryPath', 'ContractPath', 'RiskProfile', 'StatePath', 'TargetState', 'TargetPaths', 'TrustedApprovalKeysPath', 'EvidenceDir', 'SarifOutPath', 'LocalCiAction', 'LocalCiTarget', 'OutDir')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Intake', 'Contract', 'Lifecycle', 'Oracle', 'AgenticSbom', 'Capabilities', 'HighTrust', 'Design', 'LocalCi', 'TrackedEol', 'ZeQuick', 'ProjectCi', 'DesktopInstaller', 'SastCanaries', 'ReleaseCheck', 'SecurityWatch', 'OfflineOnly', 'RequireSemgrep', 'DryRun', 'RequireEvidenceReports', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'ProtocolPath', 'QuestionsPath', 'GlossaryPath', 'ContractPath', 'RiskProfile', 'StatePath', 'TargetState', 'TargetPaths', 'TrustedApprovalKeysPath', 'EvidenceDir', 'SarifOutPath', 'LocalCiAction', 'LocalCiTarget', 'OutDir', 'TempRoot', 'RulesPath', 'Version', 'PreviousVersion', 'Remote', 'PolicyPath', 'WatchRoot', 'ApproveProjectPath', 'RevokeProjectPath', 'BaselineReportPath', 'ReportDir')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
-        $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'], $parsed.Switches['Spec'], $parsed.Switches['SpecConverge'], $parsed.Switches['Intake'], $parsed.Switches['Contract'], $parsed.Switches['Lifecycle'], $parsed.Switches['Oracle'], $parsed.Switches['AgenticSbom'], $parsed.Switches['Capabilities'], $parsed.Switches['HighTrust'], $parsed.Switches['Design'], $parsed.Switches['LocalCi'], $parsed.Switches['TrackedEol'], $parsed.Switches['ZeQuick'], $parsed.Switches['ProjectCi'], $parsed.Switches['DesktopInstaller'] | Where-Object { $_ }).Count
+        $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'], $parsed.Switches['Spec'], $parsed.Switches['SpecConverge'], $parsed.Switches['Intake'], $parsed.Switches['Contract'], $parsed.Switches['Lifecycle'], $parsed.Switches['Oracle'], $parsed.Switches['AgenticSbom'], $parsed.Switches['Capabilities'], $parsed.Switches['HighTrust'], $parsed.Switches['Design'], $parsed.Switches['LocalCi'], $parsed.Switches['TrackedEol'], $parsed.Switches['ZeQuick'], $parsed.Switches['ProjectCi'], $parsed.Switches['DesktopInstaller'], $parsed.Switches['SastCanaries'], $parsed.Switches['ReleaseCheck'], $parsed.Switches['SecurityWatch'] | Where-Object { $_ }).Count
         if ($modeCount -gt 1) { Fail 'DF_GATE_CONFLICTING_MODES' }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if (-not $parsed.Switches['Capabilities']) { Assert-NotBareAdminRoot $ctx }
@@ -581,6 +581,54 @@ switch ($commandKey) {
             $diOut = & (Join-Path $dfScriptsRoot 'build-desktop-installer.ps1') -OutDir ([string]$parsed.Values['OutDir']) -Json
             if ($LASTEXITCODE -ne 0) { Fail "DF_DESKTOP_INSTALLER_FAILED:exit=$LASTEXITCODE" }
             Write-OutputResult -Data (($diOut -join "`n") | ConvertFrom-Json) -AsJson ([bool]$parsed.Switches['Json'])
+        } elseif ($parsed.Switches['SastCanaries']) {
+            $global:LASTEXITCODE = 0
+            $scArgs = @{ RepoRoot = $ctx.ProjectRoot }
+            if ($parsed.Values.Contains('TempRoot')) { $scArgs['TempRoot'] = [string]$parsed.Values['TempRoot'] }
+            if ($parsed.Values.Contains('RulesPath')) { $scArgs['RulesPath'] = [string]$parsed.Values['RulesPath'] }
+            if ($parsed.Switches['OfflineOnly']) { $scArgs['OfflineOnly'] = $true }
+            if ($parsed.Switches['RequireSemgrep']) { $scArgs['RequireSemgrep'] = $true }
+            if ($parsed.Switches['Json']) { $scArgs['Json'] = $true }
+            & (Join-Path $dfScriptsRoot 'verify-sast-canaries.ps1') @scArgs
+            if ($LASTEXITCODE -ne 0) { $dfHandlerExit = $LASTEXITCODE; return }
+        } elseif ($parsed.Switches['ReleaseCheck']) {
+            if (-not $parsed.Values.Contains('Version') -and -not $parsed.Values.Contains('PolicyPath') -and -not $parsed.Values.Contains('Remote')) {
+                Fail 'DF_RELEASE_CHECK_ARGS_REQUIRED'
+            }
+            if ($parsed.Values.Contains('PreviousVersion') -and -not $parsed.Values.Contains('Version')) {
+                Fail 'DF_RELEASE_CHECK_VERSION_REQUIRED'
+            }
+            Import-Module (Join-Path $dfScriptsRoot 'lib/GitBundleAndRelease.psm1') -Force
+            $rcOut = [ordered]@{ schema = 'df-release-check/v1'; status = 'pass' }
+            if ($parsed.Values.Contains('Version')) {
+                $ver = [string]$parsed.Values['Version']
+                $vCheck = Test-DfSemVer -Version $ver
+                $rcOut['versionCheck'] = $vCheck
+                if (-not $vCheck.valid) { Fail "DF_RELEASE_SEMVER_INVALID:$ver" }
+                if ($parsed.Values.Contains('PreviousVersion')) {
+                    $cmp = Compare-DfSemVer -Left $ver -Right ([string]$parsed.Values['PreviousVersion'])
+                    $rcOut['semverCompare'] = $cmp
+                    if ($cmp -le 0) { Fail "DF_RELEASE_SEMVER_NOT_NEWER:$ver" }
+                }
+            }
+            if ($parsed.Values.Contains('PolicyPath') -or $parsed.Values.Contains('Remote')) {
+                $rpArgs = @{ ProjectRoot = $ctx.ProjectRoot }
+                if ($parsed.Values.Contains('Remote')) { $rpArgs['Remote'] = [string]$parsed.Values['Remote'] }
+                if ($parsed.Values.Contains('PolicyPath')) { $rpArgs['PolicyPath'] = [string]$parsed.Values['PolicyPath'] }
+                $rcOut['pushPolicy'] = Test-DfReleasePushPolicy @rpArgs
+            }
+            Write-OutputResult -Data $rcOut -AsJson ([bool]$parsed.Switches['Json'])
+        } elseif ($parsed.Switches['SecurityWatch']) {
+            $swRoot = if ($parsed.Values.Contains('WatchRoot')) { [string]$parsed.Values['WatchRoot'] } else { $ctx.ProjectRoot }
+            $swArgs = @{ Root = $swRoot }
+            if ($parsed.Values.Contains('ApproveProjectPath')) { $swArgs['ApproveProjectPath'] = [string]$parsed.Values['ApproveProjectPath'] }
+            if ($parsed.Values.Contains('RevokeProjectPath')) { $swArgs['RevokeProjectPath'] = [string]$parsed.Values['RevokeProjectPath'] }
+            if ($parsed.Values.Contains('BaselineReportPath')) { $swArgs['BaselineReportPath'] = [string]$parsed.Values['BaselineReportPath'] }
+            if ($parsed.Values.Contains('ReportDir')) { $swArgs['ReportDir'] = [string]$parsed.Values['ReportDir'] }
+            if ($parsed.Switches['DryRun']) { $swArgs['DryRun'] = $true }
+            if ($parsed.Switches['Json']) { $swArgs['Json'] = $true }
+            & (Join-Path $dfScriptsRoot 'security-watch.ps1') @swArgs
+            if ($LASTEXITCODE -ne 0) { $dfHandlerExit = $LASTEXITCODE; return }
         } else {
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $scanDirs = @('scripts', 'tests') | ForEach-Object { Join-Path $ctx.ProjectRoot $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Container }
@@ -1020,6 +1068,23 @@ switch ($commandKey) {
         Import-Module (Join-Path $dfScriptsRoot 'lib/StudioBackup.psm1') -Force
         Import-Module (Join-Path $dfScriptsRoot 'lib/StudioSigning.psm1') -Force
         switch ($sub) {
+            'bundle' {
+                $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('TestRestore', 'Json') -ValueFlags @('ProjectRoot', 'Destination', 'Keep', 'TempRoot')
+                if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
+                if (-not $parsed.Values.Contains('Destination')) { Fail 'DF_BACKUP_MISSING:Destination' }
+                Import-Module (Join-Path $dfScriptsRoot 'lib/GitBundleAndRelease.psm1') -Force
+                $srcRoot = if ($parsed.Values.Contains('ProjectRoot')) { [string]$parsed.Values['ProjectRoot'] } else { (Resolve-Path -LiteralPath (Join-Path $dfScriptsRoot '..')).Path }
+                $gbArgs = @{
+                    ProjectRoot = $srcRoot
+                    Destination = [string]$parsed.Values['Destination']
+                }
+                if ($parsed.Values.Contains('Keep')) { $gbArgs['Keep'] = [int]$parsed.Values['Keep'] }
+                if ($parsed.Switches['TestRestore']) { $gbArgs['TestRestore'] = $true }
+                if ($parsed.Values.Contains('TempRoot')) { $gbArgs['TempRoot'] = [string]$parsed.Values['TempRoot'] }
+                $res = Invoke-DfGitBundleBackup @gbArgs
+                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                break
+            }
             'run' {
                 $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('DryRun', 'IncludeInbox', 'Json') -ValueFlags @('ProjectRoot', 'OutDir', 'ExtraPaths', 'SqlitePaths', 'SigningKeyPath', 'Signer')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
