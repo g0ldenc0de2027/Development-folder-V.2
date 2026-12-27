@@ -152,48 +152,116 @@ export class ProcessSupervisor {
           timeout: 5000,
           windowsHide: true,
         });
-        return { killed: true, method: 'win32_taskkill' };
+        // ADR-0013: PID-only taskkill cannot prove ownership of detached/re-parented descendants.
+        return {
+          killed: true,
+          method: 'win32_taskkill',
+          result: 'partial',
+          killedTree: false,
+          ownershipProof: 'pid_only_taskkill',
+        };
       } catch (err) {
         const msg = `${err?.stderr || ''} ${err?.stdout || ''} ${err?.message || ''}`.trim();
         if (/not found|no running instance|не найден/i.test(msg)) {
-          return { killed: true, method: 'already_exited', detail: msg };
+          return {
+            killed: true,
+            method: 'already_exited',
+            result: 'already_exited',
+            killedTree: false,
+            ownershipProof: 'none',
+            detail: msg,
+          };
         }
         try {
           process.kill(numericPid, 'SIGKILL');
-          return { killed: true, method: 'node_sigkill_fallback', detail: msg };
+          return {
+            killed: true,
+            method: 'node_sigkill_fallback',
+            result: 'partial',
+            killedTree: false,
+            ownershipProof: 'pid_only_taskkill',
+            detail: msg,
+          };
         } catch (innerErr) {
           if (innerErr?.code === 'ESRCH') {
-            return { killed: true, method: 'already_exited', detail: msg };
+            return {
+              killed: true,
+              method: 'already_exited',
+              result: 'already_exited',
+              killedTree: false,
+              ownershipProof: 'none',
+              detail: msg,
+            };
           }
-          return { killed: false, method: 'win32_kill_failed', detail: innerErr?.message || msg };
+          return {
+            killed: false,
+            method: 'win32_kill_failed',
+            result: 'failed',
+            killedTree: false,
+            ownershipProof: 'none',
+            detail: innerErr?.message || msg,
+          };
         }
       }
     }
     try {
       process.kill(numericPid, 'SIGKILL');
-      return { killed: true, method: 'posix_sigkill' };
+      return {
+        killed: true,
+        method: 'posix_sigkill',
+        result: 'partial',
+        killedTree: false,
+        ownershipProof: 'posix_pid_only',
+      };
     } catch (err) {
       if (err?.code === 'ESRCH') {
-        return { killed: true, method: 'already_exited' };
+        return {
+          killed: true,
+          method: 'already_exited',
+          result: 'already_exited',
+          killedTree: false,
+          ownershipProof: 'none',
+        };
       }
-      return { killed: false, method: 'posix_kill_failed', detail: err?.message || 'kill failed' };
+      return {
+        killed: false,
+        method: 'posix_kill_failed',
+        result: 'failed',
+        killedTree: false,
+        ownershipProof: 'none',
+        detail: err?.message || 'kill failed',
+      };
     }
   }
 
   async stopJob(jobId) {
     const rec = this.jobs.get(jobId);
     if (!rec) {
-      return { stopped: false, reason: 'JOB_NOT_FOUND' };
+      return { stopped: false, reason: 'JOB_NOT_FOUND', result: 'failed', killedTree: false, ownershipProof: 'none' };
     }
     if (!needsStop(rec)) {
-      return { stopped: true, method: 'already_exited', job: this.serializeJob(rec) };
+      return {
+        stopped: true,
+        method: 'already_exited',
+        result: 'already_exited',
+        killedTree: false,
+        ownershipProof: 'none',
+        job: this.serializeJob(rec),
+      };
     }
-    let killResult = { killed: true, method: 'no_pid' };
+    let killResult = { killed: true, method: 'no_pid', result: 'already_exited', killedTree: false, ownershipProof: 'none' };
     if (rec.pid) {
       killResult = await this.killPidTree(rec.pid);
       // A close event may have confirmed exit during the tree kill.
       if (!needsStop(rec)) {
-        return { stopped: true, method: 'already_exited', job: this.serializeJob(rec) };
+        return {
+          stopped: true,
+          method: 'already_exited',
+          result: 'already_exited',
+          killedTree: Boolean(killResult.killedTree),
+          ownershipProof: killResult.ownershipProof || 'none',
+          job: this.serializeJob(rec),
+        };
       }
     }
     try {
@@ -219,6 +287,9 @@ export class ProcessSupervisor {
       return {
         stopped: false,
         reason: 'KILL_FAILED',
+        result: 'failed',
+        killedTree: false,
+        ownershipProof: killResult.ownershipProof || 'none',
         detail: killResult.detail || 'Process termination could not be verified',
         job: this.serializeJob(rec),
       };
@@ -226,7 +297,14 @@ export class ProcessSupervisor {
     rec.status = 'stopped';
     rec.endedAtUtc = new Date().toISOString();
     this.pruneCompletedJobs();
-    return { stopped: true, method: killResult.method, job: this.serializeJob(rec) };
+    return {
+      stopped: true,
+      method: killResult.method,
+      result: killResult.result || 'partial',
+      killedTree: Boolean(killResult.killedTree),
+      ownershipProof: killResult.ownershipProof || 'none',
+      job: this.serializeJob(rec),
+    };
   }
 
   async emergencyStopAll() {

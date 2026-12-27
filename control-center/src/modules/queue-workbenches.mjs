@@ -9,6 +9,7 @@ import { normalizeRepoPath, redactSecrets, resolveScopedPath } from '../core/red
 import { buildPreTaskRecallBlock } from '../core/audit-immunity-logic.mjs';
 import { openImprovementJournalStore } from '../core/improvement-journal-store.mjs';
 import { readTaskCardStatus } from '../core/task-card-status.mjs';
+import { checkWriteSetConflicts } from '../core/worktree-guard.mjs';
 
 const execFileAsync = promisify(execFile);
 const MAX_ARTIFACT_BYTES = 120 * 1024;
@@ -286,14 +287,22 @@ export function createQueueWorkbenchesModule() {
             }
 
             const runningIds = supervisor.listJobs().filter((j) => j.status === 'running' && j.ticketId).map((j) => j.ticketId);
-            const activeSet = new Set((ticket.writeSet || []).map((p) => normalizeRepoPath(p).toLowerCase()));
-            for (const otherId of runningIds) {
-              if (otherId === ticketId) continue;
-              const other = manifest.tickets.find((t) => t.id === otherId);
-              const overlap = (other?.writeSet || []).some((p) => activeSet.has(normalizeRepoPath(p).toLowerCase()));
-              if (overlap) {
-                throw new Error(`WRITESET_COLLISION_WITH_RUNNING:${otherId}`);
-              }
+            const activeLocks = runningIds
+              .filter((otherId) => otherId !== ticketId)
+              .map((otherId) => manifest.tickets.find((t) => t.id === otherId))
+              .filter((other) => other && Array.isArray(other.writeSet) && other.writeSet.length > 0)
+              .map((other) => ({ projectId: other.repo || ticket.repo || 'default', taskId: other.id, writeSet: other.writeSet }));
+            const wsCheck = checkWriteSetConflicts(activeLocks, {
+              projectId: ticket.repo || 'default',
+              taskId: ticketId,
+              writeSet: ticket.writeSet || [],
+            });
+            if (wsCheck.hasConflict) {
+              const firstTask = wsCheck.conflictingTasks[0] || '';
+              const rawId = firstTask.includes(':') ? firstTask.split(':').slice(1).join(':') : firstTask;
+              const matched = manifest.tickets.find((t) => String(t.id || '').toLowerCase() === rawId.toLowerCase());
+              const otherId = matched?.id || rawId;
+              throw new Error(`WRITESET_COLLISION_WITH_RUNNING:${otherId}`);
             }
 
             const agent = String(args?.agent || 'auto').trim().toLowerCase();

@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 
@@ -1117,7 +1117,36 @@ if (-not $StagedOnly -or -not $Quiet -or $RepositoryRoot -ne (Get-Location).Path
         }
     }
 
-    if ($passed -ne 36) { throw ('TASK_WORKTREE_REGRESSION_COUNT_MISMATCH: expected 36, got ' + $passed) }
+    Case 'T-575 blocks assume-unchanged and skip-worktree index flags' {
+        $probeFile = Join-Path $mainTree 'tracked.txt'
+        if (-not [IO.File]::Exists($probeFile)) {
+            $probeFile = @(Get-ChildItem -LiteralPath $mainTree -File | Select-Object -First 1 -ExpandProperty FullName)[0]
+        }
+        $relName = [IO.Path]::GetRelativePath($mainTree, $probeFile).Replace('\', '/')
+        try {
+            Invoke-Git $mainTree @('update-index', '--skip-worktree', '--', $relName) | Out-Null # reason: testing Git skip-worktree flag
+            $blockedSkip = Invoke-Audit -Mode 'Audit' -RepositoryRoot $mainTree
+            if ($blockedSkip.ExitCode -eq 0 -or $blockedSkip.Output -notmatch 'INDEX_FLAG_HIDDEN_CHANGES') {
+                throw ('SKIP_WORKTREE_NOT_BLOCKED:' + $blockedSkip.Output + $blockedSkip.Error)
+            }
+            Invoke-Git $mainTree @('update-index', '--no-skip-worktree', '--', $relName) | Out-Null # reason: clearing Git skip-worktree flag
+            Invoke-Git $mainTree @('update-index', '--assume-unchanged', '--', $relName) | Out-Null
+            $blockedAssume = Invoke-Audit -Mode 'Audit' -RepositoryRoot $mainTree
+            if ($blockedAssume.ExitCode -eq 0 -or $blockedAssume.Output -notmatch 'INDEX_FLAG_HIDDEN_CHANGES') {
+                throw ('ASSUME_UNCHANGED_NOT_BLOCKED:' + $blockedAssume.Output + $blockedAssume.Error)
+            }
+            Invoke-Git $mainTree @('update-index', '--skip-worktree', '--', $relName) | Out-Null # reason: testing combined Git flags
+            $blockedBoth = Invoke-Audit -Mode 'Audit' -RepositoryRoot $mainTree
+            if ($blockedBoth.ExitCode -eq 0 -or $blockedBoth.Output -notmatch 'INDEX_FLAG_HIDDEN_CHANGES') {
+                throw ('COMBINED_INDEX_FLAGS_NOT_BLOCKED:' + $blockedBoth.Output + $blockedBoth.Error)
+            }
+        } finally {
+            Invoke-Git $mainTree @('update-index', '--no-skip-worktree', '--', $relName) | Out-Null # reason: clearing Git skip-worktree flag
+            Invoke-Git $mainTree @('update-index', '--no-assume-unchanged', '--', $relName) | Out-Null
+        }
+    }
+
+    if ($passed -ne 37) { throw ('TASK_WORKTREE_REGRESSION_COUNT_MISMATCH: expected 37, got ' + $passed) }
     Write-Output ('TASK-WORKTREE-REGRESSIONS: ' + $passed + ' passed, 0 failed')
 }
 finally {
