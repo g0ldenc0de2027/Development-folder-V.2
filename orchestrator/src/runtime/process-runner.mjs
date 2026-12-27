@@ -3,7 +3,7 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import { finished } from 'node:stream/promises';
 import { ArbiterError } from '../ledger/db.mjs';
-import { killProcessTree, spawnJobBoundProcess } from './job-object.mjs';
+import { killProcessTree, runWithWin32JobObject, spawnJobBoundProcess } from './job-object.mjs';
 import { validateToolExecution } from './malfex-guard.mjs';
 
 export const PERMISSION_LEVELS = Object.freeze(['P0', 'P1', 'P2', 'P3']);
@@ -128,6 +128,7 @@ export async function runSandboxedCommand({
   permissionLevel = 'P0',
   sandboxActive = false,
   readOnlySafe = false,
+  useWin32JobObject = false,
 } = {}) {
   const perm = resolvePermissionLevel({
     runnerVerified,
@@ -157,6 +158,48 @@ export async function runSandboxedCommand({
 
   if (typeof command !== 'string' || command.trim().length === 0 || /[&|;><`$()\r\n]/.test(command)) {
     throw new ArbiterError('ERR_UNSAFE_COMMAND', 400, `Command "${command}" contains invalid characters or is empty.`);
+  }
+
+  if (useWin32JobObject) {
+    if (process.platform !== 'win32') {
+      throw new ArbiterError('ERR_WIN32_JOB_OBJECT_UNSUPPORTED', 501, 'useWin32JobObject requires Windows.');
+    }
+    if (stdinText || logDir) {
+      throw new ArbiterError(
+        'ERR_JOB_RUNNER_UNSUPPORTED_OPTIONS',
+        400,
+        'useWin32JobObject does not support stdinText or logDir; refusing silent fallback.'
+      );
+    }
+    const startedAtJob = Date.now();
+    const jobRes = await runWithWin32JobObject({
+      command,
+      args,
+      cwd,
+      env,
+      timeoutMs,
+      maxOutputBytes: Math.max(1024, Number(maxBufferBytes) || DEFAULT_MAX_BUFFER_BYTES),
+    });
+    const effectiveExitCode = jobRes.ok
+      ? jobRes.exitCode
+      : (jobRes.exitCode !== 0 ? jobRes.exitCode : 1);
+    return {
+      ok: jobRes.ok,
+      exitCode: effectiveExitCode,
+      signal: jobRes.timedOut ? 'SIGKILL' : null,
+      timedOut: jobRes.timedOut,
+      outputLimitExceeded: jobRes.outputLimitExceeded,
+      forcedDescendantsTerminated: jobRes.forcedDescendantsTerminated,
+      jobObjectUsed: jobRes.jobObjectUsed,
+      activeProcessesRemaining: jobRes.activeProcessesRemaining,
+      durationMs: Date.now() - startedAtJob,
+      stdout: jobRes.stdout,
+      stderr: jobRes.stderr,
+      stdoutPath: null,
+      stderrPath: null,
+      permissionLevel: perm.effectiveLevel,
+      degradedToReadOnly: perm.degraded,
+    };
   }
 
   let stdoutStream = null;

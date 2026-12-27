@@ -119,6 +119,9 @@ export function buildFleetAnalytics({ adapters, controlConfig, scoreboard, snap,
       firstPassRate: totalArbRuns > 0
         ? Math.round((totalArbFirstPass / totalArbRuns) * 100)
         : (sbEntry?.stats?.firstPassRate ? Math.round(Number(sbEntry.stats.firstPassRate) * 100) : 0),
+      costPerFirstPassSuccessUsd: totalArbFirstPass > 0
+        ? Math.round((((Number(wAll.estimatedApiCostUsd) || 0) + (Number(arbExact?.costUsdTotal) || 0)) / totalArbFirstPass) * 10000) / 10000
+        : null,
       compositeScore: Number(compositeScore) || 0,
     });
 
@@ -173,6 +176,9 @@ export function buildFleetAnalytics({ adapters, controlConfig, scoreboard, snap,
         cacheHitPercent: Number(wAll.cacheHitPercent || 0),
         runsTotal: Number(arb?.runsTotal || 0),
         firstPassRate: arb?.runsTotal > 0 ? Math.round((arb.firstPassCount / arb.runsTotal) * 100) : 0,
+        costPerFirstPassSuccessUsd: Number(arb?.firstPassCount) > 0
+          ? Math.round((((Number(wAll.estimatedApiCostUsd) || 0) + (Number(arb?.costUsdTotal) || 0)) / Number(arb.firstPassCount)) * 10000) / 10000
+          : null,
         compositeScore: Number(arb?.compositeScore || 0),
       });
     }
@@ -484,6 +490,25 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
     id: 'usage-economics',
     tools: [
       {
+        name: 'app_estimate_project_effort',
+        title: 'Estimate Project Effort (P50/P80/P95)',
+        description: 'Computes P50/P80/P95 calendar days, AI compute hours, human review hours, and task/run counts from project class, UI type, and requirements (explicitly marks illustrative vs empirical).',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            projectClass: { type: 'string', enum: ['C1', 'C2', 'C3'] },
+            interfaceType: { type: 'string', enum: ['none', 'cli', 'web', 'desktop'] },
+            mandatoryRequirements: { type: 'integer', minimum: 1, maximum: 500 },
+            optionalRequirements: { type: 'integer', minimum: 0, maximum: 500 },
+            historicalProjects: { type: 'array', items: { type: 'object' } },
+          },
+        },
+        visibility: ['app', 'model'],
+        async handler(args) {
+          return { ok: true, estimate: estimateProjectEffort(args || {}) };
+        },
+      },
+      {
         name: 'app_refresh_usage',
         title: 'Refresh Token, Quota & Cost Telemetry',
         description: 'Re-scans local session telemetry (today, 7d week, 30d month, allTime), Antigravity quotas, Codex rate limits, Claude usage, and ARBITER SQLite WAL ledger.',
@@ -491,7 +516,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
           type: 'object',
           properties: {},
         },
-        visibility: ['app'],
+        visibility: ['app', 'model'],
         async handler(_args, ctx) {
           const snap = await buildSnapshot(ctx, true);
           await ctx.store.appendOperatorAudit(
@@ -517,7 +542,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
           },
           required: ['modelKey', 'inputPer1M', 'cachedInputPer1M', 'outputPer1M'],
         },
-        visibility: ['app'],
+        visibility: ['app', 'model'],
         async handler(args, ctx) {
           const modelKey = String(args?.modelKey || '').trim();
           if (!modelKey) throw new Error('INVALID_MODEL_KEY');
@@ -571,7 +596,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
           },
           required: ['action'],
         },
-        visibility: ['app'],
+        visibility: ['app', 'model'],
         async handler(args, ctx) {
           const action = String(args?.action || 'status');
           const cas = new LocalCasCache({ store: ctx.store });
@@ -692,7 +717,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
           },
           required: ['action'],
         },
-        visibility: ['app'],
+        visibility: ['app', 'model'],
         async handler(args, ctx) {
           const action = String(args?.action || 'get');
           const cfgPath = resolveGuardPath(ctx);
@@ -793,7 +818,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
           },
           required: ['action'],
         },
-        visibility: ['app'],
+        visibility: ['app', 'model'],
         async handler(args, ctx) {
           const action = String(args?.action || 'list');
           if (action === 'list') {
@@ -1029,6 +1054,103 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
         alerts,
         data: snap,
       };
+    },
+  };
+}
+
+const ESTIMATOR_CLASS_NORMS = {
+  C1: { baseDaysPer10: 0.9, computeHoursPer10: 1.8, humanHoursPer10: 0.6 },
+  C2: { baseDaysPer10: 1.65, computeHoursPer10: 3.6, humanHoursPer10: 1.15 },
+  C3: { baseDaysPer10: 2.8, computeHoursPer10: 6.2, humanHoursPer10: 2.1 },
+};
+
+const ESTIMATOR_UI_MULT = {
+  none: 0.85,
+  cli: 0.9,
+  web: 1.0,
+  desktop: 1.15,
+};
+
+/**
+ * Predictive P50/P80/P95 project effort & AI compute estimator (from 5. AIPANEL ADR-0010).
+ * Reports `percentilesAreEmpirical: false` and `confidence: 'illustrative_scenarios'`
+ * until >= 3 valid completed historical projects are supplied.
+ */
+export function estimateProjectEffort({
+  projectClass = 'C2',
+  interfaceType = 'desktop',
+  mandatoryRequirements = 30,
+  optionalRequirements = 10,
+  historicalProjects = [],
+} = {}) {
+  const normClass = ['C1', 'C2', 'C3'].includes(String(projectClass).toUpperCase())
+    ? String(projectClass).toUpperCase()
+    : 'C2';
+  const normUi = Object.hasOwn(ESTIMATOR_UI_MULT, String(interfaceType).toLowerCase())
+    ? String(interfaceType).toLowerCase()
+    : 'desktop';
+  const mandatory = Math.max(1, Math.floor(Number(mandatoryRequirements) || 0));
+  const optional = Math.max(0, Math.floor(Number(optionalRequirements) || 0));
+  const effectiveRequirements = Math.round((mandatory + 0.35 * optional) * 100) / 100;
+  const scale = effectiveRequirements / 10;
+  const uiMult = ESTIMATOR_UI_MULT[normUi];
+
+  const isPosFinite = (v) => Number.isFinite(Number(v)) && Number(v) > 0;
+  const isNonNegFinite = (v) => Number.isFinite(Number(v)) && Number(v) >= 0;
+  const validHistory = (Array.isArray(historicalProjects) ? historicalProjects : []).filter((p) => (
+    p && isPosFinite(p.effectiveRequirements)
+    && isPosFinite(p.calendarDays)
+    && isPosFinite(p.agentComputeHours)
+    && isNonNegFinite(p.humanReviewHours)
+  ));
+  const empirical = validHistory.length >= 3;
+
+  const quantile = (sorted, q) => {
+    if (sorted.length === 1) return sorted[0];
+    const pos = (sorted.length - 1) * q;
+    const lo = Math.floor(pos);
+    const hi = Math.ceil(pos);
+    return lo === hi ? sorted[lo] : sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+  };
+
+  let daysRates = { p50: ESTIMATOR_CLASS_NORMS[normClass].baseDaysPer10 * uiMult, p80: ESTIMATOR_CLASS_NORMS[normClass].baseDaysPer10 * uiMult * 1.45, p95: ESTIMATOR_CLASS_NORMS[normClass].baseDaysPer10 * uiMult * 2.15 };
+  let compRates = { p50: ESTIMATOR_CLASS_NORMS[normClass].computeHoursPer10 * uiMult, p80: ESTIMATOR_CLASS_NORMS[normClass].computeHoursPer10 * uiMult * 1.45, p95: ESTIMATOR_CLASS_NORMS[normClass].computeHoursPer10 * uiMult * 2.15 };
+  let humRates = { p50: ESTIMATOR_CLASS_NORMS[normClass].humanHoursPer10 * uiMult, p80: ESTIMATOR_CLASS_NORMS[normClass].humanHoursPer10 * uiMult * 1.45, p95: ESTIMATOR_CLASS_NORMS[normClass].humanHoursPer10 * uiMult * 2.15 };
+  if (empirical) {
+    const toSortedRates = (fn) => validHistory.map((p) => (Number(fn(p)) / Number(p.effectiveRequirements)) * 10).sort((a, b) => a - b);
+    const dArr = toSortedRates((p) => p.calendarDays);
+    const cArr = toSortedRates((p) => p.agentComputeHours);
+    const hArr = toSortedRates((p) => p.humanReviewHours);
+    daysRates = { p50: quantile(dArr, 0.5), p80: quantile(dArr, 0.8), p95: quantile(dArr, 0.95) };
+    compRates = { p50: quantile(cArr, 0.5), p80: quantile(cArr, 0.8), p95: quantile(cArr, 0.95) };
+    humRates = { p50: quantile(hArr, 0.5), p80: quantile(hArr, 0.8), p95: quantile(hArr, 0.95) };
+  }
+
+  const tier = (key, taskMult) => {
+    const estimatedTasks = Math.max(1, Math.round((effectiveRequirements / 3.5) * taskMult));
+    return {
+      calendarDays: Math.round(daysRates[key] * scale * 10) / 10,
+      agentComputeHours: Math.round(compRates[key] * scale * 10) / 10,
+      humanReviewHours: Math.round(humRates[key] * scale * 10) / 10,
+      estimatedTasks,
+      estimatedAgentRuns: estimatedTasks * 4,
+    };
+  };
+
+  return {
+    schemaVersion: '1.0',
+    projectClass: normClass,
+    interfaceType: normUi,
+    mandatoryRequirements: mandatory,
+    optionalRequirements: optional,
+    effectiveRequirements,
+    basedOnProjectsCount: validHistory.length,
+    confidence: empirical ? 'empirical' : 'illustrative_scenarios',
+    percentilesAreEmpirical: empirical,
+    forecasts: {
+      p50: tier('p50', 1.0),
+      p80: tier('p80', 1.45),
+      p95: tier('p95', 2.15),
     },
   };
 }
