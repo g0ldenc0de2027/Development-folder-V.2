@@ -1,6 +1,7 @@
 import { discoverWorkspaceTargets } from '../core/df-runner.mjs';
 import { redactSecrets } from '../core/redaction.mjs';
 import {
+  evaluateToolPolicyKernel,
   normalizeToolName,
   requiresAppToken,
   requiresExtensionConfirmation,
@@ -265,6 +266,32 @@ export class ModuleRegistry {
         if (args?.confirmAction !== true) {
           throw new Error(`CONFIRMATION_REQUIRED:${name}`);
         }
+      }
+    }
+    // Enforce fail-closed policy kernel whenever emergencyState, policySubject, or approvalStore is active (P1-01).
+    if (ctx?.emergencyState || ctx?.policySubject || ctx?.approvalStore) {
+      const serverSubject = ctx?.policySubject || {
+        subjectId: 'authenticated-local-operator',
+        role: decision.authClass === 'confirmed-write' ? 'OWNER' : 'OPERATOR',
+        capabilities: decision.authClass === 'confirmed-write' ? ['tool:write', 'tool:confirm'] : ['tool:write'],
+        projectId: ctx?.projectId || 'v2:main',
+      };
+      const kernelDecision = evaluateToolPolicyKernel({
+        toolName: name,
+        args: cleanArgs,
+        declaredPolicy: entry.authPolicy || null,
+        subject: serverSubject,
+        evidence: {
+          emergencyState: ctx?.emergencyState || 'NORMAL',
+        },
+        approval: ctx?.approval || null,
+        approvalStore: ctx?.approvalStore || null,
+        consumeApproval: Boolean(ctx?.approvalStore),
+        projectId: ctx?.projectId || 'v2:main',
+        policy: ctx?.policy,
+      });
+      if (kernelDecision.decision !== 'ALLOW') {
+        throw new Error(`POLICY_DENIED:${kernelDecision.reasons.join(',')}`);
       }
     }
     return await entry.handler(cleanArgs, ctx);

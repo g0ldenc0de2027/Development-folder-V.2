@@ -8,6 +8,17 @@ import { redactSecrets } from './redaction.mjs';
 const execFileAsync = promisify(execFile);
 const MAX_RING_CHARS = 128 * 1024;
 export const MAX_RETAINED_JOBS = 100;
+export const DISPATCH_STATES = Object.freeze([
+  'DISPATCH_INTENT',
+  'ADAPTER_STARTED',
+  'COMPLETED',
+  'FAILED',
+  'OUTCOME_UNKNOWN',
+  'RECONCILED_APPLIED',
+  'RECONCILED_NOT_APPLIED',
+  'RECONCILED_DIVERGED',
+]);
+const UNRESOLVED_DISPATCH_STATES = new Set(['DISPATCH_INTENT', 'ADAPTER_STARTED', 'OUTCOME_UNKNOWN']);
 
 function needsStop(record) {
   return record.status === 'running' || record.status === 'stop_failed';
@@ -31,6 +42,7 @@ export function resolvePwshExecutable() {
 export class ProcessSupervisor {
   constructor() {
     this.jobs = new Map();
+    this._reconcilingJobs = new Set();
     this.pwshExe = resolvePwshExecutable();
   }
 
@@ -53,9 +65,13 @@ export class ProcessSupervisor {
       reasoningEffort,
       pid: child.pid || null,
       status: 'running',
+      dispatchState: child.pid ? 'ADAPTER_STARTED' : 'DISPATCH_INTENT',
+      stateRev: 1,
       startedAtUtc: new Date().toISOString(),
       endedAtUtc: null,
       exitCode: null,
+      reconciledAtUtc: null,
+      reconciliationEvidence: null,
       output: '',
       child,
     };
@@ -74,8 +90,14 @@ export class ProcessSupervisor {
     child.on('error', (err) => {
       appendOutput(`\n[SUPERVISOR ERROR] ${err.message}\n`);
       // A failed kill can emit error without terminating the child.
-      if (record.pid) return;
+      if (record.pid) {
+        if (UNRESOLVED_DISPATCH_STATES.has(record.dispatchState)) {
+          record.dispatchState = 'OUTCOME_UNKNOWN';
+        }
+        return;
+      }
       record.status = 'failed';
+      record.dispatchState = 'FAILED';
       record.endedAtUtc = new Date().toISOString();
       this.pruneCompletedJobs();
     });
@@ -85,6 +107,9 @@ export class ProcessSupervisor {
       record.endedAtUtc = new Date().toISOString();
       if (needsStop(record)) {
         record.status = record.exitCode === 0 ? 'completed' : 'failed';
+        if (record.dispatchState !== 'OUTCOME_UNKNOWN') {
+          record.dispatchState = record.exitCode === 0 ? 'COMPLETED' : 'FAILED';
+        }
       }
       this.pruneCompletedJobs();
     });
@@ -98,7 +123,8 @@ export class ProcessSupervisor {
     const cap = Math.max(1, Number(maxRetained) || MAX_RETAINED_JOBS);
     if (this.jobs.size <= cap) return 0;
     const completed = [...this.jobs.values()]
-      .filter((r) => !needsStop(r))
+      // Never evict unresolved operations (P1-07).
+      .filter((r) => !needsStop(r) && !UNRESOLVED_DISPATCH_STATES.has(r.dispatchState))
       .sort((a, b) => (a.startedAtUtc < b.startedAtUtc ? -1 : (a.startedAtUtc > b.startedAtUtc ? 1 : 0)));
     let evicted = 0;
     for (const rec of completed) {
@@ -119,9 +145,12 @@ export class ProcessSupervisor {
       reasoningEffort: record.reasoningEffort,
       pid: record.pid,
       status: record.status,
+      dispatchState: record.dispatchState || 'COMPLETED',
       startedAtUtc: record.startedAtUtc,
       endedAtUtc: record.endedAtUtc,
       exitCode: record.exitCode,
+      reconciledAtUtc: record.reconciledAtUtc || null,
+      reconciliationEvidence: record.reconciliationEvidence || null,
       tail: record.output.slice(Math.max(0, record.output.length - 1200)),
     };
   }
@@ -130,6 +159,60 @@ export class ProcessSupervisor {
     return [...this.jobs.values()]
       .sort((a, b) => (a.startedAtUtc < b.startedAtUtc ? 1 : -1))
       .map((rec) => this.serializeJob(rec));
+  }
+
+  hasUnresolvedOperations() {
+    for (const rec of this.jobs.values()) {
+      if (UNRESOLVED_DISPATCH_STATES.has(rec.dispatchState)) return true;
+    }
+    return false;
+  }
+
+  canCheckpoint() {
+    return !this.hasUnresolvedOperations();
+  }
+
+  async reconcileJobOutcome(jobId, probeFn) {
+    const rec = this.jobs.get(jobId);
+    if (!rec) throw new Error('JOB_NOT_FOUND');
+    // Only reconcile OUTCOME_UNKNOWN after verified non-running state (P1-06).
+    if (rec.dispatchState !== 'OUTCOME_UNKNOWN' || needsStop(rec)) {
+      throw new Error('JOB_NOT_RECONCILABLE');
+    }
+    if (typeof probeFn !== 'function') {
+      throw new Error('RECONCILE_PROBE_REQUIRED');
+    }
+    if (this._reconcilingJobs.has(jobId)) {
+      throw new Error('RECONCILE_IN_PROGRESS');
+    }
+    const expectedRev = Number(rec.stateRev || 0);
+    this._reconcilingJobs.add(jobId);
+    try {
+      const result = await probeFn(this.serializeJob(rec));
+      // Revalidate record identity, state and revision after async probe (CAS transition, P1-06).
+      const current = this.jobs.get(jobId);
+      if (!current || current !== rec || current.dispatchState !== 'OUTCOME_UNKNOWN' || needsStop(current) || Number(current.stateRev || 0) !== expectedRev) {
+        throw new Error('RECONCILE_STALE_STATE');
+      }
+      const verdict = result?.verdict;
+      const verdictToState = new Map([
+        ['APPLIED', 'RECONCILED_APPLIED'],
+        ['NOT_APPLIED', 'RECONCILED_NOT_APPLIED'],
+        ['DIVERGED', 'RECONCILED_DIVERGED'],
+      ]);
+      const nextState = verdictToState.get(verdict);
+      if (!nextState) throw new Error('RECONCILE_VERDICT_INVALID');
+      current.dispatchState = nextState;
+      current.stateRev = expectedRev + 1;
+      current.status = verdict === 'APPLIED' ? 'completed' : 'failed';
+      current.reconciledAtUtc = new Date().toISOString();
+      current.reconciliationEvidence = result?.evidence ?? null;
+      if (!current.endedAtUtc) current.endedAtUtc = current.reconciledAtUtc;
+      this.pruneCompletedJobs();
+      return this.serializeJob(current);
+    } finally {
+      this._reconcilingJobs.delete(jobId);
+    }
   }
 
   getJobOutput(jobId) {
@@ -295,6 +378,11 @@ export class ProcessSupervisor {
       };
     }
     rec.status = 'stopped';
+    if (UNRESOLVED_DISPATCH_STATES.has(rec.dispatchState)) {
+      // Interrupted operations stay OUTCOME_UNKNOWN until read-only reconciliation verifies effect (P2-09).
+      rec.dispatchState = 'OUTCOME_UNKNOWN';
+      rec.stateRev = Number(rec.stateRev || 0) + 1;
+    }
     rec.endedAtUtc = new Date().toISOString();
     this.pruneCompletedJobs();
     return {

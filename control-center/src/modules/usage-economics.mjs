@@ -15,6 +15,7 @@ import { readAutoCalibrateSummary } from '../core/auto-calibrate-telemetry.mjs';
 import { readTokenCraftGuardConfig, readTokenCraftSummary, writeTokenCraftGuardConfig } from '../core/token-craft-telemetry.mjs';
 import {
   buildMultiAccountPoolSummary,
+  buildSafeAccountsExport,
   buildWaveCostBreakdown,
   MAX_FLEET_ACCOUNTS,
   normalizeFleetAccount,
@@ -753,12 +754,12 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
         name: 'app_fleet_accounts',
         title: 'Manage Multi-Account AI Fleet Pool',
         description: 'Lists, upserts, toggles, removes additional AI accounts, sets provider account/subscription/dual-window metadata, or updates alert thresholds.',
-        authPolicy: (args) => (args?.action === 'list' ? 'public-read' : 'authenticated-write'),
+        authPolicy: (args) => (args?.action === 'list' ? 'public-read' : (args?.action === 'safe_export' ? 'authenticated-read' : 'authenticated-write')),
         inputSchema: {
           type: 'object',
           additionalProperties: false,
           properties: {
-            action: { type: 'string', enum: ['list', 'upsert', 'toggle', 'remove', 'set_thresholds', 'set_provider_meta'] },
+            action: { type: 'string', enum: ['list', 'safe_export', 'upsert', 'toggle', 'remove', 'set_thresholds', 'set_provider_meta'] },
             accountId: { type: 'string', maxLength: 64 },
             providerId: { type: 'string', maxLength: 64 },
             enabled: { type: 'boolean' },
@@ -824,6 +825,16 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
           if (action === 'list') {
             const cfg = await ctx.store.readControlConfig();
             return { ok: true, accounts: normalizeFleetAccountsList(cfg?.fleetAccounts || []) };
+          }
+          if (action === 'safe_export') {
+            const cfg = await ctx.store.readControlConfig();
+            return {
+              ok: true,
+              export: buildSafeAccountsExport({
+                accounts: cfg?.fleetAccounts || [],
+                providerMeta: cfg?.providerMeta || {},
+              }),
+            };
           }
           if (action === 'upsert') {
             const norm = normalizeFleetAccount(args?.account);

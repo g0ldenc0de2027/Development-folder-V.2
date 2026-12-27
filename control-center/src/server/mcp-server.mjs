@@ -16,6 +16,7 @@ import { ProcessSupervisor } from '../core/process-supervisor.mjs';
 import { ProjectViewerBridge } from '../core/project-viewer-bridge.mjs';
 import { redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
 import { attachProcessTeardown, startLivenessWatchdog, startPpidWatchdog } from '../core/mcp-hygiene.mjs';
+import { createLocalSessionSecurity } from '../core/local-session-security.mjs';
 import { createBackupHandoverModule } from '../modules/backup-handover.mjs';
 import { createDesignSystemModule } from '../modules/design-system.mjs';
 import { createExtensionsSystemModule } from '../modules/extensions-system.mjs';
@@ -111,8 +112,9 @@ export function createControlCenterContext(roots) {
     createExtensionsSystemModule(),
   ]);
   const sessionToken = crypto.randomBytes(24).toString('hex');
+  const localSessionSecurity = createLocalSessionSecurity({ nowFn: () => Date.now() });
   const stats = { startedAtUtc: new Date().toISOString(), toolCalls: 0, lazyInit: true };
-  return { roots, store, supervisor, projectViewer, registry, sessionToken, stats };
+  return { roots, store, supervisor, projectViewer, registry, sessionToken, localSessionSecurity, stats };
 }
 
 function buildCompactStatusText(dashboard) {
