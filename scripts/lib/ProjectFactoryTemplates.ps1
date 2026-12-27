@@ -40,6 +40,80 @@ function Add-FactoryStackTemplates {
         }
         $files['tsconfig.json'] = (($tsconfigObj | ConvertTo-Json -Depth 6) -replace "`r`n", "`n")
         $files['src/index.ts'] = "export function health(): string {`n  return 'ok';`n}"
+        $files['src/i18n.ts'] = @'
+export const SUPPORTED_LOCALES = ['ru', 'en', 'de', 'fr', 'es', 'it', 'pt', 'zh', 'ja', 'ar'] as const;
+export type LocaleCode = (typeof SUPPORTED_LOCALES)[number];
+export type TextDirection = 'ltr' | 'rtl';
+
+export const LOCALE_DIR: Record<LocaleCode, TextDirection> = {
+  ru: 'ltr',
+  en: 'ltr',
+  de: 'ltr',
+  fr: 'ltr',
+  es: 'ltr',
+  it: 'ltr',
+  pt: 'ltr',
+  zh: 'ltr',
+  ja: 'ltr',
+  ar: 'rtl',
+};
+
+export const MESSAGES: Record<LocaleCode, { appReady: string; statusOk: string }> = {
+  ru: { appReady: 'Готово', statusOk: 'ОК' },
+  en: { appReady: 'Ready', statusOk: 'OK' },
+  de: { appReady: 'Bereit', statusOk: 'OK' },
+  fr: { appReady: 'Prêt', statusOk: 'OK' },
+  es: { appReady: 'Listo', statusOk: 'OK' },
+  it: { appReady: 'Pronto', statusOk: 'OK' },
+  pt: { appReady: 'Pronto', statusOk: 'OK' },
+  zh: { appReady: '就绪', statusOk: 'OK' },
+  ja: { appReady: '準備完了', statusOk: 'OK' },
+  ar: { appReady: 'جاهز', statusOk: 'حسناً' },
+};
+
+export function normalizeLocale(input: string | null | undefined, fallback: LocaleCode = 'ru'): LocaleCode {
+  const base = String(input ?? '').trim().toLowerCase().split(/[-_]/)[0];
+  return (SUPPORTED_LOCALES as readonly string[]).includes(base) ? (base as LocaleCode) : fallback;
+}
+
+export function translate(locale: LocaleCode, key: keyof (typeof MESSAGES)['en']): string {
+  return MESSAGES[locale]?.[key] ?? MESSAGES.en[key];
+}
+'@
+        $files['src/preferences.ts'] = @'
+import { type LocaleCode, normalizeLocale } from './i18n';
+
+export const THEME_MODES = ['system', 'light', 'dark'] as const;
+export type ThemeMode = (typeof THEME_MODES)[number];
+
+export interface UserPreferences {
+  locale: LocaleCode;
+  theme: ThemeMode;
+}
+
+export const DEFAULT_PREFERENCES: UserPreferences = {
+  locale: 'ru',
+  theme: 'system',
+};
+
+export function normalizeTheme(input: string | null | undefined): ThemeMode {
+  const candidate = String(input ?? '').trim().toLowerCase();
+  return (THEME_MODES as readonly string[]).includes(candidate) ? (candidate as ThemeMode) : 'system';
+}
+
+export function parsePreferences(raw: string | null | undefined): UserPreferences {
+  if (!raw) return { ...DEFAULT_PREFERENCES };
+  try {
+    const parsed = JSON.parse(raw) as Partial<UserPreferences>;
+    return {
+      locale: normalizeLocale(parsed?.locale, DEFAULT_PREFERENCES.locale),
+      theme: normalizeTheme(parsed?.theme),
+    };
+  } catch {
+    return { ...DEFAULT_PREFERENCES };
+  }
+}
+'@
         $files['tests/index.test.ts'] = "import { describe, expect, it } from 'vitest';`nimport { health } from '../src/index';`ndescribe('health', () => {`n  it('returns ok', () => {`n    expect(health()).toBe('ok');`n  });`n});"
         if ($seenProf.Contains('py-api')) {
             $files['src/api-client.ts'] = @'
@@ -699,6 +773,11 @@ def test_health() -> None:
         ) -join "`n"
     }
     if ($seenProf.Contains('go-service')) {
+        if (-not $files.Contains('.env.example')) {
+            $files['.env.example'] = "# Windows/CI toolchain hygiene (no auto-downloads)`nGOTOOLCHAIN=local`n"
+        } elseif (-not ([string]$files['.env.example']).Contains('GOTOOLCHAIN=local')) {
+            $files['.env.example'] = ([string]$files['.env.example']).TrimEnd() + "`nGOTOOLCHAIN=local`n"
+        }
         $files['go.mod'] = "module example.invalid/$Name`n`ngo 1.23"
         $files['cmd/server/main.go'] = @'
 package main
@@ -744,6 +823,14 @@ func TestHealth(t *testing.T) {
 	}
 }
 '@
+    }
+    if ($seenProf.Contains('dotnet-api')) {
+        $dotnetHygiene = "DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=0`nDOTNET_NOLOGO=true`n"
+        if (-not $files.Contains('.env.example')) {
+            $files['.env.example'] = "# Windows/CI toolchain hygiene`n$dotnetHygiene"
+        } elseif (-not ([string]$files['.env.example']).Contains('DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=0')) {
+            $files['.env.example'] = ([string]$files['.env.example']).TrimEnd() + "`n$dotnetHygiene"
+        }
     }
     if ($seenProf.Contains('flutter-app')) {
         $pkgName = $Name.Replace('-', '_')
