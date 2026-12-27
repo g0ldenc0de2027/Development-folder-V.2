@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { DF_STUDIO_READ_TOOLS, DF_STUDIO_WRITE_TOOLS } from './df-studio-mcp-catalog.mjs';
+import { EFFECT_CLASSES, evaluatePolicyKernel, policyValueDigest } from './policy-kernel.mjs';
 
 /**
  * Default-Deny authorization policy for Control Center MCP tools.
@@ -195,6 +196,7 @@ export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
   },
   app_fleet_accounts: (args) => {
     if (READ_ACTIONS_BY_TOOL.app_fleet_accounts.includes(args?.action)) return 'public-read';
+    if (args?.action === 'safe_export') return 'authenticated-read';
     return 'authenticated-write';
   },
   app_improvement_journal_action: (args) => {
@@ -316,4 +318,70 @@ export function requiresAppToken(authClass) {
 
 export function getAuthManifestKeys() {
   return Object.keys(BUILTIN_TOOL_AUTH_MANIFEST);
+}
+
+const AUTH_CLASS_TO_ACTION_EFFECT = Object.freeze({
+  'public-read': Object.freeze({ action: 'tool:read', effectClass: 'E0_NONE' }),
+  'authenticated-read': Object.freeze({ action: 'tool:read', effectClass: 'E0_NONE' }),
+  'authenticated-write': Object.freeze({ action: 'tool:write', effectClass: 'E2_LOCAL_STATE' }),
+  'confirmed-write': Object.freeze({ action: 'tool:confirmed_write', effectClass: 'E4_EXTERNAL_COMMITTING' }),
+});
+
+export function evaluateToolPolicyKernel({
+  toolName,
+  args = {},
+  declaredPolicy = null,
+  subject = null,
+  evidence = {},
+  approval = null,
+  approvalStore = null,
+  consumeApproval = false,
+  projectId = 'v2:main',
+  policy,
+  nowMs = null,
+} = {}) {
+  const normalizedName = normalizeToolName(toolName);
+  const { authClass } = resolveToolAuthClass(normalizedName, args, declaredPolicy);
+  if (!Object.hasOwn(AUTH_CLASS_TO_ACTION_EFFECT, authClass)) {
+    throw new Error(`UNKNOWN_AUTH_CLASS:${authClass}`);
+  }
+  const mapped = AUTH_CLASS_TO_ACTION_EFFECT[authClass];
+  const effectClass = EFFECT_CLASSES.includes(mapped.effectClass) ? mapped.effectClass : 'E2_LOCAL_STATE';
+  const payloadDigest = policyValueDigest({ toolName: normalizedName, args });
+  if (Object.hasOwn(evidence, 'payloadDigest') && evidence.payloadDigest !== payloadDigest) {
+    throw new Error('PAYLOAD_DIGEST_MISMATCH');
+  }
+  // Never silently synthesize privileged identity or NORMAL emergency state when caller omits them (P1-04).
+  const safeSubject = subject && typeof subject === 'object' ? subject : {
+    subjectId: '',
+    role: '',
+    capabilities: [],
+    projectId: '',
+  };
+  const authoritativeEmergencyState = typeof evidence.emergencyState === 'string' && evidence.emergencyState
+    ? evidence.emergencyState
+    : 'UNKNOWN';
+  return evaluatePolicyKernel({
+    schemaVersion: '1.0.0',
+    action: mapped.action,
+    effectClass,
+    subject: {
+      subjectId: safeSubject.subjectId || '',
+      role: safeSubject.role || '',
+      capabilities: Array.isArray(safeSubject.capabilities) ? safeSubject.capabilities : [],
+      projectId: safeSubject.projectId || '',
+    },
+    resource: {
+      resourceType: 'TOOL',
+      resourceId: normalizedName || 'unknown',
+      projectId,
+      revisionDigest: evidence.revisionDigest || payloadDigest,
+    },
+    evidence: {
+      ...evidence,
+      emergencyState: authoritativeEmergencyState,
+      payloadDigest,
+    },
+    ...(approval ? { approval } : {}),
+  }, policy, { approvalStore, consumeApproval, nowMs });
 }

@@ -766,3 +766,87 @@ export function extractAdapterAccountName(adapter) {
   }
   return '';
 }
+
+function clampNonNegativePercent(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  return Math.round(Math.max(0, Math.min(100, n)) * 10) / 10;
+}
+
+const SAFE_EXPORT_PROVIDERS = new Set([
+  'antigravity', 'claude', 'codex', 'copilot', 'cursor', 'deepseek',
+  'gemini', 'glm', 'grok', 'kimi', 'mimo', 'minimax', 'qoder', 'workbuddy', 'zcode', 'custom',
+]);
+const SAFE_EXPORT_PLAN_RE = /^[a-z0-9._-]{1,24}$/i;
+const STRICT_ISO_TS_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2}))?$/;
+
+function toStrictSafeTimestamp(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!STRICT_ISO_TS_RE.test(trimmed)) return null;
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed)) return null;
+  return new Date(parsed).toISOString();
+}
+
+function toAllowlistedProvider(raw) {
+  const pid = String(raw || '').trim().toLowerCase();
+  return SAFE_EXPORT_PROVIDERS.has(pid) ? pid : 'custom';
+}
+
+function toAllowlistedPlan(raw) {
+  const p = String(raw || '').trim();
+  return SAFE_EXPORT_PLAN_RE.test(p) ? p.toLowerCase() : null;
+}
+
+export function buildSafeAccountsExport({
+  generatedAt = new Date().toISOString(),
+  accounts = [],
+  providerMeta = {},
+  nowMs = Date.now(),
+} = {}) {
+  const safeAccounts = normalizeFleetAccountsList(accounts).map((acc, idx) => {
+    const expiry = computeSubscriptionExpiry(toStrictSafeTimestamp(acc.subscriptionExpiresAt), { nowMs });
+    return {
+      alias: `acct-${String(idx + 1).padStart(3, '0')}`,
+      providerId: toAllowlistedProvider(acc.providerId),
+      plan: toAllowlistedPlan(acc.plan),
+      enabled: Boolean(acc.enabled),
+      tokens: { ...acc.tokens },
+      cacheHitPercent: clampNonNegativePercent(acc.cacheHitPercent),
+      hourlyLimitPct: clampNonNegativePercent(acc.hourlyLimitPct),
+      weeklyLimitPct: clampNonNegativePercent(acc.weeklyLimitPct),
+      limitPct: clampNonNegativePercent(acc.limitPct),
+      hourlyResetIso: toStrictSafeTimestamp(acc.hourlyResetIso),
+      weeklyResetIso: toStrictSafeTimestamp(acc.weeklyResetIso),
+      bottleneckWindow: ['hourly', 'weekly'].includes(acc.bottleneckWindow) ? acc.bottleneckWindow : null,
+      subscriptionExpiresAt: expiry.subscriptionExpiresAt,
+      subscriptionStatus: expiry.subscriptionStatus,
+    };
+  });
+
+  const metaMap = normalizeProviderMetaMap(providerMeta);
+  const providerMetaSummary = Object.entries(metaMap).map(([providerId, meta]) => {
+    const expiry = computeSubscriptionExpiry(toStrictSafeTimestamp(meta.subscriptionExpiresAt), { nowMs });
+    return {
+      providerId: toAllowlistedProvider(providerId),
+      plan: toAllowlistedPlan(meta.plan),
+      hourlyLimitPct: clampNonNegativePercent(meta.hourlyLimitPct),
+      weeklyLimitPct: clampNonNegativePercent(meta.weeklyLimitPct),
+      hourlyResetIso: toStrictSafeTimestamp(meta.hourlyResetIso),
+      weeklyResetIso: toStrictSafeTimestamp(meta.weeklyResetIso),
+      subscriptionExpiresAt: expiry.subscriptionExpiresAt,
+      subscriptionStatus: expiry.subscriptionStatus,
+    };
+  });
+
+  return {
+    schemaVersion: '1.0.0',
+    artifactClass: 'SAFE_METADATA_ONLY',
+    generatedAt: toStrictSafeTimestamp(generatedAt) || new Date(nowMs).toISOString(),
+    exclusions: ['credential_material', 'identity_metadata', 'display_strings'],
+    accounts: safeAccounts,
+    providerMetaSummary,
+  };
+}

@@ -7,6 +7,136 @@ const CAS_FILENAME = 'local-cas-cache.json';
 const STATS_FILENAME = 'cache-engine-stats.json';
 export const DEFAULT_CAS_MAX_ENTRIES = 500;
 export const DEFAULT_CAS_TTL_MS = 6 * 3600 * 1000;
+export const CACHE_MODES = Object.freeze(['OFF', 'SHADOW', 'WRITE_ONLY', 'READ_ONLY', 'READ_WRITE']);
+export const FORBIDDEN_CACHE_TYPES = Object.freeze([
+  'effect',
+  'approval',
+  'capability',
+  'nonce',
+  'credential',
+  'signature',
+  'money_mutation',
+]);
+const FORBIDDEN_CACHE_KEYS = new Set([
+  'approvaltoken',
+  'sessioncapability',
+  'nonce',
+  'password',
+  'pass',
+  'apikey',
+  'accesstoken',
+  'refreshtoken',
+  'authorization',
+  'cookie',
+  'apptoken',
+  'secret',
+  'privatekey',
+  'leasetoken',
+  'signature',
+]);
+
+function normalizeKeyForScan(k) {
+  return String(k || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function scanForbiddenCacheKeys(value, seen = new Set()) {
+  if (!value || typeof value !== 'object') return null;
+  if (seen.has(value)) return null;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const hit = scanForbiddenCacheKeys(item, seen);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const [k, v] of Object.entries(value)) {
+    const lk = normalizeKeyForScan(k);
+    if (FORBIDDEN_CACHE_KEYS.has(lk)) return k;
+    const hit = scanForbiddenCacheKeys(v, seen);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+export function assertCacheablePayload(payload, { payloadType = 'artifact' } = {}) {
+  const normType = String(payloadType || 'artifact').trim().toLowerCase();
+  if (FORBIDDEN_CACHE_TYPES.includes(normType)) {
+    throw new Error(`ERR_CACHE_FORBIDDEN_TYPE:${normType}`);
+  }
+  // Serialize once and scan the parsed JSON snapshot to defeat toJSON()/TOCTOU mutation (P2-04).
+  const serialized = JSON.stringify(payload ?? null);
+  const snapshot = serialized === undefined ? null : JSON.parse(serialized);
+  const badKey = scanForbiddenCacheKeys(snapshot);
+  if (badKey) {
+    throw new Error(`ERR_CACHE_FORBIDDEN_KEY:${badKey}`);
+  }
+  return snapshot;
+}
+
+export function evaluatePairedCachePromotion({
+  onRun = {},
+  offRun = {},
+  maxQualityDrop = 0,
+  maxPrivacyRegressions = 0,
+} = {}) {
+  const reqFields = [
+    onRun?.qualityScore,
+    offRun?.qualityScore,
+    onRun?.costUsd,
+    offRun?.costUsd,
+    onRun?.privacyRegressions,
+    onRun?.hits,
+    onRun?.misses,
+  ];
+  const validRange = reqFields.every((v) => typeof v === 'number' && Number.isFinite(v))
+    && Number.isFinite(Number(maxQualityDrop)) && Number(maxQualityDrop) >= 0
+    && Number.isFinite(Number(maxPrivacyRegressions)) && Number(maxPrivacyRegressions) >= 0
+    && onRun.privacyRegressions >= 0
+    && onRun.hits >= 0
+    && onRun.misses >= 0
+    && onRun.costUsd >= 0
+    && offRun.costUsd >= 0;
+  if (!validRange) {
+    return {
+      promote: false,
+      reasons: ['INVALID_METRICS'],
+      qualityDelta: null,
+      netSavingsUsd: null,
+      hitRate: null,
+    };
+  }
+  const qualityOn = onRun.qualityScore;
+  const qualityOff = offRun.qualityScore;
+  const costOn = onRun.costUsd;
+  const costOff = offRun.costUsd;
+  const privacyRegressions = onRun.privacyRegressions;
+  const hits = onRun.hits;
+  const misses = onRun.misses;
+  // Compare unrounded deltas so sub-rounding regressions are never masked (P2-08).
+  const rawQualityDelta = qualityOn - qualityOff;
+  const rawNetSavingsUsd = costOff - costOn;
+  const total = hits + misses;
+  const hitRate = total > 0 ? Math.round((hits / total) * 1000) / 1000 : 0;
+
+  const reasons = [];
+  if (privacyRegressions > maxPrivacyRegressions) {
+    reasons.push('PRIVACY_REGRESSION');
+  }
+  if (rawQualityDelta < -maxQualityDrop) {
+    reasons.push('QUALITY_REGRESSION');
+  }
+  if (rawNetSavingsUsd <= 0) {
+    reasons.push('NO_NET_SAVINGS');
+  }
+  return {
+    promote: reasons.length === 0,
+    reasons,
+    qualityDelta: rawQualityDelta,
+    netSavingsUsd: Math.round(rawNetSavingsUsd * 10000) / 10000,
+    hitRate,
+  };
+}
 
 export function estimateTokens(text) {
   return Math.ceil(String(text || '').length / 3.5);
@@ -729,10 +859,30 @@ export async function recordLocalCacheSaving(store, {
  * Deterministic SHA-256 Content-Addressed Cache with LRU eviction and TTL expiry.
  */
 export class LocalCasCache {
-  constructor({ store = null, maxEntries = DEFAULT_CAS_MAX_ENTRIES, ttlMs = DEFAULT_CAS_TTL_MS } = {}) {
+  constructor({ store = null, maxEntries = DEFAULT_CAS_MAX_ENTRIES, ttlMs = DEFAULT_CAS_TTL_MS, mode = 'READ_WRITE' } = {}) {
     this.store = store;
     this.maxEntries = maxEntries;
     this.ttlMs = ttlMs;
+    this._shadowEntries = new Map();
+    this.mode = 'OFF';
+    this.setMode(mode);
+  }
+
+  getMode() {
+    return this.mode;
+  }
+
+  setMode(mode) {
+    if (!CACHE_MODES.includes(mode)) {
+      throw new Error(`ERR_CACHE_MODE_INVALID:${mode}`);
+    }
+    this.mode = mode;
+    return this.mode;
+  }
+
+  emergencyOff() {
+    this.mode = 'OFF';
+    return this.mode;
   }
 
   get cacheFilePath() {
@@ -758,18 +908,29 @@ export class LocalCasCache {
     return sha256Hex(`${prefixHash}::${action}::${serialized}`);
   }
 
-  async get({ key, providerId = 'global', usdPer1MTokens = 2.0, resolveInputRate, nowMs = Date.now() } = {}) {
+  async get({ key, providerId = null, usdPer1MTokens = 2.0, resolveInputRate, nowMs = Date.now() } = {}) {
+    if (this.mode === 'OFF' || this.mode === 'WRITE_ONLY' || this.mode === 'SHADOW') {
+      return { hit: false, value: null, tokensSaved: 0, skipped: `CACHE_MODE_${this.mode}` };
+    }
+    const normProvider = providerId && String(providerId).toLowerCase() !== 'global'
+      ? String(providerId).toLowerCase()
+      : null;
     const out = await serializeFileMutation(this.cacheFilePath || 'cas-mem', async () => {
       const data = await this._load(nowMs);
-      const idx = data.entries.findIndex((e) => e.key === key);
+      const idx = data.entries.findIndex((e) => (
+        e.key === key && (!normProvider || String(e.providerId || 'global').toLowerCase() === normProvider)
+      ));
       if (idx === -1) {
         return { hit: false, value: null, tokensSaved: 0, miss: true };
       }
-      const [entry] = data.entries.splice(idx, 1);
-      entry.hits = (Number(entry.hits) || 0) + 1;
-      entry.lastHitAtMs = nowMs;
-      data.entries.push(entry); // MRU tail
-      await this._save(data);
+      const entry = data.entries[idx];
+      if (this.mode !== 'READ_ONLY') {
+        data.entries.splice(idx, 1);
+        entry.hits = (Number(entry.hits) || 0) + 1;
+        entry.lastHitAtMs = nowMs;
+        data.entries.push(entry); // MRU tail
+        await this._save(data);
+      }
 
       const entryTokens = parseExplicitTokens(entry.tokens);
       const tokensSaved = entryTokens !== null ? entryTokens : estimateTokens(JSON.stringify(entry.value ?? ''));
@@ -796,8 +957,14 @@ export class LocalCasCache {
     return { hit: true, value: out.value, tokensSaved: out.tokensSaved, entry: out.entry, usdSaved, ...rate };
   }
 
-  async put({ key, value, providerId = 'global', tokens = null, ttlMs = this.ttlMs, nowMs = Date.now() } = {}) {
-    const serialized = typeof value === 'string' ? value : JSON.stringify(value ?? '');
+  async put({ key, value, providerId = 'global', payloadType = 'artifact', tokens = null, ttlMs = this.ttlMs, nowMs = Date.now() } = {}) {
+    if (this.mode === 'OFF' || this.mode === 'READ_ONLY') {
+      return { ok: false, skipped: `CACHE_MODE_${this.mode}`, key, tokens: 0 };
+    }
+    // Validate and capture the immutable JSON snapshot once to defeat TOCTOU/toJSON() mutation (P2-04).
+    const snapshotValue = assertCacheablePayload(value, { payloadType });
+    const normProvider = String(providerId || 'global').toLowerCase();
+    const serialized = typeof snapshotValue === 'string' ? snapshotValue : JSON.stringify(snapshotValue ?? '');
     if (Buffer.byteLength(serialized, 'utf8') > MAX_CAS_ENTRY_BYTES) {
       return { ok: false, skipped: 'CAS_ENTRY_TOO_LARGE', key, tokens: 0 };
     }
@@ -806,13 +973,20 @@ export class LocalCasCache {
       ? explicitTokens
       : estimateTokens(serialized);
 
+    // Isolate SHADOW writes from production cache storage (P2-06).
+    if (this.mode === 'SHADOW') {
+      const scopedKey = `${normProvider}::${key}`;
+      this._shadowEntries.set(scopedKey, { key, providerId: normProvider, value: snapshotValue, tokens: tokCount, createdAtMs: nowMs });
+      return { ok: true, shadow: true, key, tokens: tokCount, entriesCount: this._shadowEntries.size };
+    }
+
     return await serializeFileMutation(this.cacheFilePath || 'cas-mem', async () => {
       const data = await this._load(nowMs);
-      const filtered = data.entries.filter((e) => e.key !== key);
+      const filtered = data.entries.filter((e) => !(e.key === key && String(e.providerId || 'global').toLowerCase() === normProvider));
       filtered.push({
         key,
-        providerId: String(providerId || 'global').toLowerCase(),
-        value,
+        providerId: normProvider,
+        value: snapshotValue,
         tokens: tokCount,
         hits: 0,
         createdAtMs: nowMs,
