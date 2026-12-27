@@ -1,6 +1,14 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { redactSecrets } from '../core/redaction.mjs';
+import {
+  evaluateSelfHostedRunnerSafety,
+  formatRunnerInventory,
+  resolveCiStrategy,
+  validateRunnerRepoSlug,
+} from '../core/self-hosted-runner-policy.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -100,6 +108,7 @@ export function buildBatchMergeSummary(repos = []) {
 
 export function createPrReleaseGateModule() {
   let cachedPrs = null;
+  let cachedRunnerState = null;
 
   async function refreshAll(ctx) {
     const [v2, kb] = await Promise.all([
@@ -224,6 +233,256 @@ export function createPrReleaseGateModule() {
           }
         },
       },
+      {
+        name: 'app_self_hosted_runner_action',
+        title: 'Adaptive CI Strategy & On-Demand Private Runner Manager',
+        description: 'Inspects GitHub repository visibility and account plan, recommends cloud-public / cloud-lean / hybrid-private CI strategy, and manages on-demand self-hosted runners strictly on PRIVATE repositories.',
+        authPolicy: (args) => {
+          const act = String(args?.action || '').trim();
+          if (act === 'status' || act === 'preflight') return 'authenticated-read';
+          if (act === 'drain') return 'confirmed-write';
+          return 'authenticated-write';
+        },
+        inputSchema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            action: { type: 'string', enum: ['status', 'preflight', 'drain'] },
+            repoSlug: { type: 'string', minLength: 3, maxLength: 120 },
+            runnerDir: { type: 'string', maxLength: 260 },
+            billingBlocked: { type: 'boolean' },
+            storageBlocked: { type: 'boolean' },
+            idleTimeoutSec: { type: 'integer', minimum: 5, maximum: 120 },
+            maxWaitSec: { type: 'integer', minimum: 30, maximum: 1200 },
+          },
+          required: ['action', 'repoSlug'],
+        },
+        visibility: ['app'],
+        async handler(args, ctx) {
+          const action = String(args?.action || '').trim();
+          const slugCheck = validateRunnerRepoSlug(args?.repoSlug);
+          if (!slugCheck.ok) {
+            return {
+              ok: false,
+              recoverable: true,
+              code: slugCheck.code,
+              guidance: 'Укажите корректный репозиторий в формате owner/repo.',
+            };
+          }
+          const repoSlug = slugCheck.normalized;
+          const runGh = typeof ctx?.ghExecutor === 'function'
+            ? ctx.ghExecutor
+            : (ghArgs, cwd) => execFileAsync('gh', ghArgs, { cwd, timeout: 15000, windowsHide: true });
+          const cwd = ctx?.roots?.v2Root || process.cwd();
+
+          let isPrivate;
+          let visibility = '';
+          let githubPlan = 'unknown';
+          try {
+            const viewRes = await runGh(['repo', 'view', repoSlug, '--json', 'nameWithOwner,isPrivate,visibility'], cwd);
+            const meta = JSON.parse(String(viewRes?.stdout || '{}'));
+            isPrivate = meta?.isPrivate;
+            visibility = String(meta?.visibility || '').toUpperCase();
+          } catch (err) {
+            const errMsg = redactSecrets(String(err?.stderr || err?.message || 'gh repo view failed')).slice(0, 240);
+            const safety = evaluateSelfHostedRunnerSafety({ repoSlug, isPrivate: undefined, visibility: 'UNKNOWN', runnerDir: args?.runnerDir, action });
+            const strategy = resolveCiStrategy({
+              repoSlug,
+              isPrivate: undefined,
+              visibility: 'UNKNOWN',
+              githubPlan: 'unknown',
+              billingBlocked: args?.billingBlocked === true,
+              storageBlocked: args?.storageBlocked === true,
+            });
+            cachedRunnerState = {
+              repoSlug,
+              checkedAtUtc: new Date().toISOString(),
+              githubPlan,
+              visibility: 'UNKNOWN',
+              safety,
+              strategy,
+              runners: null,
+              error: errMsg,
+            };
+            return {
+              ok: false,
+              recoverable: true,
+              action,
+              repoSlug,
+              githubPlan,
+              visibility: 'UNKNOWN',
+              code: safety.code,
+              guidance: `${safety.reason} (${errMsg})`,
+              safety,
+              strategy,
+              runners: null,
+            };
+          }
+
+          try {
+            const owner = repoSlug.split('/')[0];
+            const userRes = await runGh(['api', 'user', '--jq', '{login: .login, plan: .plan.name}'], cwd);
+            const userMeta = JSON.parse(String(userRes?.stdout || '{}'));
+            const login = String(userMeta?.login || '').trim().toLowerCase();
+            if (login && login === owner.toLowerCase()) {
+              const rawPlan = String(userMeta?.plan || '').trim().toLowerCase();
+              if (rawPlan && rawPlan !== 'null') githubPlan = rawPlan;
+            } else if (owner) {
+              const orgRes = await runGh(['api', `orgs/${owner}`, '--jq', '.plan.name'], cwd);
+              const orgPlan = String(orgRes?.stdout || '').trim().toLowerCase();
+              if (orgPlan && orgPlan !== 'null') githubPlan = orgPlan;
+            }
+          } catch {
+            githubPlan = 'unknown';
+          }
+
+          const safety = evaluateSelfHostedRunnerSafety({
+            repoSlug,
+            isPrivate,
+            visibility,
+            runnerDir: args?.runnerDir,
+            action,
+          });
+          const strategy = resolveCiStrategy({
+            repoSlug,
+            isPrivate,
+            visibility,
+            githubPlan,
+            billingBlocked: args?.billingBlocked === true,
+            storageBlocked: args?.storageBlocked === true,
+          });
+          const nowIso = new Date().toISOString();
+
+          if (action === 'preflight') {
+            cachedRunnerState = { repoSlug, checkedAtUtc: nowIso, githubPlan, visibility, safety, strategy, runners: null };
+            if (!safety.allowed) {
+              return {
+                ok: false,
+                recoverable: true,
+                action,
+                repoSlug,
+                isPrivate,
+                visibility,
+                githubPlan,
+                code: safety.code,
+                guidance: safety.reason,
+                safety,
+                strategy,
+              };
+            }
+            return { ok: true, action, repoSlug, isPrivate, visibility, githubPlan, safety, strategy };
+          }
+
+          if (action === 'status') {
+            let runners = formatRunnerInventory([], { nowIso });
+            let runnerError = '';
+            if (safety.allowed) {
+              try {
+                const runnersRes = await runGh(['api', `repos/${repoSlug}/actions/runners`], cwd);
+                const parsed = JSON.parse(String(runnersRes?.stdout || '{}'));
+                runners = formatRunnerInventory(parsed?.runners || [], { nowIso });
+              } catch (err) {
+                runnerError = redactSecrets(String(err?.stderr || err?.message || 'runner inventory failed')).slice(0, 200);
+              }
+            }
+            cachedRunnerState = { repoSlug, checkedAtUtc: nowIso, githubPlan, visibility, safety, strategy, runners, error: runnerError };
+            return {
+              ok: true,
+              action,
+              repoSlug,
+              isPrivate,
+              visibility,
+              githubPlan,
+              safety,
+              strategy,
+              runners,
+              ...(runnerError ? { warning: runnerError } : {}),
+            };
+          }
+
+          // action === 'drain' — HARD FAIL-CLOSED before launching any runner process.
+          if (!safety.allowed) {
+            cachedRunnerState = { repoSlug, checkedAtUtc: nowIso, githubPlan, visibility, safety, strategy, runners: null };
+            return {
+              ok: false,
+              recoverable: true,
+              action,
+              repoSlug,
+              isPrivate,
+              visibility,
+              githubPlan,
+              code: safety.code,
+              guidance: safety.reason,
+              safety,
+              strategy,
+            };
+          }
+
+          const idleTimeoutSec = Number.isInteger(args?.idleTimeoutSec) ? args.idleTimeoutSec : 25;
+          const maxWaitSec = Number.isInteger(args?.maxWaitSec) ? args.maxWaitSec : 600;
+          const runDrain = typeof ctx?.runnerExecutor === 'function'
+            ? ctx.runnerExecutor
+            : async (params) => {
+              // Always execute ONLY the trusted fixed launcher inside the control-plane checkout.
+              // Caller-supplied runnerDir is passed strictly as data (env), never as a script path.
+              const trustedScript = path.join(cwd, 'scripts', 'runner-on-demand.ps1');
+              if (!fs.existsSync(trustedScript)) {
+                throw Object.assign(new Error('RUNNER_SCRIPT_NOT_FOUND'), { code: 'RUNNER_SCRIPT_NOT_FOUND' });
+              }
+              const childEnv = { ...process.env };
+              if (params.runnerDir) childEnv.DF_RUNNER_DIR = params.runnerDir;
+              return execFileAsync(
+                'pwsh',
+                [
+                  '-NoProfile',
+                  '-ExecutionPolicy',
+                  'Bypass',
+                  '-File',
+                  trustedScript,
+                  '-Repo',
+                  params.repoSlug,
+                  '-IdleTimeoutSec',
+                  String(params.idleTimeoutSec),
+                  '-MaxWaitSec',
+                  String(params.maxWaitSec),
+                ],
+                { cwd, env: childEnv, timeout: (params.maxWaitSec + 30) * 1000, windowsHide: true },
+              );
+            };
+
+          try {
+            const drainRes = await runDrain({
+              repoSlug,
+              runnerDir: args?.runnerDir ? String(args.runnerDir).trim() : '',
+              idleTimeoutSec,
+              maxWaitSec,
+            });
+            const sameRepoInventory = cachedRunnerState?.repoSlug === repoSlug ? (cachedRunnerState.runners || null) : null;
+            cachedRunnerState = { repoSlug, checkedAtUtc: nowIso, githubPlan, visibility, safety, strategy, runners: sameRepoInventory };
+            await ctx?.store?.appendOperatorAudit?.('self_hosted_runner_drain', repoSlug, `plan=${githubPlan}, mode=${strategy.mode}`);
+            return {
+              ok: true,
+              action,
+              repoSlug,
+              isPrivate,
+              visibility,
+              githubPlan,
+              safety,
+              strategy,
+              output: redactSecrets(String(drainRes?.stdout || '')).slice(-600),
+            };
+          } catch (err) {
+            return {
+              ok: false,
+              recoverable: true,
+              code: err?.code === 'RUNNER_SCRIPT_NOT_FOUND' ? 'RUNNER_SCRIPT_NOT_FOUND' : 'RUNNER_DRAIN_FAILED',
+              guidance: redactSecrets(String(err?.stderr || err?.message || 'Runner drain failed')).slice(0, 240),
+              safety,
+              strategy,
+            };
+          }
+        },
+      },
     ],
 
     async getSummary(ctx) {
@@ -233,12 +492,23 @@ export function createPrReleaseGateModule() {
       if (cacheExpired && ctx.options?.skipExternalPrFetch !== true) {
         cachedPrs = await refreshAll(ctx);
       }
-      const data = cachedPrs || {
-        refreshedAtUtc: '',
-        repos: [],
-        totalOpen: 0,
-        totalReady: 0,
-        batchSummaryMarkdown: 'Нажмите «Обновить PR», чтобы загрузить статус GitHub.',
+      const data = {
+        ...(cachedPrs || {
+          refreshedAtUtc: '',
+          repos: [],
+          totalOpen: 0,
+          totalReady: 0,
+          batchSummaryMarkdown: 'Нажмите «Обновить PR», чтобы загрузить статус GitHub.',
+        }),
+        runnerManager: cachedRunnerState || {
+          repoSlug: '',
+          checkedAtUtc: '',
+          githubPlan: '',
+          visibility: '',
+          safety: null,
+          strategy: null,
+          runners: null,
+        },
       };
       return {
         descriptor: {

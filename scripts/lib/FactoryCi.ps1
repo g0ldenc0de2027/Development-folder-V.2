@@ -1,12 +1,23 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 # The catalog comes from the trusted DF checkout, never from the target repository.
 function Get-FactoryCiHash([string]$Text) {
     [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Text))).ToLowerInvariant()
 }
 
 function New-FactoryCiBundle {
-    param([string]$Name, [object[]]$Selected, [ValidateSet('bootstrap','release')][string]$CiMode)
+    param(
+        [string]$Name,
+        [object[]]$Selected,
+        [ValidateSet('bootstrap','release')][string]$CiMode,
+        [ValidateSet('cloud','cloud-lean','hybrid-private')][string]$RunnerMode = 'cloud',
+        [string]$RunnerLabel = ''
+    )
     if ($Name -cnotmatch '\A[a-z][a-z0-9-]{1,48}\z') { throw 'FACTORY_INVALID_PROJECT_NAME' }
+    $effectiveLabel = ''
+    if ($RunnerMode -eq 'hybrid-private') {
+        $effectiveLabel = if ($RunnerLabel) { $RunnerLabel } else { "$Name-win" }
+        if ($effectiveLabel -cnotmatch '\A[a-z0-9][a-z0-9-]{1,48}\z') { throw 'CI_INVALID_RUNNER_LABEL' }
+    }
     $ids = @($Selected | ForEach-Object { $_['id'] })
     $tools = [ordered]@{}
     $commands = [Collections.Generic.List[string]]::new()
@@ -44,21 +55,50 @@ function New-FactoryCiBundle {
     if ('flutter-app' -in $ids) { Add-FactoryJob flutter setup 'subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2' }
     foreach ($command in $commands) { Add-FactoryJob ('check-' + (Get-FactoryCiHash $command).Substring(0,16)) run $command }
     $plan = [ordered]@{ schemaVersion=1; name=$Name; profiles=$ids; mode=$CiMode; tools=$tools; jobs=$jobs }
+    if ($RunnerMode -ne 'cloud') {
+        $plan['runnerMode'] = $RunnerMode
+        if ($effectiveLabel) { $plan['runnerLabel'] = $effectiveLabel }
+    }
     $files = [ordered]@{}
     $ciLines = [Collections.Generic.List[string]]::new()
     $ciLines.Add("name: ci-$Name")
     $ciLines.Add('')
     $ciLines.Add('on:')
-    $ciLines.Add('  pull_request:')
-    $ciLines.Add('  push:')
-    $ciLines.Add('    branches: [main]')
+    if ($RunnerMode -eq 'cloud') {
+        $ciLines.Add('  pull_request:')
+        $ciLines.Add('  push:')
+        $ciLines.Add('    branches: [main]')
+    } else {
+        $ciLines.Add('  pull_request:')
+        $ciLines.Add('    types: [opened, synchronize, reopened, ready_for_review]')
+        $ciLines.Add('  push:')
+        $ciLines.Add('    branches: [main]')
+        $ciLines.Add('  workflow_dispatch:')
+        if ($RunnerMode -eq 'hybrid-private') {
+            $ciLines.Add('    inputs:')
+            $ciLines.Add('      runner_mode:')
+            $ciLines.Add('        description: Execution target (self-hosted or cloud-ubuntu)')
+            $ciLines.Add('        type: choice')
+            $ciLines.Add('        default: self-hosted')
+            $ciLines.Add('        options:')
+            $ciLines.Add('          - self-hosted')
+            $ciLines.Add('          - cloud-ubuntu')
+        }
+    }
     $ciLines.Add('')
     $ciLines.Add('permissions:')
     $ciLines.Add('  contents: read')
     $ciLines.Add('')
     $ciLines.Add('jobs:')
     $ciLines.Add('  verify:')
-    $ciLines.Add('    runs-on: ubuntu-latest')
+    if ($RunnerMode -ne 'cloud') {
+        $ciLines.Add('    if: ${{ github.event_name != ''pull_request'' || github.event.pull_request.draft == false }}')
+    }
+    if ($RunnerMode -eq 'hybrid-private') {
+        $ciLines.Add("    runs-on: `${{ (github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !((github.event_name == 'workflow_dispatch' && inputs.runner_mode == 'cloud-ubuntu') || (github.event_name != 'workflow_dispatch' && vars.CI_RUNNER_MODE == 'cloud'))) && '$effectiveLabel' || 'ubuntu-latest' }}")
+    } else {
+        $ciLines.Add('    runs-on: ubuntu-latest')
+    }
     $ciLines.Add('    timeout-minutes: 20')
     $ciLines.Add('    steps:')
     $localSteps = [Collections.Generic.List[string]]::new()
@@ -70,11 +110,21 @@ function New-FactoryCiBundle {
         } else { $ciLines.Add("      - run: $($job.value)") }
         $localSteps.Add($job.value)
     }
+    if ($RunnerMode -ne 'cloud') {
+        $ciLines.Add('      - name: Write verification receipt summary (0 MB storage)')
+        $ciLines.Add('        if: always()')
+        $ciLines.Add('        shell: pwsh')
+        $ciLines.Add("        run: Add-Content -LiteralPath `$env:GITHUB_STEP_SUMMARY -Value `"### CI receipt (`$env:GITHUB_SHA) - mode=$RunnerMode`" -Encoding utf8")
+    }
     $files['.github/workflows/ci.yml'] = $ciLines -join "`n"
+    $gitScrubLines = if ($RunnerMode -ne 'cloud') {
+        @('unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX GIT_QUARANTINE_PATH GIT_NAMESPACE GIT_SUPER_PREFIX')
+    } else { @() }
     $files['scripts/local-ci.sh'] = (@(
         '#!/usr/bin/env bash',
         'set -euo pipefail',
-        'umask 077',
+        'umask 077'
+    ) + $gitScrubLines + @(
         'cd "$(dirname "$0")/.."',
         'sha=$(git rev-parse --verify HEAD)',
         '[[ $# == 1 && "$1" == "$sha" ]] || { echo "Expected approved HEAD" >&2; exit 2; }',
@@ -98,6 +148,78 @@ function New-FactoryCiBundle {
         '[[ $(git rev-parse HEAD) == "$sha" ]] || exit 4',
         'echo "PASS $sha" | tee -a "$report"'
     )) -join "`n"
+    if ($RunnerMode -ne 'cloud') {
+        $files['.githooks/pre-push'] = (@(
+            '#!/usr/bin/env sh',
+            'set -eu',
+            'ZERO_SHA="0000000000000000000000000000000000000000"',
+            'unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX GIT_QUARANTINE_PATH GIT_NAMESPACE GIT_SUPER_PREFIX',
+            'head_sha=$(git rev-parse --verify HEAD)',
+            'has_push_update=0',
+            'while read -r _local_ref local_sha _remote_ref _remote_sha; do',
+            '  if [ "$local_sha" = "$ZERO_SHA" ]; then continue; fi',
+            '  has_push_update=1',
+            '  if [ "$local_sha" != "$head_sha" ]; then',
+            '    echo "pre-push: refusing to push commit $local_sha != checked HEAD $head_sha" >&2',
+            '    exit 2',
+            '  fi',
+            'done',
+            'if [ "$has_push_update" -eq 0 ]; then exit 0; fi',
+            'exec bash scripts/local-ci.sh "$head_sha"'
+        )) -join "`n"
+    }
+    if ($RunnerMode -eq 'hybrid-private') {
+        $runnerDirLine = "`$runnerDir = if (`$env:DF_RUNNER_DIR) { `$env:DF_RUNNER_DIR } else { Join-Path `$env:SystemDrive 'actions-runner/$Name' }"
+        $files['scripts/runner-on-demand.ps1'] = (@(
+            'param([switch]$Listen, [int]$IdleTimeoutSec = 25, [int]$MaxWaitSec = 600, [string]$Repo = "")',
+            '$ErrorActionPreference = "Stop"',
+            $runnerDirLine,
+            'if (-not $Repo) {',
+            '  $remoteUrl = (git config --get remote.origin.url 2>$null)',
+            '  if ($remoteUrl -and $remoteUrl -match "github\.com[:/]([^/]+/[^/\.]+)(?:\.git)?$") { $Repo = $Matches[1] }',
+            '}',
+            'if (-not $Repo -or $Repo -notmatch "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$") { throw "RUNNER_REPO_REQUIRED" }',
+            '$metaRaw = gh repo view $Repo --json isPrivate,visibility 2>$null',
+            'if ($LASTEXITCODE -ne 0 -or -not $metaRaw) { throw "REPO_VISIBILITY_UNVERIFIED" }',
+            '$meta = $metaRaw | ConvertFrom-Json',
+            'if ($meta.isPrivate -ne $true -or [string]$meta.visibility.ToUpperInvariant() -ne "PRIVATE") {',
+            '  throw "PUBLIC_REPO_SELF_HOSTED_FORBIDDEN"',
+            '}',
+            '$runCmd = Join-Path $runnerDir "run.cmd"',
+            '$runnerCfgPath = Join-Path $runnerDir ".runner"',
+            'if (-not (Test-Path -LiteralPath $runCmd) -or -not (Test-Path -LiteralPath $runnerCfgPath)) {',
+            '  throw "RUNNER_NOT_CONFIGURED:$runnerDir"',
+            '}',
+            '$runnerMeta = Get-Content -LiteralPath $runnerCfgPath -Raw | ConvertFrom-Json',
+            '$expectedUrl = "https://github.com/$Repo"',
+            '$actualUrl = ([string]$runnerMeta.gitHubUrl).TrimEnd("/")',
+            'if ($actualUrl -ine $expectedUrl) {',
+            '  throw "RUNNER_REPO_MISMATCH:$actualUrl!=$expectedUrl"',
+            '}',
+            'if ($Listen) { Push-Location $runnerDir; try { & $runCmd; exit $LASTEXITCODE } finally { Pop-Location } }',
+            '$proc = Start-Process -FilePath $runCmd -WorkingDirectory $runnerDir -PassThru -NoNewWindow',
+            '$startedAt = Get-Date; $lastActiveAt = Get-Date; $timedOut = $false',
+            'try {',
+            '  while (-not $proc.HasExited) {',
+            '    Start-Sleep -Seconds 5',
+            '    $now = Get-Date',
+            '    $qRaw = gh api "repos/$Repo/actions/runs?status=queued&per_page=10" --jq ".total_count" 2>$null; $qCode = $LASTEXITCODE',
+            '    $pRaw = gh api "repos/$Repo/actions/runs?status=in_progress&per_page=10" --jq ".total_count" 2>$null; $pCode = $LASTEXITCODE',
+            '    if ($qCode -ne 0 -or $pCode -ne 0 -or -not $qRaw -or -not $pRaw) {',
+            '      $lastActiveAt = $now',
+            '    } else {',
+            '      $pending = [int]$qRaw + [int]$pRaw',
+            '      if ($pending -gt 0) { $lastActiveAt = $now }',
+            '      elseif (($now - $lastActiveAt).TotalSeconds -ge $IdleTimeoutSec) { break }',
+            '    }',
+            '    if (($now - $startedAt).TotalSeconds -ge $MaxWaitSec) { $timedOut = $true; break }',
+            '  }',
+            '} finally {',
+            '  if ($proc -and -not $proc.HasExited) { cmd /c "taskkill /PID $($proc.Id) /T /F" > $null 2>&1 }',
+            '}',
+            'if ($timedOut) { throw "RUNNER_DRAIN_TIMEOUT" }'
+        )) -join "`n"
+    }
     $files['plan/local-ci.json'] = $plan | ConvertTo-Json -Depth 10
     foreach ($k in @($files.Keys)) { $files[$k] = $files[$k].Replace("`r`n","`n").TrimEnd() + "`n" }
     return @{ files=$files; plan=$plan }
@@ -131,6 +253,8 @@ function Invoke-DfCiProject {
         [Parameter(Mandatory)][string]$ProjectRoot,
         [string[]]$Profiles, [string]$Name,
         [ValidateSet('bootstrap','release')][string]$CiMode,
+        [ValidateSet('cloud','cloud-lean','hybrid-private')][string]$RunnerMode,
+        [string]$RunnerLabel,
         [hashtable]$ToolVersions=@{}, [switch]$IncludeWorkflow,
         [string]$ApplyDigest, [switch]$ShowContent, [ValidatePattern('\A[a-fA-F0-9]{64}\z')][string]$RecoverDigest
     )
@@ -171,6 +295,8 @@ function Invoke-DfCiProject {
     }
     if (!$Name) { $Name = if ($old['name']) { $old.name } else { Split-Path $root -Leaf } }
     if (!$CiMode) { $CiMode = if ($old['mode']) { $old.mode } else { 'bootstrap' } }
+    if (!$RunnerMode) { $RunnerMode = if ($old['runnerMode']) { $old.runnerMode } else { 'cloud' } }
+    if (!$RunnerLabel -and $old['runnerLabel']) { $RunnerLabel = [string]$old['runnerLabel'] }
     if (!$Profiles) {
         $Profiles = if ($old['profiles']) { $old.profiles } else { @($detected.Keys) }
     }
@@ -180,7 +306,7 @@ function Invoke-DfCiProject {
         if ($match.Count -ne 1) { throw "FACTORY_UNKNOWN_PROFILE:$p" }
         $match[0]
     }
-    $bundle = New-FactoryCiBundle -Name $Name -Selected @($selected) -CiMode $CiMode
+    $bundle = New-FactoryCiBundle -Name $Name -Selected @($selected) -CiMode $CiMode -RunnerMode $RunnerMode -RunnerLabel $RunnerLabel
     $issues = [Collections.Generic.List[string]]::new()
     if (Test-Path -LiteralPath $lockPath) { $issues.Add('RECOVERY_REQUIRED') }
     if (![IO.Directory]::Exists((Join-Path $root '.git')) -and ![IO.File]::Exists((Join-Path $root '.git'))) { $issues.Add('NO_GIT') }
@@ -236,7 +362,14 @@ function Invoke-DfCiProject {
     # A previous project manifest alone is not authority to replace manual content.
     # Only byte-equivalent trusted renderings of these profiles are auto-updatable.
     $alternateMode = if ($CiMode -eq 'release') { 'bootstrap' } else { 'release' }
-    $alternate = New-FactoryCiBundle -Name $Name -Selected @($selected) -CiMode $alternateMode
+    $trustedPriorModes = [Collections.Generic.List[object]]::new()
+    $trustedPriorModes.Add((New-FactoryCiBundle -Name $Name -Selected @($selected) -CiMode $alternateMode -RunnerMode $RunnerMode -RunnerLabel $RunnerLabel))
+    $priorRunnerMode = if ($old['runnerMode'] -in 'cloud','cloud-lean','hybrid-private') { [string]$old['runnerMode'] } else { 'cloud' }
+    $priorRunnerLabel = if ($old['runnerLabel'] -is [string] -and $old['runnerLabel'] -cmatch '\A[a-z0-9][a-z0-9-]{1,48}\z') { [string]$old['runnerLabel'] } else { '' }
+    if ($priorRunnerMode -cne $RunnerMode -or $priorRunnerLabel -cne $RunnerLabel) {
+        $trustedPriorModes.Add((New-FactoryCiBundle -Name $Name -Selected @($selected) -CiMode $CiMode -RunnerMode $priorRunnerMode -RunnerLabel $priorRunnerLabel))
+        $trustedPriorModes.Add((New-FactoryCiBundle -Name $Name -Selected @($selected) -CiMode $alternateMode -RunnerMode $priorRunnerMode -RunnerLabel $priorRunnerLabel))
+    }
     $changes = [Collections.Generic.List[object]]::new()
     $inputHashes = [ordered]@{}
     $sources = @($needed) + @($markers.Values) + @('package.json','pyproject.toml','mise.toml','.node-version','.python-version') +
@@ -251,8 +384,15 @@ function Invoke-DfCiProject {
         $targetPath = Resolve-FactoryCiPath $root $rel
         $rawBefore = if ($before) { (Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash } else { '' }
         $after = Get-FactoryCiHash $bundle.files[$rel]
+        $matchesTrustedPrior = $false
+        foreach ($cand in $trustedPriorModes) {
+            if ($cand.files.Contains($rel) -and [string]::Equals($current,$cand.files[$rel],[StringComparison]::Ordinal)) {
+                $matchesTrustedPrior = $true
+                break
+            }
+        }
         $action = if ($before -ceq $after) { 'same' } elseif (!$before) { 'create' }
-            elseif ([string]::Equals($current,$alternate.files[$rel],[StringComparison]::Ordinal)) { 'update' } else { 'conflict' }
+            elseif ($matchesTrustedPrior) { 'update' } else { 'conflict' }
         $enabled = $IncludeWorkflow.IsPresent -or $rel -ne '.github/workflows/ci.yml'
         $changes.Add([ordered]@{path=$rel;action=$action;enabled=$enabled;before=$before;rawBefore=$rawBefore;after=$after})
         if ($action -ne 'same') { $issues.Add("DRIFT:$rel") }
@@ -323,10 +463,10 @@ function Restore-FactoryCiJournal($Root, $Digest) {
             $log = $script:FactoryUtf8.GetString($bytes) | ConvertFrom-Json -AsHashtable -DateKind String -Depth 5
             if ($log -isnot [Collections.IDictionary] -or $log.schema -isnot [string] -or
                 $log.root -isnot [string] -or $log.schema -cne 'df-ci-rollback-v1' -or $log.root -cne $Root -or
-                $log.entries -isnot [array] -or $log.entries.Count -notin 1,2,3) { throw 'format' }
+                $log.entries -isnot [array] -or $log.entries.Count -lt 1 -or $log.entries.Count -gt 5) { throw 'format' }
             $seen = @{}
             foreach ($e in $log.entries) {
-                if ($e -isnot [Collections.IDictionary] -or $e.path -isnot [string] -or $e.path -cnotin '.github/workflows/ci.yml','scripts/local-ci.sh','plan/local-ci.json' -or
+                if ($e -isnot [Collections.IDictionary] -or $e.path -isnot [string] -or $e.path -cnotin '.github/workflows/ci.yml','scripts/local-ci.sh','plan/local-ci.json','.githooks/pre-push','scripts/runner-on-demand.ps1' -or
                     $seen.ContainsKey($e.path) -or $e.id -isnot [string] -or $e.id -cnotmatch '\A[a-f0-9]{32}\z' -or
                     $e.after -isnot [string] -or $e.after -notmatch '\A[a-f0-9]{64}\z' -or
                     $e.saved -isnot [bool] -or $e.published -isnot [bool] -or $e.staged -isnot [bool] -or

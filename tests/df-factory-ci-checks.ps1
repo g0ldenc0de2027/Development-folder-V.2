@@ -209,3 +209,53 @@ Assert-That ($blocked -and [IO.File]::ReadAllText($existing) -ceq 'foreign' -and
 $cmd = Join-Path $repoRoot 'scripts/project-ci.ps1'
 $cliReport = & (Get-Process -Id $PID).Path -NoProfile -File $cmd -ProjectRoot $ciSample -Profiles db-stack | ConvertFrom-Json
 Assert-That ($LASTEXITCODE -eq 0 -and $cliReport.status -eq 'preview' -and !$cliReport.ready) 'P2: CLI reports local drift as JSON without mutation'
+
+# T-578: adaptive CI templates (cloud-lean and hybrid-private) with GIT_* scrubbing and private guard
+$t578Profile = @(@{id='ts-web';miseTools=@{node='24'};ciCommands=@('echo ok')})
+$leanBundle = & (Get-Module ProjectFactory) { param($p) New-FactoryCiBundle -Name 'lean-demo' -Selected $p -CiMode bootstrap -RunnerMode 'cloud-lean' } $t578Profile
+Assert-That ($leanBundle.plan.runnerMode -ceq 'cloud-lean' -and
+    $leanBundle.files['.github/workflows/ci.yml'].Contains('ready_for_review') -and
+    $leanBundle.files['.github/workflows/ci.yml'].Contains('GITHUB_STEP_SUMMARY') -and
+    $leanBundle.files['.github/workflows/ci.yml'].Contains('runs-on: ubuntu-latest') -and
+    $leanBundle.files['scripts/local-ci.sh'].Contains('unset GIT_DIR GIT_WORK_TREE') -and
+    $leanBundle.files['.githooks/pre-push'].Contains('unset GIT_DIR GIT_WORK_TREE') -and
+    !$leanBundle.files.Contains('scripts/runner-on-demand.ps1')) 'T-578: cloud-lean bundle emits draft-skip, 0MB summary, and GIT_* scrub without self-hosted runner'
+
+$hybridBundle = & (Get-Module ProjectFactory) { param($p) New-FactoryCiBundle -Name 'priv-demo' -Selected $p -CiMode bootstrap -RunnerMode 'hybrid-private' -RunnerLabel 'priv-demo-win' } $t578Profile
+Assert-That ($hybridBundle.plan.runnerMode -ceq 'hybrid-private' -and
+    $hybridBundle.plan.runnerLabel -ceq 'priv-demo-win' -and
+    $hybridBundle.files['.github/workflows/ci.yml'].Contains('priv-demo-win') -and
+    $hybridBundle.files['.github/workflows/ci.yml'].Contains('github.event.repository.private == true') -and
+    $hybridBundle.files['.github/workflows/ci.yml'].Contains('github.event.pull_request.head.repo.full_name == github.repository') -and
+    $hybridBundle.files['.github/workflows/ci.yml'].Contains('vars.CI_RUNNER_MODE') -and
+    $hybridBundle.files['.github/workflows/ci.yml'].Contains('GITHUB_STEP_SUMMARY') -and
+    $hybridBundle.files['.github/workflows/ci.yml'].Contains('shell: pwsh') -and
+    $hybridBundle.files['.githooks/pre-push'].Contains('unset GIT_DIR GIT_WORK_TREE') -and
+    $hybridBundle.files['.githooks/pre-push'].Contains('"$local_sha" != "$head_sha"') -and
+    $hybridBundle.files['scripts/runner-on-demand.ps1'].Contains('PUBLIC_REPO_SELF_HOSTED_FORBIDDEN') -and
+    $hybridBundle.files['scripts/runner-on-demand.ps1'].Contains('RUNNER_REPO_MISMATCH') -and
+    $hybridBundle.files['scripts/runner-on-demand.ps1'].Contains('RUNNER_DRAIN_TIMEOUT') -and
+    $hybridBundle.files['scripts/runner-on-demand.ps1'].Contains("Join-Path `$env:SystemDrive 'actions-runner/priv-demo'") -and
+    $hybridBundle.files['scripts/runner-on-demand.ps1'].Contains('REPO_VISIBILITY_UNVERIFIED')) 'T-578: hybrid-private bundle emits self-hosted runner with hard private guard and cloud fallback'
+
+$genParseErrs = $null
+[System.Management.Automation.Language.Parser]::ParseInput($hybridBundle.files['scripts/runner-on-demand.ps1'], [ref]$null, [ref]$genParseErrs) | Out-Null
+Assert-That ($genParseErrs.Count -eq 0) 'T-578: rendered runner-on-demand.ps1 parses cleanly in PowerShell 7'
+
+$badLabel = $false
+try {
+    & (Get-Module ProjectFactory) { param($p) New-FactoryCiBundle -Name 'priv-demo' -Selected $p -CiMode bootstrap -RunnerMode 'hybrid-private' -RunnerLabel 'BAD_LABEL!' } $t578Profile
+} catch { $badLabel = $_.Exception.Message -ceq 'CI_INVALID_RUNNER_LABEL' }
+Assert-That $badLabel 'T-578: invalid runner label rejected before writing'
+
+$hybridRoot = Join-Path $fixtureRoot 'ci-hybrid-private'
+[void][IO.Directory]::CreateDirectory($hybridRoot)
+[IO.File]::WriteAllText((Join-Path $hybridRoot 'compose.data.yaml'), "services: {}", $utf8)
+$hpPreview = Invoke-DfCiProject -ProjectRoot $hybridRoot -Profiles db-stack -RunnerMode hybrid-private -RunnerLabel 'db-priv-win'
+$hpApplied = Invoke-DfCiProject -ProjectRoot $hybridRoot -Profiles db-stack -RunnerMode hybrid-private -RunnerLabel 'db-priv-win' -ApplyDigest $hpPreview.digest
+$hpAgainPreview = Invoke-DfCiProject -ProjectRoot $hybridRoot
+$hpAgain = Invoke-DfCiProject -ProjectRoot $hybridRoot -ApplyDigest $hpAgainPreview.digest
+Assert-That ($hpApplied.status -eq 'applied-recheck' -and $hpAgain.status -eq 'unchanged' -and
+    (Test-Path -LiteralPath (Join-Path $hybridRoot '.githooks/pre-push')) -and
+    (Test-Path -LiteralPath (Join-Path $hybridRoot 'scripts/runner-on-demand.ps1')) -and
+    !(Test-Path -LiteralPath (Join-Path $hybridRoot '.github/workflows/ci.yml'))) 'T-578: hybrid-private adoption is idempotent and respects IncludeWorkflow opt-in'

@@ -4,6 +4,8 @@ param(
     [Parameter(Mandatory)][string]$ProjectRoot,
     [string[]]$Profiles, [string]$Name,
     [ValidateSet('bootstrap','release')][string]$CiMode,
+    [ValidateSet('cloud','cloud-lean','hybrid-private')][string]$RunnerMode,
+    [string]$RunnerLabel,
     [hashtable]$ToolVersions, [switch]$IncludeWorkflow,
     [string]$ApplyDigest, [switch]$ShowContent, [ValidatePattern('\A[a-fA-F0-9]{64}\z')][string]$RecoverDigest
 )
