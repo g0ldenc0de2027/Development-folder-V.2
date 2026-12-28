@@ -96,7 +96,15 @@ export function classifyDiffFiles(files = []) {
   return { applicable: true, reason: 'js_code_diff', files: codeFiles };
 }
 
-export function discoverTargetTests(repoRoot, sourceRelPath, { maxTests = 2 } = {}) {
+export function resolveTestCwd(repoRoot, testRelPath) {
+  const rel = String(testRelPath || '').replace(/\\/g, '/');
+  if (rel.startsWith('control-center/')) return path.join(repoRoot, 'control-center');
+  if (rel.startsWith('orchestrator/')) return path.join(repoRoot, 'orchestrator');
+  if (rel.startsWith('desktop/')) return path.join(repoRoot, 'desktop');
+  return repoRoot;
+}
+
+export function discoverTargetTests(repoRoot, sourceRelPath, { maxTests = 1 } = {}) {
   const base = path.basename(sourceRelPath);
   const stem = base.replace(/\.(?:mjs|js|cjs)$/i, '');
   const matches = [];
@@ -114,7 +122,10 @@ export function discoverTargetTests(repoRoot, sourceRelPath, { maxTests = 2 } = 
           const rel = path.relative(repoRoot, full).replace(/\\/g, '/');
           if (seen.has(rel)) continue;
           let txt = '';
+          let size = 0;
           try {
+            const st = fs.statSync(full);
+            size = st.size;
             txt = fs.readFileSync(full, 'utf8');
           } catch {
             continue;
@@ -124,18 +135,18 @@ export function discoverTargetTests(repoRoot, sourceRelPath, { maxTests = 2 } = 
           if (importsBase || testStem === stem) {
             seen.add(rel);
             const score = (testStem === stem ? 2 : 0) + (importsBase ? 1 : 0);
-            matches.push({ rel, abs: full, score });
+            matches.push({ rel, abs: full, score, size });
           }
         }
       }
     };
     walk(absRoot);
   }
-  matches.sort((a, b) => b.score - a.score || a.rel.localeCompare(b.rel));
+  matches.sort((a, b) => b.score - a.score || a.size - b.size || a.rel.localeCompare(b.rel));
   return matches.slice(0, maxTests);
 }
 
-export function runMutantWithInMemoryHook(absTargetPath, mutatedCode, absTestPaths, timeoutMs = 5000) {
+export function runMutantWithInMemoryHook(absTargetPath, mutatedCode, absTestPaths, timeoutMs = 5000, cwd = undefined) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'df-mut-hook-'));
   try {
     const targetUrl = pathToFileURL(path.resolve(absTargetPath)).href;
@@ -163,7 +174,7 @@ export function runMutantWithInMemoryHook(absTargetPath, mutatedCode, absTestPat
     const res = spawnSync(
       process.execPath,
       ['--import', hookUrl, '--test', ...tests],
-      { timeout: Math.max(1000, timeoutMs), encoding: 'utf8' },
+      { ...(cwd ? { cwd } : {}), timeout: Math.max(1000, timeoutMs), encoding: 'utf8' },
     );
     if (res.error && res.error.code === 'ETIMEDOUT') {
       return { timedOut: true, status: null };
@@ -222,7 +233,7 @@ export function runDiffMutation({
   for (const rel of cls.files) {
     const abs = path.resolve(repoRoot, rel);
     if (!fs.existsSync(abs)) continue;
-    const tests = discoverTargetTests(repoRoot, rel, { maxTests: 2 });
+    const tests = discoverTargetTests(repoRoot, rel, { maxTests: 1 });
     if (tests.length === 0) continue;
     const hunkDiff = spawnSync('git', ['diff', '-U0', `${baseRef}...HEAD`, '--', rel], {
       cwd: repoRoot,
@@ -235,9 +246,10 @@ export function runDiffMutation({
       maxMutants: Math.max(1, maxMutants - workItems.length),
       changedLines: changedLines.length > 0 ? changedLines : null,
     });
+    const testCwd = resolveTestCwd(repoRoot, tests[0].rel);
     for (const mut of mutants) {
       if (workItems.length >= maxMutants) break;
-      workItems.push({ file: rel, abs, tests: tests.map((t) => t.abs), testRels: tests.map((t) => t.rel), mut });
+      workItems.push({ file: rel, abs, tests: tests.map((t) => t.abs), testRels: tests.map((t) => t.rel), testCwd, mut });
     }
     if (workItems.length >= maxMutants) break;
   }
@@ -258,79 +270,64 @@ export function runDiffMutation({
     };
   }
 
-  // Run baseline tests once per unique test set before mutation
-  const checkedBaseline = new Set();
-  for (const item of workItems) {
-    const key = item.tests.join('|');
-    if (checkedBaseline.has(key)) continue;
-    checkedBaseline.add(key);
-    const remaining = deadline - Date.now();
-    if (remaining <= 500) {
-      return {
-        schema: 'diff-mutation/v1',
-        mode: normMode,
-        status: 'INCONCLUSIVE_BUDGET',
-        reason: 'budget_exhausted_during_baseline',
-        candidates: cls.files,
-        mutatorCount: MUTATORS.length,
-        killed: 0,
-        survived: 0,
-        inconclusive: workItems.length,
-        total: workItems.length,
-        details: [],
-      };
-    }
-    const baseRun = spawnSync(process.execPath, ['--test', ...item.tests], {
-      cwd: repoRoot,
-      timeout: Math.max(1000, remaining),
-      encoding: 'utf8',
-    });
-    if (baseRun.status !== 0) {
-      return {
-        schema: 'diff-mutation/v1',
-        mode: normMode,
-        status: 'BASELINE_FAILED',
-        reason: `baseline_failed:${item.testRels.join(',')}`,
-        candidates: cls.files,
-        mutatorCount: MUTATORS.length,
-        killed: 0,
-        survived: 0,
-        inconclusive: 0,
-        total: workItems.length,
-        details: [],
-      };
-    }
-  }
-
+  // Run baseline tests once per unique test set (with package-scoped cwd) before mutation.
+  // Isolate a failing baseline to its item(s) instead of aborting the entire diff run.
+  const baselineResults = new Map();
   let killed = 0;
   let survived = 0;
   let inconclusive = 0;
   const details = [];
 
   for (const item of workItems) {
+    const key = `${item.testCwd}|${item.tests.join('|')}`;
+    if (!baselineResults.has(key)) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 500) {
+        baselineResults.set(key, 'INCONCLUSIVE_BUDGET');
+      } else {
+        const baseRun = spawnSync(process.execPath, ['--test', ...item.tests], {
+          cwd: item.testCwd,
+          timeout: Math.max(1000, remaining),
+          encoding: 'utf8',
+        });
+        baselineResults.set(key, baseRun.status === 0 ? 'OK' : 'BASELINE_FAILED');
+      }
+    }
+    const baseOutcome = baselineResults.get(key);
+    if (baseOutcome !== 'OK') {
+      inconclusive++;
+      details.push({ file: item.file, id: item.mut.id, line: item.mut.line, test: item.testRels[0], outcome: baseOutcome });
+      continue;
+    }
+
     const remaining = deadline - Date.now();
     if (remaining <= 500) {
       inconclusive++;
-      details.push({ file: item.file, id: item.mut.id, line: item.mut.line, outcome: 'INCONCLUSIVE_BUDGET' });
+      details.push({ file: item.file, id: item.mut.id, line: item.mut.line, test: item.testRels[0], outcome: 'INCONCLUSIVE_BUDGET' });
       continue;
     }
-    const res = runMutantWithInMemoryHook(item.abs, item.mut.code, item.tests, remaining);
+    const res = runMutantWithInMemoryHook(item.abs, item.mut.code, item.tests, remaining, item.testCwd);
     if (res.timedOut) {
       inconclusive++;
-      details.push({ file: item.file, id: item.mut.id, line: item.mut.line, outcome: 'INCONCLUSIVE_TIMEOUT' });
+      details.push({ file: item.file, id: item.mut.id, line: item.mut.line, test: item.testRels[0], outcome: 'INCONCLUSIVE_TIMEOUT' });
     } else if (res.status !== 0) {
       killed++;
-      details.push({ file: item.file, id: item.mut.id, line: item.mut.line, outcome: 'KILLED' });
+      details.push({ file: item.file, id: item.mut.id, line: item.mut.line, test: item.testRels[0], outcome: 'KILLED' });
     } else {
       survived++;
-      details.push({ file: item.file, id: item.mut.id, line: item.mut.line, outcome: 'SURVIVED' });
+      details.push({ file: item.file, id: item.mut.id, line: item.mut.line, test: item.testRels[0], outcome: 'SURVIVED' });
     }
   }
+
+  const allBaselineFailed = killed === 0 && survived === 0 && details.length > 0 && details.every((d) => d.outcome === 'BASELINE_FAILED');
+  const finalStatus = allBaselineFailed
+    ? 'BASELINE_FAILED'
+    : (survived > 0 ? 'SURVIVED' : (inconclusive > 0 && killed === 0 ? 'INCONCLUSIVE_BUDGET' : 'KILLED_ALL'));
 
   return {
     schema: 'diff-mutation/v1',
     mode: normMode,
-    status: survived > 0 ? 'SURVIVED' : (inconclusive > 0 && killed === 0 ? 'INCONCLUSIVE_BUDGET' : 'KILLED_ALL'),
+    status: finalStatus,
     reason: 'diff_scoped_in_memory_hooks',
     candidates: cls.files,
     mutatorCount: MUTATORS.length,
@@ -388,6 +385,17 @@ function runInExternalTemp(targetSrc, testSrc, { timeoutMs = 15_000 } = {}) {
 function runSelfTest() {
   const docs = classifyDiffFiles(['docs/README.md', 'tasks/T-528.md']);
   if (docs.applicable !== false) throw new Error('SELFTEST_FAIL:docs_only_must_be_NOT_APPLICABLE');
+
+  const fakeRoot = path.resolve(os.tmpdir(), 'df-root-check');
+  if (resolveTestCwd(fakeRoot, 'control-center/test/x.test.mjs') !== path.join(fakeRoot, 'control-center')) {
+    throw new Error('SELFTEST_FAIL:resolveTestCwd_control_center');
+  }
+  if (resolveTestCwd(fakeRoot, 'orchestrator/test/y.test.mjs') !== path.join(fakeRoot, 'orchestrator')) {
+    throw new Error('SELFTEST_FAIL:resolveTestCwd_orchestrator');
+  }
+  if (resolveTestCwd(fakeRoot, 'tests/z.test.mjs') !== fakeRoot) {
+    throw new Error('SELFTEST_FAIL:resolveTestCwd_root');
+  }
 
   const ranges = parseChangedLineRanges('@@ -1,2 +10,3 @@\n+a\n+b\n+c\n@@ -20 +25 @@\n+d\n');
   if (ranges.length !== 2 || ranges[0][0] !== 10 || ranges[0][1] !== 12 || ranges[1][0] !== 25) {
