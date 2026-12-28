@@ -1,0 +1,75 @@
+{
+  "$schema": "../../contracts/design.uispec.v1.schema.json",
+  "schema_id": "design.uispec.v1",
+  "project_id": "df-token-watch",
+  "direction_lock_id": "ai-agent-workbench",
+  "archetype": "ai-agent-workbench",
+  "rights_status": "local-svg",
+  "locales": [
+    "ru",
+    "en",
+    "zh-Hans",
+    "hi",
+    "es",
+    "ar",
+    "fr",
+    "bn",
+    "pt-BR",
+    "de"
+  ],
+  "declared_states": [
+    "default",
+    "hover",
+    "active",
+    "focus-visible",
+    "disabled",
+    "loading",
+    "empty",
+    "error",
+    "success",
+    "offline",
+    "stale",
+    "rate-limited"
+  ],
+  "routes": [
+    {
+      "id": "token-watch-aux-pane",
+      "path": "/token-watch",
+      "nav_depth": 1,
+      "card_nesting_depth": 2,
+      "zones": [
+        {
+          "zone_id": "traffic-light-header",
+          "primary_cta_count": 1,
+          "primary_cta_label": "Обновить",
+          "components": [
+            "app-shell",
+            "segmented-control",
+            "primary-button"
+          ]
+        },
+        {
+          "zone_id": "live-telemetry-grid",
+          "primary_cta_count": 0,
+          "components": [
+            "kpi-metric-strip",
+            "empty-state",
+            "error-recovery-card",
+            "bdi-isolate"
+          ]
+        },
+        {
+          "zone_id": "threshold-settings",
+          "primary_cta_count": 1,
+          "primary_cta_label": "Сохранить пороги",
+          "components": [
+            "settings-panel",
+            "numeric-input",
+            "primary-button",
+            "human-gate-bar"
+          ]
+        }
+      ]
+    }
+  ]
+}

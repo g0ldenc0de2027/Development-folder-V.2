@@ -143,6 +143,7 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
   const ccEntrypoints = [
     'src/server/mcp-server.mjs',
     'src/ui/app.mjs',
+    'src/ui/token-watch-app.mjs',
     'scripts/build-ui.mjs',
     'scripts/todo-cli.mjs',
     'scripts/improvement-journal-cli.mjs',

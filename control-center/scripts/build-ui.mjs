@@ -8,6 +8,7 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(SCRIPT_DIR, '..');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const OUT_HTML = path.join(DIST_DIR, 'app.html');
+const OUT_TOKEN_WATCH_HTML = path.join(DIST_DIR, 'token-watch.html');
 
 async function build() {
   await fs.mkdir(DIST_DIR, { recursive: true });
@@ -114,6 +115,67 @@ async function build() {
 
   await fs.writeFile(OUT_HTML, html, 'utf8');
   console.log(`Built ${OUT_HTML} (${Math.round(Buffer.byteLength(html, 'utf8') / 1024)} KB)`);
+
+  const twBundled = await esbuild.build({
+    entryPoints: [path.join(ROOT_DIR, 'src', 'ui', 'token-watch-app.mjs')],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'browser',
+    target: ['es2022'],
+    charset: 'utf8',
+    minify: true,
+    legalComments: 'none',
+    treeShaking: true,
+    plugins: [
+      {
+        name: 'tree-shake-tw-zod-locales',
+        setup(b) {
+          b.onLoad({ filter: /[\\/]zod[\\/]v4[\\/]locales[\\/]index\.js$/ }, (args) => ({
+            contents: "export { default as en } from './en.js';\nexport { default as ru } from './ru.js';\n",
+            loader: 'js',
+            resolveDir: path.dirname(args.path),
+          }));
+        },
+      },
+      {
+        name: 'tree-shake-tw-mcp-client',
+        setup(b) {
+          b.onLoad({ filter: /[\\/]@modelcontextprotocol[\\/]client[\\/]dist[\\/]index\.mjs$/ }, async (args) => {
+            const raw = await fs.readFile(args.path, 'utf8');
+            const m = raw.match(/import\s*\{[^}]*\b([A-Za-z0-9_$]+)\s+as\s+Protocol\b[^}]*\}\s*from\s*["'](\.[^"']+)["']/);
+            if (!m) return null;
+            return { contents: `export { ${m[1]} as Protocol } from ${JSON.stringify(m[2])};\n`, loader: 'js' };
+          });
+        },
+      },
+    ],
+  });
+  const twJs = twBundled.outputFiles[0].text;
+  const twCssRaw = await fs.readFile(path.join(ROOT_DIR, 'src', 'ui', 'token-watch.css'), 'utf8');
+  const twCss = (await esbuild.transform(`${dsCss}\n${twCssRaw}`, {
+    loader: 'css',
+    minify: true,
+    legalComments: 'none',
+  })).code;
+  const twTplRaw = await fs.readFile(path.join(ROOT_DIR, 'src', 'ui', 'token-watch-template.html'), 'utf8');
+  const twTpl = twTplRaw.replace(/>\s+</g, '><').trim();
+  const twHtml = twTpl
+    .replace('/*__INLINE_CSS__*/', () => twCss)
+    .replace('/*__INLINE_JS__*/', () => twJs.replace(/<\/script/gi, '<\\/script'))
+    .replace(/\r\n/g, '\n');
+
+  if (Buffer.byteLength(twHtml, 'utf8') > 512 * 1024) {
+    throw new Error('TOKEN_WATCH_BUNDLE_EXCEEDS_512KIB');
+  }
+  if (/<script[^>]+src\s*=|<link[^>]+href\s*=\s*["']https?:/i.test(twHtml)) {
+    throw new Error('TOKEN_WATCH_EXTERNAL_CDN_FORBIDDEN_BY_CSP');
+  }
+  if (!twHtml.includes('http-equiv="Content-Security-Policy"')) {
+    throw new Error('TOKEN_WATCH_MISSING_CSP_META_TAG');
+  }
+  await fs.writeFile(OUT_TOKEN_WATCH_HTML, twHtml, 'utf8');
+  console.log(`Built ${OUT_TOKEN_WATCH_HTML} (${Math.round(Buffer.byteLength(twHtml, 'utf8') / 1024)} KB)`);
 }
 
 build().catch((err) => {
