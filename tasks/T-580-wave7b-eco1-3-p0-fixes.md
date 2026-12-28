@@ -17,8 +17,10 @@
 - `control-center/src/core/df-studio-mcp-catalog.mjs`
 - `control-center/src/modules/knowledge-base.mjs`
 - `scripts/verify-diff-mutation.mjs`
+- `scripts/lib/ViewerStudioStatus.psm1`
 - `scripts/quality-gate.ps1`
 - `tests/df-mcp-regressions.ps1`
+- `tests/project-viewer-regressions.ps1`
 - `tests/quality-gate-regressions.ps1`
 - `tasks/T-580-wave7b-eco1-3-p0-fixes.md`
 - `tasks/INDEX.md`
