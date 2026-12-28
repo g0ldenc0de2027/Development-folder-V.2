@@ -429,6 +429,15 @@ try {
         $badBytes.result.isError -and ($badBytes.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_INVALID_ARG:maxOutputBytes'
     ) 'K10: MCP rejects limit > 50 and maxOutputBytes > 131072 upfront'
 
+    $tbOk = ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":1604,"method":"tools/call","params":{"name":"kb_recall","arguments":{"query":"markerMs500","tokenBudget":128}}}' -Context $msCtx) | ConvertFrom-Json).result.content[0].text | ConvertFrom-Json
+    $badTbLow = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":1605,"method":"tools/call","params":{"name":"kb_recall","arguments":{"query":"markerMs500","tokenBudget":64}}}' -Context $msCtx) | ConvertFrom-Json
+    $badTbType = (Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":1606,"method":"tools/call","params":{"name":"kb_recall","arguments":{"query":"markerMs500","tokenBudget":"200"}}}' -Context $msCtx) | ConvertFrom-Json
+    Assert-That (
+        $tbOk.tokenBudget -eq 128 -and $tbOk.estimatedTokens -le 128 -and
+        $badTbLow.result.isError -and ($badTbLow.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_INVALID_ARG:tokenBudget' -and
+        $badTbType.result.isError -and ($badTbType.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_INVALID_ARG:tokenBudget'
+    ) 'ECO-2: MCP kb_recall enforces tokenBudget and rejects invalid bounds/types'
+
     $repoCatObj = [IO.File]::ReadAllText((Join-Path $repoRoot 'knowledge/catalog.json'), $utf8) | ConvertFrom-Json
     $repoProjId = [string]$repoCatObj.projectId
     $repoCtx = @{

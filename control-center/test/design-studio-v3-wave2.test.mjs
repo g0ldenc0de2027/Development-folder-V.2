@@ -233,3 +233,81 @@ test('T-571: auth policy & UI safety (XSS, zero inline style=/emojis, honest err
   assert.equal(toasts[0]?.kind, 'err');
   assert.match(toasts[0]?.msg, /TOKEN_REQUIRED/);
 });
+
+test('T-581 (ECO-4A): i18n/RTL line-height, bidi isolate, forced-colors, and L0..L3 layers', () => {
+  // Legacy snapshots without new fields remain 100% green
+  const legacy = scoreDomGeometrySnapshot({
+    scrollWidth: 390,
+    clientWidth: 390,
+    smallTapTargetCount: 0,
+    h1FontSizePx: 40,
+    h1WordCount: 4,
+    bodyFontSizePx: 16,
+    primaryCtaCount: 1,
+    focusReached: true,
+    focusVisible: true,
+  }, { viewport: { width: 390, height: 844 } });
+  assert.equal(legacy.pass, true);
+  assert.equal(legacy.warnings.length, 0);
+
+  // ar/hi/bn with line-height < 1.45 triggers VG2-I18N-LINE-HEIGHT blocker
+  for (const lang of ['ar', 'ar-SA', 'hi', 'bn-BD']) {
+    const badLh = scoreDomGeometrySnapshot({
+      scrollWidth: 390,
+      clientWidth: 390,
+      h1FontSizePx: 40,
+      h1WordCount: 3,
+      bodyFontSizePx: 16,
+      primaryCtaCount: 1,
+      docLang: lang,
+      docDir: lang.startsWith('ar') ? 'rtl' : 'ltr',
+      bodyLineHeightRatio: 1.25,
+    }, { viewport: { width: 390, height: 844 } });
+    assert.equal(badLh.pass, false, `${lang} line-height 1.25 must fail`);
+    assert.ok(badLh.blockers.some((b) => b.id === 'VG2-I18N-LINE-HEIGHT'));
+
+    const goodLh = scoreDomGeometrySnapshot({
+      scrollWidth: 390,
+      clientWidth: 390,
+      h1FontSizePx: 40,
+      h1WordCount: 3,
+      bodyFontSizePx: 16,
+      primaryCtaCount: 1,
+      docLang: lang,
+      docDir: lang.startsWith('ar') ? 'rtl' : 'ltr',
+      bodyLineHeightRatio: 1.5,
+      hasForcedColorsRule: true,
+    }, { viewport: { width: 390, height: 844 } });
+    assert.equal(goodLh.pass, true, `${lang} line-height 1.5 must pass`);
+  }
+
+  // RTL unisolated bidi & missing forced-colors trigger warnings
+  const rtlWarn = scoreDomGeometrySnapshot({
+    scrollWidth: 1440,
+    clientWidth: 1440,
+    h1FontSizePx: 44,
+    h1WordCount: 4,
+    bodyFontSizePx: 16,
+    primaryCtaCount: 1,
+    docLang: 'ar',
+    docDir: 'rtl',
+    bodyLineHeightRatio: 1.5,
+    unisolatedRtlBidiCount: 2,
+    hasForcedColorsRule: false,
+  }, { viewport: { width: 1440, height: 900 } });
+  assert.equal(rtlWarn.pass, true);
+  assert.ok(rtlWarn.warnings.some((w) => w.id === 'VG2-RTL-BDI'));
+  assert.ok(rtlWarn.warnings.some((w) => w.id === 'VG2-FORCED-COLORS'));
+
+  const agg = aggregateVisualGateV2Report({ widthReports: [rtlWarn] });
+  assert.equal(agg.layers.L0_tokens, 'measured_via_ds_audit');
+  assert.equal(agg.layers.L1_geometry, 'pass');
+  assert.equal(agg.layers.L2_hierarchy_a11y, 'warn');
+  assert.equal(agg.layers.L3_blind_review, 'pending_blind_review');
+
+  const emptyAgg = aggregateVisualGateV2Report({ widthReports: [] });
+  assert.equal(emptyAgg.layers.L0_tokens, 'not_measured');
+  assert.equal(emptyAgg.layers.L1_geometry, 'not_measured');
+  assert.equal(emptyAgg.layers.L2_hierarchy_a11y, 'not_measured');
+  assert.equal(emptyAgg.layers.L3_blind_review, 'pending_blind_review');
+});

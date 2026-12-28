@@ -25,6 +25,8 @@ import {
   detectGitWorktreeMismatch,
   estimateSpecSession,
   evaluateRiskProfile,
+  evaluateTrapCoverageB01B12,
+  importRadarScoutBlueprintToSpecDraft,
   lintSpecMarkdown,
   normalizeSpecConfig,
   renderSpecMarkdownDraft,
@@ -48,6 +50,7 @@ const VALID_ACTIONS = [
   'lint_spec',
   'detect_boundaries',
   'check_worktree',
+  'import_radarscout_blueprint',
 ];
 
 function recoverable(code, guidance, extra = {}) {
@@ -317,7 +320,7 @@ export function createSpecStudioModule() {
         description: 'Manages Spec Studio Wave 1 with 3 presets, 6 ON/OFF boosters, TAMAS quarantine, Spec Linter v2, dynamic boundaries, git worktree mismatch check, and Baseline Lock/CR.',
         authPolicy: (args) => {
           const a = String(args?.action || '');
-          if (['get_state', 'estimate_session', 'lint_spec', 'detect_boundaries', 'check_worktree'].includes(a)) return 'public-read';
+          if (['get_state', 'estimate_session', 'lint_spec', 'detect_boundaries', 'check_worktree', 'import_radarscout_blueprint'].includes(a)) return 'public-read';
           if (['approve_g4', 'apply_cr'].includes(a)) return 'confirmed-write';
           return 'authenticated-write';
         },
@@ -344,12 +347,38 @@ export function createSpecStudioModule() {
             changeId: { type: 'string', maxLength: 32 },
             approver: { type: 'string', maxLength: 80 },
             live: { type: 'boolean' },
+            blueprint: {
+              type: 'object',
+              additionalProperties: true,
+              properties: {
+                title: { type: 'string', maxLength: 200 },
+                name: { type: 'string', maxLength: 200 },
+                pain: { type: 'string', maxLength: 2000 },
+                summary: { type: 'string', maxLength: 2000 },
+                wtp: { type: 'string', maxLength: 64 },
+                wtpStage: { type: 'string', maxLength: 64 },
+                monetizationModel: { type: 'string', maxLength: 80 },
+                antiThesis: { type: 'array', items: { type: 'string' } },
+                constraints: { type: 'array', items: { type: 'string' } },
+                requirements: { type: 'array' },
+                evidence: { type: 'array' },
+                targetMarkets: { type: 'array', items: { type: 'string' } },
+              },
+            },
+            projectName: { type: 'string', maxLength: 120 },
+            profile: { type: 'string', enum: ['Lite', 'Standard', 'Full'] },
           },
           required: ['action'],
         },
         visibility: ['app'],
         async handler(args, ctx) {
           const action = String(args?.action || '');
+          if (action === 'import_radarscout_blueprint') {
+            return importRadarScoutBlueprintToSpecDraft(args?.blueprint, {
+              projectName: args?.projectName,
+              profile: args?.profile || 'Standard',
+            });
+          }
           const explicitDir = args?.projectDir ? assertSafeLocalProjectDir(args.projectDir) : '';
           const projectDir = explicitDir || getActiveProjectDir(ctx);
 
@@ -367,8 +396,15 @@ export function createSpecStudioModule() {
           if (action === 'lint_spec') {
             const text = args.specText !== undefined ? String(args.specText) : await readTextSafe(resolveProjectRelFile(projectDir, 'spec/SPEC.md'));
             const acc = await loadAcceptanceTexts(projectDir);
+            const state = await readJsonSafe(resolveProjectRelFile(projectDir, '.df-spec-studio.json'), {}) || {};
             const risk = evaluateRiskProfile(`${await readTextSafe(resolveProjectRelFile(projectDir, 'spec/BRIEF.md'))}\n${text}`, { manualProfile: storedCfg.manualProfile || 'Standard' });
-            return { ok: true, lint: lintSpecMarkdown(text, { profile: risk.effectiveProfile, acceptanceTexts: acc }), boundaries: detectDynamicBoundaries(text), riskEval: risk };
+            return {
+              ok: true,
+              lint: lintSpecMarkdown(text, { profile: risk.effectiveProfile, acceptanceTexts: acc }),
+              boundaries: detectDynamicBoundaries(text),
+              riskEval: risk,
+              trapCoverage: evaluateTrapCoverageB01B12(text, state?.answers || {}),
+            };
           }
 
           if (action === 'detect_boundaries') {

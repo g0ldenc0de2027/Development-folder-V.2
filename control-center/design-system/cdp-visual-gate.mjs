@@ -272,6 +272,48 @@ const DOM_AUDIT_EXPR = `(() => {
     const hasShadow = fcs.boxShadow && fcs.boxShadow !== 'none';
     focusVisible = Boolean(hasOutline || hasShadow);
   }
+  const docLang = (docEl.getAttribute('lang') || '').trim().toLowerCase();
+  const docDir = (docEl.getAttribute('dir') || getComputedStyle(docEl).direction || 'ltr').trim().toLowerCase();
+  const bodyCs = getComputedStyle(document.body || docEl);
+  const rawLh = String(bodyCs.lineHeight || '').trim().toLowerCase();
+  const rawFs = parseFloat(bodyCs.fontSize || '16') || 16;
+  const bodyLineHeightRatio = (rawLh && rawLh !== 'normal' && Number.isFinite(parseFloat(rawLh)))
+    ? Math.round((parseFloat(rawLh) / rawFs) * 100) / 100
+    : 0;
+  let unisolatedRtlBidiCount = 0;
+  if (docDir === 'rtl') {
+    const rtlNodes = document.querySelectorAll('p, span, td, li, h1, h2, h3');
+    const maxScan = Math.min(rtlNodes.length, 200);
+    for (let i = 0; i < maxScan; i += 1) {
+      const node = rtlNodes[i];
+      if (node.tagName === 'BDI' || node.closest('bdi')) continue;
+      const ncs = getComputedStyle(node);
+      if (ncs.unicodeBidi === 'isolate' || ncs.unicodeBidi === 'isolate-override') continue;
+      let directText = '';
+      for (const child of node.childNodes) {
+        if (child.nodeType === 3) directText += child.nodeValue || '';
+      }
+      if (/[\\u0590-\\u08FF]/.test(directText) && /(?:https?:\\/\\/|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+|[A-Za-z]{2,}|\\d{2,})/.test(directText)) {
+        unisolatedRtlBidiCount += 1;
+      }
+    }
+  }
+  let hasForcedColorsRule = false;
+  for (const sheet of document.styleSheets || []) {
+    try {
+      const rules = sheet.cssRules || [];
+      for (let i = 0; i < rules.length; i += 1) {
+        const r = rules[i];
+        if (r && r.type === 4 && /forced-colors\\s*:/i.test(String(r.conditionText || r.media?.mediaText || ''))) {
+          hasForcedColorsRule = true;
+          break;
+        }
+      }
+    } catch {
+      // Cross-origin stylesheet cannot be inspected; skip safely.
+    }
+    if (hasForcedColorsRule) break;
+  }
   return {
     scrollWidth,
     clientWidth,
@@ -289,6 +331,11 @@ const DOM_AUDIT_EXPR = `(() => {
     hasLoremOrPlaceholder,
     focusReached,
     focusVisible,
+    docLang,
+    docDir,
+    bodyLineHeightRatio,
+    unisolatedRtlBidiCount,
+    hasForcedColorsRule,
   };
 })()`;
 

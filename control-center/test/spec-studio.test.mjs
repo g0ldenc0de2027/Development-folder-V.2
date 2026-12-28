@@ -15,6 +15,8 @@ import {
   detectGitWorktreeMismatch,
   estimateSpecSession,
   evaluateRiskProfile,
+  evaluateTrapCoverageB01B12,
+  importRadarScoutBlueprintToSpecDraft,
   lintSpecMarkdown,
   normalizeSpecConfig,
   renderSpecMarkdownDraft,
@@ -55,7 +57,7 @@ function createMockCtx(projectDir, extraCfg = {}) {
 test('T-533: Default-Deny auth manifest classifies all app_spec_studio_action sub-actions', () => {
   const fn = BUILTIN_TOOL_AUTH_MANIFEST.app_spec_studio_action;
   assert.equal(typeof fn, 'function');
-  for (const a of ['get_state', 'estimate_session', 'lint_spec', 'detect_boundaries', 'check_worktree']) {
+  for (const a of ['get_state', 'estimate_session', 'lint_spec', 'detect_boundaries', 'check_worktree', 'import_radarscout_blueprint']) {
     assert.equal(fn({ action: a }), 'public-read', `expected public-read for ${a}`);
   }
   for (const a of ['save_config', 'save_brief_intake', 'run_boosters', 'promote_recon_item', 'answer_interview', 'generate_spec', 'save_spec', 'create_cr']) {
@@ -301,4 +303,69 @@ test('T-533: Spec Studio UI renders cleanly in both modes, escapes XSS, passes A
     const lines = (await fs.readFile(path.join(CC_ROOT, rel), 'utf8')).split('\n').length;
     assert.ok(lines <= 1500, `${rel} exceeded 1500 LOC (${lines})`);
   }
+});
+
+test('T-581 (ECO-4B): B01-B12 trap audit, RadarScout blueprint bridge, sanitization, and live module dispatch', async () => {
+  const richSpec = [
+    '# SPEC — Demo',
+    'Границы системы и API-контур. Out-of-Scope: мобильное приложение.',
+    'Хранение в SQLite с миграцией и резервной копией (RPO/RTO).',
+    'Платформа Windows, Node.js, локаль UTF-8.',
+    'Вебхук интеграции с retry и идемпотентностью.',
+    'При ошибке и сбое возвращается понятный fallback.',
+    'Сроки: этап G4. Обратная совместимость SemVer.',
+    'UI состояния: empty, loading, error, a11y, RTL.',
+    'Логирование, аудит и мониторинг метрик.',
+  ].join('\n');
+  const cov = evaluateTrapCoverageB01B12(richSpec, { 'Q-02': 'Без ПДн / 152-ФЗ, противоречий нет' });
+  assert.equal(cov.total, 12);
+  assert.ok(cov.coveredCount >= 10, `expected >=10 traps covered, got ${cov.coveredCount} (missing: ${cov.missingTraps})`);
+  assert.equal(cov.traps.every((t) => ['Fact', 'Interpretation', 'Assumption'].includes(t.epistemicTag)), true);
+  assert.equal(cov.traps.find((t) => t.id === 'B04').epistemicTag, 'Fact');
+
+  // Fail-closed on invalid/empty blueprint
+  assert.equal(importRadarScoutBlueprintToSpecDraft(null).ok, false);
+  assert.equal(importRadarScoutBlueprintToSpecDraft([]).ok, false);
+  assert.equal(importRadarScoutBlueprintToSpecDraft({}).ok, false);
+
+  // Positive conversion with untrusted input sanitization
+  const bpRes = importRadarScoutBlueprintToSpecDraft({
+    title: 'E-Invoicing Ops',
+    pain: 'Ручной разбор XRechnung <script>alert(1)</script> ошибок у SMB в Германии',
+    wtpStage: 'W4',
+    monetizationModel: 'subscription',
+    targetMarkets: ['DE', 'PL'],
+    evidence: [
+      { title: 'Pilot Invoice', quote: 'Paid pilot €150/mo', stage: 'W4', source: 'radarscout:pilot' },
+    ],
+    requirements: [
+      { title: 'Валидатор XRechnung XML', description: 'Проверка схемы и понятные ошибки пользователю.' },
+    ],
+    antiThesis: ['Встроенная валидация может появиться у ERP-вендоров'],
+    constraints: ['Без хранения сырых PDF старше 24ч'],
+  }, { profile: 'Standard' });
+  assert.equal(bpRes.ok, true);
+  assert.ok(bpRes.specMarkdown.includes('### REQ-001'));
+  assert.ok(bpRes.specMarkdown.includes('### REQ-003'));
+  assert.equal(bpRes.specMarkdown.includes('<script>'), false, 'must sanitize untrusted HTML');
+  assert.ok(bpRes.gherkinStubs.length >= 3);
+  assert.ok(bpRes.gherkinStubs[0].featureText.includes('Given'));
+  assert.ok(bpRes.gherkinStubs[0].featureText.includes('When'));
+  assert.ok(bpRes.gherkinStubs[0].featureText.includes('Then'));
+  assert.ok(bpRes.oracleHints.length >= 3);
+  assert.deepEqual([...bpRes.gateChecklist], ['G4', 'Merge', 'G6']);
+  assert.equal(bpRes.epistemicItems.some((i) => i.tag === 'Fact'), true);
+  assert.equal(bpRes.epistemicItems.some((i) => i.tag === 'Interpretation'), true);
+  assert.equal(bpRes.epistemicItems.some((i) => i.tag === 'Assumption'), true);
+  assert.equal(bpRes.trapCoverage.total, 12);
+
+  // Live module dispatch (read-only, no projectDir needed)
+  const mod = createSpecStudioModule();
+  const registry = createModuleRegistry([mod]);
+  const liveRes = await registry.invokeTool('app_spec_studio_action', {
+    action: 'import_radarscout_blueprint',
+    blueprint: { title: 'Billing Guard', pain: 'Silent SaaS overcharges' },
+  }, createMockCtx(''));
+  assert.equal(liveRes.ok, true);
+  assert.equal(liveRes.projectName, 'Billing Guard');
 });

@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -295,7 +295,7 @@ function Get-McpToolDefinitions {
         },
         [ordered]@{
             name        = 'kb_recall'
-            description = 'Search Dual-KB 2.0 via SQLite FTS5 BM25 + Temporal + Graph RRF with Default-Deny ACL and byte budget.'
+            description = 'Search Dual-KB 2.0 via SQLite FTS5 BM25 + Temporal + Graph RRF with Default-Deny ACL, byte and token budget.'
             inputSchema = [ordered]@{
                 type       = 'object'
                 required   = @('query')
@@ -311,6 +311,7 @@ function Get-McpToolDefinitions {
                     includeShared   = [ordered]@{ type = 'boolean' }
                     limit           = [ordered]@{ type = 'integer'; minimum = 1; maximum = 50 }
                     maxOutputBytes  = [ordered]@{ type = 'integer'; minimum = 512; maximum = 131072 }
+                    tokenBudget     = [ordered]@{ type = 'integer'; minimum = 128; maximum = 32768 }
                 }
             }
         },

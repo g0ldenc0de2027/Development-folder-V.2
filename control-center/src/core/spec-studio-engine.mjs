@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { cleanGitEnv, inspectGitWorktreeState } from './worktree-guard.mjs';
+import { TRAP_GALLERY } from './spec-studio-catalog.mjs';
 export { cleanGitEnv };
 export {
   PRODUCT_TYPES,
@@ -640,4 +641,220 @@ export function renderSpecMarkdownDraft({
     '',
   ];
   return parts.join('\n');
+}
+
+const TRAP_HEURISTICS = Object.freeze({
+  B01: /противореч|конфликт|conflict|mutually exclusive|приоритет.*req/i,
+  B02: /границ|систем|контур|boundary|scope|архитектур|api|внешн/i,
+  B03: /out-of-scope|не входит|вне объёма|исключено|excluded/i,
+  B04: /пдн|персональн|152-фз|gdpr|pii|маскирован|персона/i,
+  B05: /миграц|баз[аы] данн|sqlite|postgres|схем|backup|резервн|rpo|rto/i,
+  B06: /windows|linux|macos|окружени|платформ|браузер|node|runtime|utf-8|локаль/i,
+  B07: /интеграц|webhook|вебхук|retry|идемпотент|повтор|rate.?limit|таймаут|timeout/i,
+  B08: /ошибк|сбо[йя]|негатив|отказ|fail|error|fallback|некорректн/i,
+  B09: /срок|зависимост|milestone|этап|dependency|verify_by|g4|g6/i,
+  B10: /совместим|обратн|backward|legacy|верси|semver|миграция верси/i,
+  B11: /формат|ui|состояни|пуст|loading|empty|загрузк|доступност|a11y|rtl/i,
+  B12: /лог|наблюдаем|метрик|телеметр|audit|аудит|observab|alert|мониторинг/i,
+});
+
+function inferTrapEpistemicTag(matched, hasAnswer) {
+  if (hasAnswer) return 'Fact';
+  if (matched) return 'Interpretation';
+  return 'Assumption';
+}
+
+export function evaluateTrapCoverageB01B12(specText = '', answers = {}) {
+  const text = String(specText || '');
+  const safeAnswers = answers && typeof answers === 'object' ? answers : {};
+  const answerText = Object.values(safeAnswers).map((v) => String(v || '')).join('\n');
+  const combined = `${text}\n${answerText}`;
+  const traps = TRAP_GALLERY.map((t) => {
+    const re = TRAP_HEURISTICS[t.id] || /a^/;
+    const specMatch = text.match(re);
+    const ansMatch = answerText.match(re);
+    const covered = Boolean(specMatch || ansMatch);
+    const evidence = specMatch
+      ? `spec:${specMatch[0].slice(0, 48)}`
+      : (ansMatch ? `interview:${ansMatch[0].slice(0, 48)}` : 'not_found');
+    return {
+      id: t.id,
+      label: t.label,
+      status: covered ? 'covered' : 'missing',
+      epistemicTag: inferTrapEpistemicTag(Boolean(specMatch), Boolean(ansMatch)),
+      evidence,
+    };
+  });
+  const missingTraps = traps.filter((t) => t.status === 'missing').map((t) => t.id);
+  return {
+    total: traps.length,
+    coveredCount: traps.length - missingTraps.length,
+    missingTraps,
+    hasInput: combined.trim().length > 0,
+    traps,
+  };
+}
+
+function cleanBlueprintField(val, maxLen = 400) {
+  return String(val ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+export function importRadarScoutBlueprintToSpecDraft(blueprint = {}, { projectName = '', profile = 'Standard' } = {}) {
+  if (!blueprint || typeof blueprint !== 'object' || Array.isArray(blueprint)) {
+    return { ok: false, error: 'INVALID_RADARSCOUT_BLUEPRINT' };
+  }
+  const rawTitle = cleanBlueprintField(blueprint.title || blueprint.name || projectName, 120);
+  const rawPain = cleanBlueprintField(blueprint.pain || blueprint.summary || '', 800);
+  const rawReqs = Array.isArray(blueprint.requirements) ? blueprint.requirements : [];
+  if (!rawTitle && !rawPain && rawReqs.length === 0) {
+    return { ok: false, error: 'INVALID_RADARSCOUT_BLUEPRINT' };
+  }
+
+  const resolvedName = sanitizeUntrustedReconItem({
+    booster: 'osint_competitors',
+    title: rawTitle || 'RadarScout Blueprint Project',
+    quote: rawTitle || 'RadarScout Blueprint Project',
+    source: 'radarscout:blueprint',
+    license: 'internal',
+  }).title || 'RadarScout Blueprint Project';
+  const safeProfile = ['Lite', 'Standard', 'Full'].includes(profile) ? profile : 'Standard';
+  const epistemicItems = [];
+  const promotedRecon = [];
+  let sanitizedPainQuote = '';
+
+  if (rawPain) {
+    const sanitizedPain = sanitizeUntrustedReconItem({
+      booster: 'osint_competitors',
+      title: `Рыночная боль: ${resolvedName}`,
+      quote: rawPain,
+      source: 'radarscout:blueprint',
+      confidence: blueprint.wtpStage === 'W3' || blueprint.wtpStage === 'W4' || blueprint.wtpStage === 'W5' ? 'high' : 'medium',
+      license: 'internal',
+    });
+    sanitizedPainQuote = sanitizedPain.quote;
+    epistemicItems.push({ tag: 'Interpretation', field: 'pain', text: sanitizedPain.quote });
+  }
+
+  const evidenceList = Array.isArray(blueprint.evidence) ? blueprint.evidence.slice(0, 12) : [];
+  evidenceList.forEach((ev, idx) => {
+    const evText = typeof ev === 'string' ? ev : (ev?.quote || ev?.title || ev?.summary || '');
+    const evStage = typeof ev === 'object' && ev !== null ? String(ev.stage || ev.wtpStage || '') : String(blueprint.wtpStage || '');
+    const sanitized = sanitizeUntrustedReconItem({
+      booster: 'osint_competitors',
+      title: typeof ev === 'object' && ev?.title ? cleanBlueprintField(ev.title, 100) : `Evidence #${idx + 1}`,
+      quote: cleanBlueprintField(evText, 320),
+      source: typeof ev === 'object' && ev?.source ? cleanBlueprintField(ev.source, 80) : 'radarscout:evidence',
+      url: typeof ev === 'object' && ev?.url ? cleanBlueprintField(ev.url, 200) : '',
+      license: 'internal',
+    });
+    if (!sanitized.quote) return;
+    const isVerified = /^(W3|W4|W5)$/i.test(evStage);
+    epistemicItems.push({ tag: isVerified ? 'Fact' : 'Interpretation', field: `evidence[${idx}]`, text: sanitized.quote });
+  });
+
+  rawReqs.slice(0, 12).forEach((reqItem, idx) => {
+    const reqTitle = typeof reqItem === 'string' ? cleanBlueprintField(reqItem, 100) : cleanBlueprintField(reqItem?.title || reqItem?.text || `Требование ${idx + 1}`, 100);
+    const reqDetail = typeof reqItem === 'object' && reqItem !== null ? cleanBlueprintField(reqItem.description || reqItem.detail || reqItem.title || '', 320) : reqTitle;
+    if (!reqTitle) return;
+    const sanitized = sanitizeUntrustedReconItem({
+      booster: 'deep_research',
+      title: reqTitle,
+      quote: reqDetail,
+      source: 'radarscout:requirement',
+      license: 'internal',
+    });
+    promotedRecon.push({ ...sanitized, status: 'requirement' });
+    epistemicItems.push({ tag: 'Interpretation', field: `requirements[${idx}]`, text: sanitized.quote });
+  });
+
+  const antiThesis = Array.isArray(blueprint.antiThesis) ? blueprint.antiThesis.slice(0, 8) : [];
+  antiThesis.forEach((risk, idx) => {
+    const riskText = cleanBlueprintField(typeof risk === 'string' ? risk : (risk?.text || risk?.reason || ''), 280);
+    if (!riskText) return;
+    const sanitized = sanitizeUntrustedReconItem({
+      booster: 'adversarial_critic',
+      title: `Anti-Thesis #${idx + 1}`,
+      quote: riskText,
+      source: 'radarscout:anti-thesis',
+      license: 'internal',
+    });
+    promotedRecon.push({ ...sanitized, status: 'assumption' });
+    epistemicItems.push({ tag: 'Assumption', field: `antiThesis[${idx}]`, text: sanitized.quote });
+  });
+
+  const constraints = Array.isArray(blueprint.constraints) ? blueprint.constraints.slice(0, 8) : [];
+  constraints.forEach((c, idx) => {
+    const cText = cleanBlueprintField(typeof c === 'string' ? c : (c?.text || ''), 240);
+    if (!cText) return;
+    const sanitized = sanitizeUntrustedReconItem({
+      booster: 'kb_recall',
+      title: `Ограничение #${idx + 1}`,
+      quote: cText,
+      source: 'radarscout:constraint',
+      license: 'internal',
+    });
+    promotedRecon.push({ ...sanitized, status: 'out_of_scope' });
+    epistemicItems.push({ tag: 'Assumption', field: `constraints[${idx}]`, text: sanitized.quote });
+  });
+
+  const monetization = cleanBlueprintField(blueprint.monetizationModel || '', 80);
+  const wtpStage = cleanBlueprintField(blueprint.wtpStage || blueprint.wtp || 'INSUFFICIENT_DATA', 60);
+  const markets = Array.isArray(blueprint.targetMarkets) ? blueprint.targetMarkets.map((m) => cleanBlueprintField(m, 24)).filter(Boolean).slice(0, 12) : [];
+  const briefParts = [
+    sanitizedPainQuote || `Продуктовый бриф на основе RadarScout Pro для «${resolvedName}».`,
+    `WTP Stage: ${wtpStage}${monetization ? ` · Модель монетизации: ${monetization}` : ''}${markets.length ? ` · Рынки: ${markets.join(', ')}` : ''}.`,
+  ];
+
+  const riskEval = evaluateRiskProfile(briefParts.join('\n'), { manualProfile: safeProfile });
+  const specMarkdown = renderSpecMarkdownDraft({
+    projectName: resolvedName,
+    briefText: briefParts.join('\n'),
+    profile: riskEval.effectiveProfile,
+    riskEval,
+    promotedRecon,
+  });
+
+  const ir = compileSpecToIr(specMarkdown, { projectId: resolvedName, profile: riskEval.effectiveProfile });
+  const gherkinStubs = ir.requirements.map((req) => ({
+    reqId: req.id,
+    featureText: [
+      `@${req.id}`,
+      `Feature: ${req.title}`,
+      `  Scenario: Позитивный сценарий (${req.id})`,
+      `    Given пользователь работает с «${resolvedName}»`,
+      `    When выполняется сценарий «${req.title}»`,
+      `    Then система возвращает проверенный результат без ошибок`,
+      `  Scenario: Негативный сценарий (${req.id})`,
+      `    Given переданы некорректные или пустые входные данные`,
+      `    When выполняется сценарий «${req.title}»`,
+      `    Then система возвращает типизированную ошибку без потери состояния`,
+    ].join('\n'),
+  }));
+
+  const oracleHints = ir.requirements.map((req) => ({
+    reqId: req.id,
+    checkType: 'behavioral_assert',
+    assertionHint: `Verify deterministic state transition and fail-closed rejection on invalid input for ${req.id} (${req.title}).`,
+  }));
+
+  const gateChecklist = Object.freeze(['G4', 'Merge', 'G6']);
+  const trapCoverage = evaluateTrapCoverageB01B12(specMarkdown);
+
+  return {
+    ok: true,
+    projectName: resolvedName,
+    profile: riskEval.effectiveProfile,
+    wtpStage,
+    epistemicItems,
+    specMarkdown,
+    gherkinStubs,
+    oracleHints,
+    gateChecklist,
+    trapCoverage,
+    riskEval,
+  };
 }
