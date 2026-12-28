@@ -186,6 +186,38 @@ export function scoreDomGeometrySnapshot(snapshot = {}, { viewport = { width: 14
   for (const hb of heroReview.blockers) blockers.push(hb);
   for (const hw of heroReview.warnings) warnings.push(hw);
 
+  const docLang = snapshot?.docLang === undefined ? undefined : String(snapshot.docLang || '').trim().toLowerCase();
+  const docDir = snapshot?.docDir === undefined ? undefined : String(snapshot.docDir || '').trim().toLowerCase();
+  const bodyLineHeightRatio = snapshot?.bodyLineHeightRatio === undefined ? undefined : Number(snapshot.bodyLineHeightRatio);
+  const unisolatedRtlBidiCount = snapshot?.unisolatedRtlBidiCount === undefined ? undefined : Math.max(0, Number(snapshot.unisolatedRtlBidiCount) || 0);
+  const hasForcedColorsRule = snapshot?.hasForcedColorsRule === undefined ? undefined : Boolean(snapshot.hasForcedColorsRule);
+
+  if (
+    docLang !== undefined
+    && bodyLineHeightRatio !== undefined
+    && Number.isFinite(bodyLineHeightRatio)
+    && ['ar', 'hi', 'bn'].some((p) => docLang === p || docLang.startsWith(`${p}-`))
+    && bodyLineHeightRatio > 0
+    && bodyLineHeightRatio < 1.45
+  ) {
+    blockers.push({
+      id: 'VG2-I18N-LINE-HEIGHT',
+      message: `Для локали '${docLang}' межстрочный интервал ${bodyLineHeightRatio} < 1.45.`,
+    });
+  }
+  if (docDir === 'rtl' && unisolatedRtlBidiCount !== undefined && unisolatedRtlBidiCount > 0) {
+    warnings.push({
+      id: 'VG2-RTL-BDI',
+      message: `В RTL-разметке найдены неизолированные вставки LTR/URL/цифр без <bdi> или unicode-bidi: isolate (${unisolatedRtlBidiCount} шт.).`,
+    });
+  }
+  if (hasForcedColorsRule === false) {
+    warnings.push({
+      id: 'VG2-FORCED-COLORS',
+      message: 'Отсутствует адаптация под режим высокой контрастности @media (forced-colors: active).',
+    });
+  }
+
   return {
     width,
     height,
@@ -196,6 +228,13 @@ export function scoreDomGeometrySnapshot(snapshot = {}, { viewport = { width: 14
     warnings,
     quarterHierarchy,
     heroReview,
+    i18nA11y: {
+      docLang,
+      docDir,
+      bodyLineHeightRatio,
+      unisolatedRtlBidiCount,
+      hasForcedColorsRule,
+    },
   };
 }
 
@@ -384,6 +423,16 @@ export function aggregateVisualGateV2Report({
   const heroReview = reports.find((r) => r.width >= 1280)?.heroReview || reports[0]?.heroReview || null;
   const quarterHierarchy = reports.find((r) => r.width >= 1280)?.quarterHierarchy || reports[0]?.quarterHierarchy || null;
   const craftChecklist = mapCraftChecklist14(reports);
+  const hasReports = reports.length > 0;
+  const hasGeometryBlocker = reports.some((r) => (r.blockers || []).some((b) => ['VG2-OVERFLOW', 'VG2-MOBILE-TAP', 'VG2-BROKEN-IMG'].includes(b.id)));
+  const hasHierarchyA11yBlocker = reports.some((r) => (r.blockers || []).some((b) => ['VG2-QTR-FLAT', 'VG2-QTR-LOW-HERO', 'VG2-HERO-NO-H1', 'VG2-HERO-MULTI-CTA', 'VG2-PLACEHOLDER', 'VG2-FOCUS', 'VG2-I18N-LINE-HEIGHT'].includes(b.id)));
+  const hasHierarchyA11yWarning = reports.some((r) => (r.warnings || []).some((w) => ['VG2-QTR-CLUTTER', 'VG2-HERO-LONG-H1', 'VG2-BLUR-BLOB', 'VG2-FONT-SOUP', 'VG2-RTL-BDI', 'VG2-FORCED-COLORS'].includes(w.id)));
+  const layers = {
+    L0_tokens: hasReports ? 'measured_via_ds_audit' : 'not_measured',
+    L1_geometry: !hasReports ? 'not_measured' : (hasGeometryBlocker ? 'fail' : 'pass'),
+    L2_hierarchy_a11y: !hasReports ? 'not_measured' : (hasHierarchyA11yBlocker ? 'fail' : (hasHierarchyA11yWarning ? 'warn' : 'pass')),
+    L3_blind_review: 'pending_blind_review',
+  };
   const payload = {
     schema_id: 'design.visual_gate.v2',
     ok: pass,
@@ -403,6 +452,7 @@ export function aggregateVisualGateV2Report({
     heroReview,
     quarterHierarchy,
     craftChecklist,
+    layers,
     widthReports: reports,
     screenshots,
   };

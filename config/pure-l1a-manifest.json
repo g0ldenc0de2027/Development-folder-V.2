@@ -24,6 +24,7 @@
     "control-center/src/core/audit-immunity-logic.mjs",
     "control-center/src/core/policy-kernel.mjs",
     "control-center/src/core/local-session-security.mjs",
-    "control-center/src/core/self-hosted-runner-policy.mjs"
+    "control-center/src/core/self-hosted-runner-policy.mjs",
+    "control-center/src/core/alp-lut-release-passport.mjs"
   ]
 }

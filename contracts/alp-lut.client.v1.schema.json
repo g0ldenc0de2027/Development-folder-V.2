@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://df-control-center.local/contracts/alp-lut.client.v1.schema.json",
+  "title": "ALP-LUT Client Envelope v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_id",
+    "key",
+    "licenseType",
+    "cryptoProfile",
+    "updateUxPolicy",
+    "dumpPolicy",
+    "envelopeHash"
+  ],
+  "properties": {
+    "schema_id": {
+      "const": "df.alp_lut.client.v1"
+    },
+    "key": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tenantId",
+        "productId",
+        "licenseId",
+        "installId",
+        "appVersion",
+        "channel"
+      ],
+      "properties": {
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "licenseId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "installId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "appVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "channel": { "type": "string", "enum": ["stable", "beta", "canary"] },
+        "seatLease": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["leaseId", "maxSeats"],
+          "properties": {
+            "leaseId": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "maxSeats": { "type": "integer", "minimum": 1, "maximum": 100000 },
+            "deviceId": { "type": "string", "maxLength": 120 }
+          }
+        }
+      }
+    },
+    "licenseType": {
+      "type": "string",
+      "enum": [
+        "demo",
+        "trial",
+        "personal",
+        "commercial",
+        "floating",
+        "site",
+        "nfr",
+        "oem",
+        "lifetime",
+        "subscription",
+        "education",
+        "custom"
+      ]
+    },
+    "cryptoProfile": {
+      "type": "string",
+      "enum": ["HPKE-P256-OCI002", "Ed25519", "ES256"]
+    },
+    "updateUxPolicy": {
+      "type": "string",
+      "enum": ["silent", "consent", "forced"]
+    },
+    "dumpPolicy": {
+      "type": "string",
+      "enum": ["default-on", "opt-in", "required", "off"]
+    },
+    "orderHubAdapter": {
+      "type": "string",
+      "enum": ["manual", "site", "stripe", "1c", "webhook", "csv"]
+    },
+    "issueHubBridge": {
+      "type": "string",
+      "enum": ["github", "alp-lgf", "gitlab", "jira", "azure-devops", "email", "webhook"]
+    },
+    "offlineGraceDays": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 365
+    },
+    "envelopeHash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}
