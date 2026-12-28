@@ -2,7 +2,7 @@
   "schemaVersion": 3,
   "product": "DF Control Center",
   "version": "1.0.0-v3.27",
-  "modelOnlyTools": ["app_estimate_project_effort", "app_release_passport_action"],
+  "modelOnlyTools": ["app_estimate_project_effort", "app_release_passport_action", "df_import_radarscout_blueprint"],
   "groups": [
     {
       "id": "projects",
@@ -199,7 +199,7 @@
       "order": 60,
       "status": "active",
       "description": "Интерактивный запуск Spec Lint, Spec Converge, Deps Audit, SBOM CycloneDX 1.5, Task Audit и полного Quality Gate.",
-      "tools": ["app_engineering_check", "app_spec_studio_action", "app_df_studio_mcp_action", "df_code_explore"],
+      "tools": ["app_engineering_check", "app_spec_studio_action", "app_df_studio_mcp_action", "df_code_explore", "df_import_radarscout_blueprint"],
       "ctrl03Safe": true
     },
     {

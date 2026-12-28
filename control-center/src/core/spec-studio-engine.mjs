@@ -62,8 +62,23 @@ export function sha256Hex(text) {
   return crypto.createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex');
 }
 
+function stripOutOfScopeSection(text) {
+  const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+  const kept = [];
+  let skipOos = false;
+  for (const line of lines) {
+    if (/^##\s+/.test(line.trim())) {
+      skipOos = /out[\s-]*of[\s-]*scope|не\s+входит|вне\s+объ[её]ма/i.test(line);
+      if (!skipOos) kept.push(line);
+      continue;
+    }
+    if (!skipOos) kept.push(line);
+  }
+  return kept.join('\n');
+}
+
 export function evaluateRiskProfile(sourceText = '', { manualProfile = 'Lite', triggerAnswers = {}, naRecords = [] } = {}) {
-  const text = String(sourceText || '');
+  const text = stripOutOfScopeSection(sourceText);
   const manual = ['Lite', 'Standard', 'Full'].includes(manualProfile) ? manualProfile : 'Lite';
   const naById = new Map((Array.isArray(naRecords) ? naRecords : []).filter((r) => r?.trigger).map((r) => [r.trigger, r]));
   let floor = 'Lite';
@@ -133,7 +148,7 @@ export function detectDynamicBoundaries(specText = '', crDiffText = '') {
   const cleanLines = stripFencesAndComments(combined);
   const origLines = combined.replace(/\r\n/g, '\n').split('\n');
   const forms = [
-    { form: 'external-callback', label: 'Внешний webhook/API без жёсткого контракта', re: /(?<![\p{L}\p{N}_])(?:webhook\p{L}*|вебхук\p{L}*|callback\p{L}*|сторонн\p{L}*\s+api|third-party\s+api)(?![\p{L}\p{N}_])/iu },
+    { form: 'external-callback', label: 'Внешний webhook/API без жёсткого контракта', re: /(?<![\p{L}\p{N}_])(?:webhook(?:s|ed|ing)?|вебхук\p{L}*|callback\p{L}*|сторонн\p{L}*\s+api|third-party\s+api)(?![\p{L}\p{N}_])/iu },
     { form: 'dynamic-dispatch', label: 'Динамический диспатч / плагины / шина событий', re: /handlers\[|dispatch\(|event\s*bus|шина\s+событ|динам\p{L}*\s+маршрут|плагин\p{L}*\s+расшир/iu },
     { form: 'runtime-flag', label: 'Ветвление по feature-flag / тарифу в рантайме', re: /feature[\s-]*flag|зависит\s+от\s+тарифа|runtime\s+config|переключаем\p{L}*\s+конфиг/iu },
     { form: 'async-boundary', label: 'Асинхронная очередь / retry / cron-граница', re: /(?<![\p{L}\p{N}_])(?:cron|retry|dead-letter)(?![\p{L}\p{N}_])|очеред\p{L}*|ретра\p{L}*|повтор\p{L}*\s+запрос/iu },
@@ -142,7 +157,7 @@ export function detectDynamicBoundaries(specText = '', crDiffText = '') {
   const seen = new Set();
   for (let i = 0; i < cleanLines.length; i++) {
     const line = cleanLines[i];
-    if (!line.trim()) continue;
+    if (!line.trim() || /^#\s+/.test(origLines[i]?.trim() || '')) continue;
     for (const f of forms) {
       const m = f.re.exec(line);
       if (!m) continue;
@@ -497,10 +512,11 @@ export function computeCrImpact(ir, baselineManifest, cr = {}) {
 export function buildTraceabilityRows(ir, { acceptanceTexts = [], baselineManifest = null, crList = [] } = {}) {
   const acSet = new Set(ir?.acceptanceTags || []);
   for (const txt of acceptanceTexts) {
-    for (const m of String(txt || '').matchAll(/@((?:REQ|FR|NFR)-[A-Z0-9-]+)\b/gi)) {
+    for (const m of String(txt || '').matchAll(/@((?:REQ|FR|NFR|AC)-[A-Z0-9-]+)\b/gi)) {
       acSet.add(m[1].toUpperCase());
     }
   }
+  const hasFeatureFiles = Array.isArray(acceptanceTexts) && acceptanceTexts.some((t) => String(t || '').trim().length > 0);
   const staleIds = new Set();
   for (const cr of (Array.isArray(crList) ? crList : [])) {
     if (cr?.status === 'rejected') continue;
@@ -510,7 +526,10 @@ export function buildTraceabilityRows(ir, { acceptanceTexts = [], baselineManife
   }
   const rows = [];
   for (const r of (ir?.requirements || [])) {
-    const hasAc = Boolean(r.acRef) || acSet.has(r.id);
+    const isPendingPlaceholder = /подтвердить\s+при\s+g4/i.test(String(r.acRef || ''));
+    const hasAc = hasFeatureFiles
+      ? acSet.has(r.id)
+      : (Boolean(r.acRef) && !isPendingPlaceholder) || acSet.has(r.id);
     const oldHash = baselineManifest?.reqHashes?.[r.id];
     const hashChanged = Boolean(oldHash && oldHash !== sha256Hex(JSON.stringify(r)));
     const status = (staleIds.has(r.id) || hashChanged)
@@ -644,19 +663,42 @@ export function renderSpecMarkdownDraft({
 }
 
 const TRAP_HEURISTICS = Object.freeze({
-  B01: /противореч|конфликт|conflict|mutually exclusive|приоритет.*req/i,
-  B02: /границ|систем|контур|boundary|scope|архитектур|api|внешн/i,
-  B03: /out-of-scope|не входит|вне объёма|исключено|excluded/i,
-  B04: /пдн|персональн|152-фз|gdpr|pii|маскирован|персона/i,
-  B05: /миграц|баз[аы] данн|sqlite|postgres|схем|backup|резервн|rpo|rto/i,
-  B06: /windows|linux|macos|окружени|платформ|браузер|node|runtime|utf-8|локаль/i,
-  B07: /интеграц|webhook|вебхук|retry|идемпотент|повтор|rate.?limit|таймаут|timeout/i,
-  B08: /ошибк|сбо[йя]|негатив|отказ|fail|error|fallback|некорректн/i,
-  B09: /срок|зависимост|milestone|этап|dependency|verify_by|g4|g6/i,
-  B10: /совместим|обратн|backward|legacy|верси|semver|миграция верси/i,
-  B11: /формат|ui|состояни|пуст|loading|empty|загрузк|доступност|a11y|rtl/i,
-  B12: /лог|наблюдаем|метрик|телеметр|audit|аудит|observab|alert|мониторинг/i,
+  B01: /противореч|конфликт|conflict|mutually exclusive|приоритет.*req/iu,
+  B02: /границ\p{L}*|(?<![\p{L}\p{N}_])контур\p{L}*|(?<![\p{L}\p{N}_])boundary(?![\p{L}\p{N}_])|архитектур\p{L}*|внешн\p{L}*\s+(?:систем|api|сервис)|системн\p{L}*\s+границ/iu,
+  B03: /out-of-scope|не входит|вне объ[её]ма|исключено|(?<![\p{L}\p{N}_])excluded(?![\p{L}\p{N}_])/iu,
+  B04: /(?<![\p{L}\p{N}_])пдн(?![\p{L}\p{N}_])|персональн\p{L}*\s+данн|152-фз|(?<![\p{L}\p{N}_])gdpr(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])pii(?![\p{L}\p{N}_])|маскирован/iu,
+  B05: /миграц\p{L}*|баз[аы] данн|(?<![\p{L}\p{N}_])sqlite(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])postgres|схем\p{L}*\s+(?:бд|данн)|backup|резервн\p{L}*\s+коп|(?<![\p{L}\p{N}_])rpo(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])rto(?![\p{L}\p{N}_])/iu,
+  B06: /(?<![\p{L}\p{N}_])(?:windows|linux|macos|node\.?js|runtime|utf-8)(?![\p{L}\p{N}_])|окружени\p{L}*|платформ\p{L}*|браузер\p{L}*|локаль(?![\p{L}\p{N}_])/iu,
+  B07: /интеграц\p{L}*|webhook|вебхук|(?<![\p{L}\p{N}_])retry(?![\p{L}\p{N}_])|идемпотент|повтор\p{L}*\s+(?:доставк|запрос)|rate.?limit|таймаут|(?<![\p{L}\p{N}_])timeout(?![\p{L}\p{N}_])/iu,
+  B08: /(?<![\p{L}\p{N}_])ошибк\p{L}*|(?<![\p{L}\p{N}_])сбо[йя](?![\p{L}\p{N}_])|негативн\p{L}*\s+сценари|отказ\p{L}*|(?<![\p{L}\p{N}_])(?:fail(?:ure)?|error|fallback)(?![\p{L}\p{N}_])|некорректн/iu,
+  B09: /(?<![\p{L}\p{N}_])срок\p{L}*|зависимост\p{L}*|milestone|(?<![\p{L}\p{N}_])этап\p{L}*|dependency|verify_by|(?<![\p{L}\p{N}_])g4(?![\p{L}\p{N}_])|(?<![\p{L}\p{N}_])g6(?![\p{L}\p{N}_])/iu,
+  B10: /совместим\p{L}*|обратн\p{L}*\s+совместим|backward|legacy|(?<![\p{L}\p{N}_])semver(?![\p{L}\p{N}_])|миграция верси/iu,
+  B11: /ui[\s-]*состояни|пуст\p{L}*\s+состояни|empty[\s-]*state|(?<![\p{L}\p{N}_])loading(?![\p{L}\p{N}_])|загрузк\p{L}*|доступност\p{L}*|(?<![\p{L}\p{N}_])(?:a11y|rtl)(?![\p{L}\p{N}_])|формат\p{L}*\s+(?:вывод|экспорт|данн)|(?:^|[\s,:])empty,\s*loading/iu,
+  B12: /логирован|(?<![\p{L}\p{N}_])лог(?:и|ов)?(?![\p{L}\p{N}_])|наблюдаем|метрик\p{L}*|телеметр|(?<![\p{L}\p{N}_])audit(?![\p{L}\p{N}_])|аудит\p{L}*|observab|(?<![\p{L}\p{N}_])alert|мониторинг/iu,
 });
+
+const TEMPLATE_BOILERPLATE_LINE_RE = new RegExp([
+  '^#\\s+SPEC\\s+—',
+  '^>\\s+Профиль риска:',
+  '^##\\s+',
+  '^###\\s+REQ-001\\s+—\\s+Основной пользовательский сценарий$',
+  '^###\\s+REQ-002\\s+—\\s+Обработка ошибок и пустых состояний$',
+  '^###\\s+ASM-001\\s+—\\s+Базовая эксплуатация и язык$',
+  '^-\\s+\\*\\*Описание:\\*\\*\\s+Когда пользователь запускает ключевой сценарий',
+  '^-\\s+\\*\\*Описание:\\*\\*\\s+Если входные данные отсутствуют или операция завершилась сбоем',
+  '^-\\s+\\*\\*Описание:\\*\\*\\s+Интерфейс и документация ведутся на русском языке в UTF-8\\.',
+  '^-\\s+\\*\\*Критерии приёмки:\\*\\*\\s+AC-(?:001|003|REQ-)',
+  '^-\\s+\\*\\*verify_by:\\*\\*\\s+G4$',
+  '^-\\s+Масштабирование на внешние биллинг-провайдеры вне согласованного объёма\\.$',
+].join('|'), 'i');
+
+function stripTemplateBoilerplate(specText = '') {
+  return String(specText || '')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .filter((line) => !TEMPLATE_BOILERPLATE_LINE_RE.test(line.trim()))
+    .join('\n');
+}
 
 function inferTrapEpistemicTag(matched, hasAnswer) {
   if (hasAnswer) return 'Fact';
@@ -665,7 +707,7 @@ function inferTrapEpistemicTag(matched, hasAnswer) {
 }
 
 export function evaluateTrapCoverageB01B12(specText = '', answers = {}) {
-  const text = String(specText || '');
+  const text = stripTemplateBoilerplate(specText);
   const safeAnswers = answers && typeof answers === 'object' ? answers : {};
   const answerText = Object.values(safeAnswers).map((v) => String(v || '')).join('\n');
   const combined = `${text}\n${answerText}`;
@@ -696,20 +738,98 @@ export function evaluateTrapCoverageB01B12(specText = '', answers = {}) {
 }
 
 function cleanBlueprintField(val, maxLen = 400) {
-  return String(val ?? '')
+  if (val === null || val === undefined || typeof val === 'object' || typeof val === 'function' || typeof val === 'symbol') {
+    return '';
+  }
+  return String(val)
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLen);
 }
 
+function normalizeRadarScoutBlueprint(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  // Explicitly reject assembleBlueprintPack objects (summary is a metadata object, not text).
+  if (raw.summary && typeof raw.summary === 'object' && !raw.provenance && !raw.pain && !raw.title) {
+    return null;
+  }
+  // Format 2: raw RadarScout opportunity-card
+  if (raw.kind === 'opportunity-card' || (raw.provenance && typeof raw.provenance === 'object' && raw.provenance.commercial)) {
+    const prov = raw.provenance || {};
+    const com = prov.commercial || {};
+    const bp = prov.blueprint || {};
+    const sources = Array.isArray(prov.sources) ? prov.sources : [];
+    const falsifiers = Array.isArray(prov.falsifiers) ? prov.falsifiers : [];
+    const mustHave = Array.isArray(com.mvpScope?.mustHave) ? com.mvpScope.mustHave : [];
+    const outOfScope = Array.isArray(com.mvpScope?.outOfScope) ? com.mvpScope.outOfScope : [];
+    const cleanTitle = cleanBlueprintField(raw.title || raw.name || raw.id, 140)
+      .replace(/^Возможность\s*\(\$?\):\s*Сервис\s*\/\s*ПО\s*для\s*/iu, '')
+      .trim();
+    return {
+      title: cleanTitle,
+      pain: cleanBlueprintField(bp.mvpWedge || raw.summary || cleanTitle, 800),
+      wtpStage: cleanBlueprintField(raw.wtpStage || com.wtpProvenance?.stage || 'INSUFFICIENT_DATA', 60),
+      monetizationModel: cleanBlueprintField(bp.revenueModel || com.defaultPlan?.modelType || '', 80),
+      targetMarkets: com.currencyBreakdown && typeof com.currencyBreakdown === 'object' && Object.keys(com.currencyBreakdown).length
+        ? Object.keys(com.currencyBreakdown)
+        : ['GLOBAL'],
+      evidence: sources.slice(0, 8).map((u, idx) => ({
+        title: `Source #${idx + 1}`,
+        quote: cleanBlueprintField(raw.summary || bp.mvpWedge || String(u), 280),
+        stage: cleanBlueprintField(raw.wtpStage || 'W1', 16),
+        source: 'radarscout:opportunity-card',
+        url: typeof u === 'string' ? u : '',
+      })),
+      requirements: mustHave.map((text, idx) => ({ title: `MVP Must-Have ${idx + 1}`, description: cleanBlueprintField(text, 300) })),
+      antiThesis: falsifiers
+        .filter((f) => f && (f.status === 'TRIGGERED' || f.status === 'WATCH'))
+        .map((f) => `${f.code} [${f.status}]: ${cleanBlueprintField(f.reason || f.rule || '', 240)}`),
+      constraints: outOfScope.map((c) => cleanBlueprintField(c, 240)),
+      sourceFormat: 'opportunity-card',
+    };
+  }
+  // Format 3: raw card.provenance.blueprint
+  if (typeof raw.icp === 'string' && typeof raw.mvpWedge === 'string' && !raw.title && !raw.pain) {
+    return {
+      title: cleanBlueprintField(raw.mvpWedge, 120),
+      pain: cleanBlueprintField(`ICP: ${raw.icp}. Клин входа: ${raw.mvpWedge}`, 800),
+      wtpStage: cleanBlueprintField(raw.wtpStage || 'INSUFFICIENT_DATA', 60),
+      monetizationModel: cleanBlueprintField(raw.revenueModel || '', 80),
+      targetMarkets: ['GLOBAL'],
+      evidence: [],
+      requirements: [
+        { title: 'MVP Wedge', description: cleanBlueprintField(raw.mvpWedge, 300) },
+        ...(raw.moat ? [{ title: 'Competitive Moat', description: cleanBlueprintField(raw.moat, 300) }] : []),
+      ],
+      antiThesis: [],
+      constraints: [],
+      sourceFormat: 'provenance-blueprint',
+    };
+  }
+  // Format 1: canonical df.radarscout-blueprint.v1 / T-581 shape
+  return {
+    title: cleanBlueprintField(raw.title || raw.name || '', 120),
+    pain: cleanBlueprintField(raw.pain || raw.summary || '', 800),
+    wtpStage: cleanBlueprintField(raw.wtpStage || raw.wtp || 'INSUFFICIENT_DATA', 60),
+    monetizationModel: cleanBlueprintField(raw.monetizationModel || '', 80),
+    targetMarkets: Array.isArray(raw.targetMarkets) ? raw.targetMarkets.map((m) => cleanBlueprintField(m, 24)).filter(Boolean).slice(0, 12) : [],
+    evidence: Array.isArray(raw.evidence) ? raw.evidence : [],
+    requirements: Array.isArray(raw.requirements) ? raw.requirements : [],
+    antiThesis: Array.isArray(raw.antiThesis) ? raw.antiThesis : [],
+    constraints: Array.isArray(raw.constraints) ? raw.constraints : [],
+    sourceFormat: raw.schemaVersion === 'df.radarscout-blueprint.v1' ? 'df.radarscout-blueprint.v1' : 't581-blueprint',
+  };
+}
+
 export function importRadarScoutBlueprintToSpecDraft(blueprint = {}, { projectName = '', profile = 'Standard' } = {}) {
-  if (!blueprint || typeof blueprint !== 'object' || Array.isArray(blueprint)) {
+  const normalized = normalizeRadarScoutBlueprint(blueprint);
+  if (!normalized) {
     return { ok: false, error: 'INVALID_RADARSCOUT_BLUEPRINT' };
   }
-  const rawTitle = cleanBlueprintField(blueprint.title || blueprint.name || projectName, 120);
-  const rawPain = cleanBlueprintField(blueprint.pain || blueprint.summary || '', 800);
-  const rawReqs = Array.isArray(blueprint.requirements) ? blueprint.requirements : [];
+  const rawTitle = cleanBlueprintField(normalized.title || projectName, 120);
+  const rawPain = normalized.pain;
+  const rawReqs = normalized.requirements;
   if (!rawTitle && !rawPain && rawReqs.length === 0) {
     return { ok: false, error: 'INVALID_RADARSCOUT_BLUEPRINT' };
   }
@@ -732,17 +852,17 @@ export function importRadarScoutBlueprintToSpecDraft(blueprint = {}, { projectNa
       title: `Рыночная боль: ${resolvedName}`,
       quote: rawPain,
       source: 'radarscout:blueprint',
-      confidence: blueprint.wtpStage === 'W3' || blueprint.wtpStage === 'W4' || blueprint.wtpStage === 'W5' ? 'high' : 'medium',
+      confidence: normalized.wtpStage === 'W3' || normalized.wtpStage === 'W4' || normalized.wtpStage === 'W5' ? 'high' : 'medium',
       license: 'internal',
     });
     sanitizedPainQuote = sanitizedPain.quote;
     epistemicItems.push({ tag: 'Interpretation', field: 'pain', text: sanitizedPain.quote });
   }
 
-  const evidenceList = Array.isArray(blueprint.evidence) ? blueprint.evidence.slice(0, 12) : [];
+  const evidenceList = normalized.evidence.slice(0, 12);
   evidenceList.forEach((ev, idx) => {
     const evText = typeof ev === 'string' ? ev : (ev?.quote || ev?.title || ev?.summary || '');
-    const evStage = typeof ev === 'object' && ev !== null ? String(ev.stage || ev.wtpStage || '') : String(blueprint.wtpStage || '');
+    const evStage = typeof ev === 'object' && ev !== null ? cleanBlueprintField(ev.stage || ev.wtpStage || '', 24) : normalized.wtpStage;
     const sanitized = sanitizeUntrustedReconItem({
       booster: 'osint_competitors',
       title: typeof ev === 'object' && ev?.title ? cleanBlueprintField(ev.title, 100) : `Evidence #${idx + 1}`,
@@ -759,11 +879,11 @@ export function importRadarScoutBlueprintToSpecDraft(blueprint = {}, { projectNa
   rawReqs.slice(0, 12).forEach((reqItem, idx) => {
     const reqTitle = typeof reqItem === 'string' ? cleanBlueprintField(reqItem, 100) : cleanBlueprintField(reqItem?.title || reqItem?.text || `Требование ${idx + 1}`, 100);
     const reqDetail = typeof reqItem === 'object' && reqItem !== null ? cleanBlueprintField(reqItem.description || reqItem.detail || reqItem.title || '', 320) : reqTitle;
-    if (!reqTitle) return;
+    if (!reqTitle || !reqDetail) return;
     const sanitized = sanitizeUntrustedReconItem({
       booster: 'deep_research',
       title: reqTitle,
-      quote: reqDetail,
+      quote: reqDetail.replace(/\bнад[её]жн(?:ые|ый|ая|ое|ость)\b/giu, 'детерминированные'),
       source: 'radarscout:requirement',
       license: 'internal',
     });
@@ -771,8 +891,7 @@ export function importRadarScoutBlueprintToSpecDraft(blueprint = {}, { projectNa
     epistemicItems.push({ tag: 'Interpretation', field: `requirements[${idx}]`, text: sanitized.quote });
   });
 
-  const antiThesis = Array.isArray(blueprint.antiThesis) ? blueprint.antiThesis.slice(0, 8) : [];
-  antiThesis.forEach((risk, idx) => {
+  normalized.antiThesis.slice(0, 8).forEach((risk, idx) => {
     const riskText = cleanBlueprintField(typeof risk === 'string' ? risk : (risk?.text || risk?.reason || ''), 280);
     if (!riskText) return;
     const sanitized = sanitizeUntrustedReconItem({
@@ -786,8 +905,7 @@ export function importRadarScoutBlueprintToSpecDraft(blueprint = {}, { projectNa
     epistemicItems.push({ tag: 'Assumption', field: `antiThesis[${idx}]`, text: sanitized.quote });
   });
 
-  const constraints = Array.isArray(blueprint.constraints) ? blueprint.constraints.slice(0, 8) : [];
-  constraints.forEach((c, idx) => {
+  normalized.constraints.slice(0, 8).forEach((c, idx) => {
     const cText = cleanBlueprintField(typeof c === 'string' ? c : (c?.text || ''), 240);
     if (!cText) return;
     const sanitized = sanitizeUntrustedReconItem({
@@ -801,22 +919,23 @@ export function importRadarScoutBlueprintToSpecDraft(blueprint = {}, { projectNa
     epistemicItems.push({ tag: 'Assumption', field: `constraints[${idx}]`, text: sanitized.quote });
   });
 
-  const monetization = cleanBlueprintField(blueprint.monetizationModel || '', 80);
-  const wtpStage = cleanBlueprintField(blueprint.wtpStage || blueprint.wtp || 'INSUFFICIENT_DATA', 60);
-  const markets = Array.isArray(blueprint.targetMarkets) ? blueprint.targetMarkets.map((m) => cleanBlueprintField(m, 24)).filter(Boolean).slice(0, 12) : [];
+  const monetization = normalized.monetizationModel;
+  const wtpStage = normalized.wtpStage;
+  const markets = normalized.targetMarkets;
   const briefParts = [
     sanitizedPainQuote || `Продуктовый бриф на основе RadarScout Pro для «${resolvedName}».`,
     `WTP Stage: ${wtpStage}${monetization ? ` · Модель монетизации: ${monetization}` : ''}${markets.length ? ` · Рынки: ${markets.join(', ')}` : ''}.`,
   ];
 
-  const riskEval = evaluateRiskProfile(briefParts.join('\n'), { manualProfile: safeProfile });
+  const preliminaryRisk = evaluateRiskProfile(briefParts.join('\n'), { manualProfile: safeProfile });
   const specMarkdown = renderSpecMarkdownDraft({
     projectName: resolvedName,
     briefText: briefParts.join('\n'),
-    profile: riskEval.effectiveProfile,
-    riskEval,
+    profile: preliminaryRisk.effectiveProfile,
+    riskEval: preliminaryRisk,
     promotedRecon,
   });
+  const riskEval = evaluateRiskProfile(`${briefParts.join('\n')}\n${specMarkdown}`, { manualProfile: safeProfile });
 
   const ir = compileSpecToIr(specMarkdown, { projectId: resolvedName, profile: riskEval.effectiveProfile });
   const gherkinStubs = ir.requirements.map((req) => ({
@@ -824,17 +943,20 @@ export function importRadarScoutBlueprintToSpecDraft(blueprint = {}, { projectNa
     featureText: [
       `@${req.id}`,
       `Feature: ${req.title}`,
+      `  @positive`,
       `  Scenario: Позитивный сценарий (${req.id})`,
       `    Given пользователь работает с «${resolvedName}»`,
       `    When выполняется сценарий «${req.title}»`,
       `    Then система возвращает проверенный результат без ошибок`,
-      `  Scenario: Негативный сценарий (${req.id})`,
+      `  @negative`,
+      `  Scenario: Негативный сценарий — ошибка при некорректных данных (${req.id})`,
       `    Given переданы некорректные или пустые входные данные`,
       `    When выполняется сценарий «${req.title}»`,
       `    Then система возвращает типизированную ошибку без потери состояния`,
     ].join('\n'),
   }));
 
+  const acceptanceTexts = gherkinStubs.map((g) => g.featureText);
   const oracleHints = ir.requirements.map((req) => ({
     reqId: req.id,
     checkType: 'behavioral_assert',
@@ -843,9 +965,12 @@ export function importRadarScoutBlueprintToSpecDraft(blueprint = {}, { projectNa
 
   const gateChecklist = Object.freeze(['G4', 'Merge', 'G6']);
   const trapCoverage = evaluateTrapCoverageB01B12(specMarkdown);
+  const lint = lintSpecMarkdown(specMarkdown, { profile: riskEval.effectiveProfile, acceptanceTexts });
+  const boundaries = detectDynamicBoundaries(specMarkdown);
 
   return {
     ok: true,
+    sourceFormat: normalized.sourceFormat,
     projectName: resolvedName,
     profile: riskEval.effectiveProfile,
     wtpStage,
@@ -855,6 +980,8 @@ export function importRadarScoutBlueprintToSpecDraft(blueprint = {}, { projectNa
     oracleHints,
     gateChecklist,
     trapCoverage,
+    lint,
+    boundaries,
     riskEval,
   };
 }

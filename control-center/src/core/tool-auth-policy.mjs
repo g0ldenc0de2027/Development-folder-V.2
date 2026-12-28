@@ -241,12 +241,14 @@ export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
     return 'authenticated-write';
   },
   app_spec_studio_action: (args) => {
+    if (args?.action === 'import_radarscout_blueprint' && args?.persist === true) return 'authenticated-write';
     if (['get_state', 'estimate_session', 'lint_spec', 'detect_boundaries', 'check_worktree', 'import_radarscout_blueprint'].includes(args?.action)) {
       return 'public-read';
     }
     if (['approve_g4', 'apply_cr'].includes(args?.action)) return 'confirmed-write';
     return 'authenticated-write';
   },
+  df_import_radarscout_blueprint: () => 'public-read',
   app_df_studio_mcp_action: (args) => {
     if (args?.action === 'list_catalog') return 'public-read';
     if (args?.action === 'invoke_tool') {

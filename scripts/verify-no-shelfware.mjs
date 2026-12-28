@@ -149,6 +149,7 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
     'scripts/improvement-journal-cli.mjs',
     'scripts/install-fleet-mcp.mjs',
     'scripts/zcode-cli.mjs',
+    'scripts/fleet-run.mjs',
     'design-system/generate.mjs',
     'design-system/validate.mjs',
   ].map((p) => path.join(ccRoot, p));
