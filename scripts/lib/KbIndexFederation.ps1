@@ -625,6 +625,7 @@ function Search-KbFederated {
         [switch]$IncludeDrafts,
         [ValidateRange(1,100)][int]$Limit = 20,
         [ValidateRange(512,2097152)][int]$MaxOutputBytes = 131072,
+        [ValidateRange(0,32768)][int]$TokenBudget = 0,
         [string]$IndexPath
     )
 
@@ -636,6 +637,7 @@ function Search-KbFederated {
         Limit          = $Limit
         MaxOutputBytes = $MaxOutputBytes
     }
+    if ($TokenBudget -gt 0) { $localArgs['TokenBudget'] = $TokenBudget }
     if ($AsOf) { $localArgs['AsOf'] = $AsOf }
     if ($CallerProjectId) { $localArgs['CallerProjectId'] = $CallerProjectId }
     if ($EntityId) { $localArgs['EntityId'] = $EntityId }
@@ -719,6 +721,7 @@ function Search-KbFederated {
                 MaxOutputBytes  = $MaxOutputBytes
                 IndexPath       = $sharedIndexPath
             }
+            if ($TokenBudget -gt 0) { $sharedArgs['TokenBudget'] = $TokenBudget }
             if ($AsOf) { $sharedArgs['AsOf'] = $AsOf }
             if ($EntityId) { $sharedArgs['EntityId'] = $EntityId }
             if ($AllowRestricted -and $CallerRole.Trim() -ceq 'role:owner') { $sharedArgs['AllowRestricted'] = $true }
@@ -808,10 +811,96 @@ function Search-KbFederated {
         truncated       = ($finalHits.Count -lt $totalMatches)
         hits            = @($finalHits)
     }
+    if ($TokenBudget -gt 0) {
+        $fedResp | Add-Member -NotePropertyName 'tokenBudget' -NotePropertyValue $TokenBudget -Force
+        $fedResp | Add-Member -NotePropertyName 'estimatedTokens' -NotePropertyValue 0 -Force
+        $tokenTruncated = $false
+        $estTokens = Measure-KbEstimatedTokens -Text (ConvertTo-Json -InputObject $fedResp -Depth 10 -Compress)
+        if ($estTokens -gt $TokenBudget -and $fedResp.returned -gt 0) {
+            $tokenTruncated = $true
+            $activeHits = @($fedResp.hits)
+            $low = 0
+            $high = $activeHits.Count
+            while ($low -lt $high) {
+                $mid = [int][math]::Floor(($low + $high + 1) / 2)
+                $fedResp.hits = if ($mid -gt 0) { @($activeHits[0..($mid - 1)]) } else { @() }
+                $fedResp.returned = $mid
+                $fedResp.truncated = $true
+                if ((Measure-KbEstimatedTokens -Text (ConvertTo-Json -InputObject $fedResp -Depth 10 -Compress)) -le $TokenBudget) {
+                    $low = $mid
+                } else {
+                    $high = $mid - 1
+                }
+            }
+            if ($low -eq 0 -and $activeHits.Count -gt 0 -and -not [string]::IsNullOrEmpty([string]$activeHits[0].snippet)) {
+                $firstNoSnip = $activeHits[0]
+                $firstNoSnip.snippet = ''
+                $firstNoSnip.flagged = Test-KbRecallInstructionMarker -Title $firstNoSnip.title
+                $fedResp.hits = @($firstNoSnip)
+                $fedResp.returned = 1
+                $fedResp.truncated = $true
+                if ((Measure-KbEstimatedTokens -Text (ConvertTo-Json -InputObject $fedResp -Depth 10 -Compress)) -gt $TokenBudget) {
+                    $fedResp.hits = @()
+                    $fedResp.returned = 0
+                }
+            } else {
+                $fedResp.hits = if ($low -gt 0) { @($activeHits[0..($low - 1)]) } else { @() }
+                $fedResp.returned = $low
+            }
+        }
+        $fedResp.truncated = ($fedResp.returned -lt $totalMatches) -or $tokenTruncated
+        $fedResp.estimatedTokens = Measure-KbEstimatedTokens -Text (ConvertTo-Json -InputObject $fedResp -Depth 10 -Compress)
+    } else {
+        $fedEst = Measure-KbEstimatedTokens -Text (ConvertTo-Json -InputObject $fedResp -Depth 10 -Compress)
+        $fedResp | Add-Member -NotePropertyName 'estimatedTokens' -NotePropertyValue $fedEst -Force
+    }
     if ($script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $fedResp -Depth 10)) -gt $MaxOutputBytes) {
         $fedResp.sharedRoot = $null
         if ($fedResp.query.Length -gt 64) { $fedResp.query = $fedResp.query.Substring(0, 64) }
-        if ($script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $fedResp -Depth 10)) -gt $MaxOutputBytes) {
+        if ($TokenBudget -gt 0) {
+        $fedResp | Add-Member -NotePropertyName 'tokenBudget' -NotePropertyValue $TokenBudget -Force
+        $fedResp | Add-Member -NotePropertyName 'estimatedTokens' -NotePropertyValue 0 -Force
+        $tokenTruncated = $false
+        $estTokens = Measure-KbEstimatedTokens -Text (ConvertTo-Json -InputObject $fedResp -Depth 10 -Compress)
+        if ($estTokens -gt $TokenBudget -and $fedResp.returned -gt 0) {
+            $tokenTruncated = $true
+            $activeHits = @($fedResp.hits)
+            $low = 0
+            $high = $activeHits.Count
+            while ($low -lt $high) {
+                $mid = [int][math]::Floor(($low + $high + 1) / 2)
+                $fedResp.hits = if ($mid -gt 0) { @($activeHits[0..($mid - 1)]) } else { @() }
+                $fedResp.returned = $mid
+                $fedResp.truncated = $true
+                if ((Measure-KbEstimatedTokens -Text (ConvertTo-Json -InputObject $fedResp -Depth 10 -Compress)) -le $TokenBudget) {
+                    $low = $mid
+                } else {
+                    $high = $mid - 1
+                }
+            }
+            if ($low -eq 0 -and $activeHits.Count -gt 0 -and -not [string]::IsNullOrEmpty([string]$activeHits[0].snippet)) {
+                $firstNoSnip = $activeHits[0]
+                $firstNoSnip.snippet = ''
+                $firstNoSnip.flagged = Test-KbRecallInstructionMarker -Title $firstNoSnip.title
+                $fedResp.hits = @($firstNoSnip)
+                $fedResp.returned = 1
+                $fedResp.truncated = $true
+                if ((Measure-KbEstimatedTokens -Text (ConvertTo-Json -InputObject $fedResp -Depth 10 -Compress)) -gt $TokenBudget) {
+                    $fedResp.hits = @()
+                    $fedResp.returned = 0
+                }
+            } else {
+                $fedResp.hits = if ($low -gt 0) { @($activeHits[0..($low - 1)]) } else { @() }
+                $fedResp.returned = $low
+            }
+        }
+        $fedResp.truncated = ($fedResp.returned -lt $totalMatches) -or $tokenTruncated
+        $fedResp.estimatedTokens = Measure-KbEstimatedTokens -Text (ConvertTo-Json -InputObject $fedResp -Depth 10 -Compress)
+    } else {
+        $fedEst = Measure-KbEstimatedTokens -Text (ConvertTo-Json -InputObject $fedResp -Depth 10 -Compress)
+        $fedResp | Add-Member -NotePropertyName 'estimatedTokens' -NotePropertyValue $fedEst -Force
+    }
+    if ($script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $fedResp -Depth 10)) -gt $MaxOutputBytes) {
             $compactFed = [pscustomobject][ordered]@{
                 status       = 'ok'
                 federated    = $federated

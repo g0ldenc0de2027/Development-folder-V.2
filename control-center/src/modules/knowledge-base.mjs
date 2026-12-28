@@ -561,7 +561,9 @@ export function createKnowledgeBaseModule() {
             const q = String(args?.query || '').trim();
             if (!q) throw new Error('KB_QUERY_REQUIRED');
             if (args?.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 30)) throw new Error('INVALID_KB_RECALL_LIMIT');
+            if (args?.tokenBudget !== undefined && (!Number.isInteger(args.tokenBudget) || args.tokenBudget < 128 || args.tokenBudget > 32768)) throw new Error('INVALID_KB_TOKEN_BUDGET');
             const cliArgs = ['kb', 'recall', '-Query', q, '-Limit', String(args?.limit || 10), '-Json'];
+            if (args?.tokenBudget !== undefined) cliArgs.push('-TokenBudget', String(args.tokenBudget));
             if (args?.includeDrafts) cliArgs.push('-IncludeDrafts');
             if (args?.includeShared) {
               if (!roots.kbRoot || (roots.kbVaultStatus && roots.kbVaultStatus !== 'connected')) {

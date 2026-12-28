@@ -1008,6 +1008,20 @@ function Test-KbRecallInstructionMarker {
     return $Title -match $marker -or $visibleText -match $marker
 }
 
+function Measure-KbEstimatedTokens {
+    [CmdletBinding()]
+    param(
+        [AllowEmptyString()][string]$Text = ''
+    )
+    if ([string]::IsNullOrEmpty($Text)) { return 0 }
+    $ascii = 0
+    $nonAscii = 0
+    foreach ($ch in $Text.ToCharArray()) {
+        if ([int]$ch -lt 128) { $ascii++ } else { $nonAscii++ }
+    }
+    return [int][math]::Ceiling(($ascii / 3.5) + ($nonAscii / 1.75))
+}
+
 function Search-KbIndex {
     [CmdletBinding()]
     param(
@@ -1022,6 +1036,7 @@ function Search-KbIndex {
         [switch]$IncludeDrafts,
         [ValidateRange(1,100)][int]$Limit = 20,
         [ValidateRange(512,2097152)][int]$MaxOutputBytes = 131072,
+        [ValidateRange(0,32768)][int]$TokenBudget = 0,
         [string]$IndexPath
     )
 
@@ -1225,6 +1240,48 @@ ORDER BY ranked.score DESC, ranked.id;
         $response.returned = $low
     }
     $response.truncated = $response.returned -lt $totalMatches
+    if ($TokenBudget -gt 0) {
+        $response | Add-Member -NotePropertyName 'tokenBudget' -NotePropertyValue $TokenBudget -Force
+        $response | Add-Member -NotePropertyName 'estimatedTokens' -NotePropertyValue 0 -Force
+        $tokenTruncated = $false
+        $estTokens = Measure-KbEstimatedTokens -Text (ConvertTo-Json -InputObject $response -Depth 10 -Compress)
+        if ($estTokens -gt $TokenBudget -and $response.returned -gt 0) {
+            $tokenTruncated = $true
+            $activeItems = @($response.records)
+            $low = 0
+            $high = $activeItems.Count
+            while ($low -lt $high) {
+                $mid = [int][math]::Floor(($low + $high + 1) / 2)
+                $response.records = if ($mid -gt 0) { @($activeItems[0..($mid - 1)]) } else { @() }
+                $response.returned = $mid
+                $response.truncated = $true
+                $probeTokens = Measure-KbEstimatedTokens -Text (ConvertTo-Json -InputObject $response -Depth 10 -Compress)
+                if ($probeTokens -le $TokenBudget) { $low = $mid } else { $high = $mid - 1 }
+            }
+            if ($low -eq 0 -and $activeItems.Count -gt 0 -and -not [string]::IsNullOrEmpty([string]$activeItems[0].snippet)) {
+                $firstNoSnip = $activeItems[0]
+                $firstNoSnip.snippet = ''
+                $firstNoSnip.flagged = Test-KbRecallInstructionMarker -Title $firstNoSnip.title
+                $response.records = @($firstNoSnip)
+                $response.returned = 1
+                $response.truncated = $true
+                if ((Measure-KbEstimatedTokens -Text (ConvertTo-Json -InputObject $response -Depth 10 -Compress)) -gt $TokenBudget) {
+                    $response.records = @()
+                    $response.returned = 0
+                }
+            } else {
+                $response.records = if ($low -gt 0) { @($activeItems[0..($low - 1)]) } else { @() }
+                $response.returned = $low
+            }
+        }
+        $estTokens = Measure-KbEstimatedTokens -Text (ConvertTo-Json -InputObject $response -Depth 10 -Compress)
+        $response.estimatedTokens = $estTokens
+        $response.truncated = ($response.returned -lt $totalMatches) -or $tokenTruncated
+        $response.estimatedTokens = Measure-KbEstimatedTokens -Text (ConvertTo-Json -InputObject $response -Depth 10 -Compress)
+    } else {
+        $estNow = Measure-KbEstimatedTokens -Text (ConvertTo-Json -InputObject $response -Depth 10 -Compress)
+        $response | Add-Member -NotePropertyName 'estimatedTokens' -NotePropertyValue $estNow -Force
+    }
     if ($script:Kb2Utf8.GetByteCount((ConvertTo-Json -InputObject $response -Depth 10)) -gt $MaxOutputBytes) {
         $compactResp = [pscustomobject][ordered]@{
             collectionId = $ensured.corpus.collectionId
@@ -1347,6 +1404,7 @@ Export-ModuleMember -Function @(
     'Build-KbIndex',
     'Clear-KbIndexFreshnessCache',
     'Test-KbIndexCorpus',
+    'Measure-KbEstimatedTokens',
     'Search-KbIndex',
     'Search-KbFederated',
     'Get-KbGraphWalk',

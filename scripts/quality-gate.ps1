@@ -1029,7 +1029,7 @@ console.log(`DESIGN-ENGINE-SELF-GATE=PASS cssBytes=${cssBytes} schemes=18 templa
             throw 'QUALITY-GATE: Node.js is required for diff-scoped Zero-Escape checks'
         }
         Invoke-NativeChecked -Executable $nodeGate.Source -Arguments @((Join-Path $repoRoot 'scripts/plan.mjs'), '--base', $BaseRef) -Label 'plan.mjs diff planner'
-        Invoke-NativeChecked -Executable $nodeGate.Source -Arguments @((Join-Path $repoRoot 'scripts/verify-diff-mutation.mjs'), '--base', $BaseRef, '--mode', 'classify-only') -Label 'verify-diff-mutation.mjs classify-only'
+        Invoke-NativeChecked -Executable $nodeGate.Source -Arguments @((Join-Path $repoRoot 'scripts/verify-diff-mutation.mjs'), '--repo-root', $repoRoot, '--base', $BaseRef, '--mode', 'shadow', '--budget-ms', '15000') -Label 'verify-diff-mutation.mjs shadow'
         Invoke-NativeChecked -Executable $nodeGate.Source -Arguments @((Join-Path $repoRoot 'scripts/verify-diff-checkwash.mjs'), '--base', $BaseRef, '--mode', 'block') -Label 'verify-diff-checkwash.mjs block'
         $gateChecks.Add(@{ name = 'diff-zero-escape'; status = 'PASS'; required = $true })
     }
@@ -1042,6 +1042,39 @@ console.log(`DESIGN-ENGINE-SELF-GATE=PASS cssBytes=${cssBytes} schemes=18 templa
     $aggResult = Test-DfGateChecksAggregate -Checks @($gateChecks)
     if (-not $aggResult.passed) {
         throw "QUALITY-GATE: aggregate gate check failed ($($aggResult.status))"
+    }
+
+    if ($env:DF_SKIP_AC_HOOK -ne '1' -and $env:CI -ne 'true') {
+        try {
+            $acTempPrefix = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+            $acCustomTempPrefix = if ($temporaryBaseRoot) { [IO.Path]::GetFullPath($temporaryBaseRoot).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar } else { '' }
+            $acResolvedRepo = if ($repoRoot) { [IO.Path]::GetFullPath($repoRoot) } else { '' }
+            $acIsTempRepo = $acResolvedRepo -and (
+                $acResolvedRepo.StartsWith($acTempPrefix, [StringComparison]::OrdinalIgnoreCase) -or
+                ($acCustomTempPrefix -and $acResolvedRepo.StartsWith($acCustomTempPrefix, [StringComparison]::OrdinalIgnoreCase))
+            )
+            $acBin = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.gemini\config\plugins\auto-calibrate\bin\ac.mjs'
+            if (-not $acIsTempRepo -and (Test-Path -LiteralPath $acBin -PathType Leaf)) {
+                $acNode = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($null -ne $acNode) {
+                    $acPending = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'auto-calibrate\pending.jsonl' } else { '' }
+                    if ($acPending -and (Test-Path -LiteralPath $acPending -PathType Leaf) -and (Get-Item -LiteralPath $acPending -ErrorAction SilentlyContinue).Length -gt 0) {
+                        $pFlush = [Diagnostics.ProcessStartInfo]::new($acNode.Source)
+                        $pFlush.UseShellExecute = $false; $pFlush.CreateNoWindow = $true
+                        $pFlush.RedirectStandardOutput = $true; $pFlush.RedirectStandardError = $true
+                        foreach ($a in @($acBin, 'flush', '--quiet')) { [void]$pFlush.ArgumentList.Add($a) }
+                        $pf = [Diagnostics.Process]::Start($pFlush)
+                        if ($null -ne $pf) { $null = $pf.StandardOutput.ReadToEndAsync(); $null = $pf.StandardError.ReadToEndAsync(); if (-not $pf.WaitForExit(4000)) { try { $pf.Kill($true) } catch {} }; $pf.Dispose() }
+                    }
+                    $pPass = [Diagnostics.ProcessStartInfo]::new($acNode.Source)
+                    $pPass.UseShellExecute = $false; $pPass.CreateNoWindow = $true
+                    $pPass.RedirectStandardOutput = $true; $pPass.RedirectStandardError = $true
+                    foreach ($a in @($acBin, 'record-pass', '--check', 'quality-gate.ps1', '--scope', 'auto', '--json')) { [void]$pPass.ArgumentList.Add($a) }
+                    $pp = [Diagnostics.Process]::Start($pPass)
+                    if ($null -ne $pp) { $null = $pp.StandardOutput.ReadToEndAsync(); $null = $pp.StandardError.ReadToEndAsync(); if (-not $pp.WaitForExit(4000)) { try { $pp.Kill($true) } catch {} }; $pp.Dispose() }
+                }
+            }
+        } catch {}
     }
 
     Write-Output 'NOT COVERED: template baseline has no selected product stack; Control Center, Desktop, and Orchestrator Node contours are covered by their own test/build gates.'
@@ -1096,6 +1129,31 @@ catch {
                 [Console]::Error.WriteLine('[journal-hook] ' + $_.Exception.Message)
             }
         }
+    }
+    if ($env:DF_SKIP_AC_HOOK -ne '1' -and $env:CI -ne 'true') {
+        try {
+            $acTempPrefix = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+            $acCustomTempPrefix = if ($temporaryBaseRoot) { [IO.Path]::GetFullPath($temporaryBaseRoot).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar } else { '' }
+            $acResolvedRepo = if ($repoRoot) { [IO.Path]::GetFullPath($repoRoot) } else { '' }
+            $acIsTempRepo = $acResolvedRepo -and (
+                $acResolvedRepo.StartsWith($acTempPrefix, [StringComparison]::OrdinalIgnoreCase) -or
+                ($acCustomTempPrefix -and $acResolvedRepo.StartsWith($acCustomTempPrefix, [StringComparison]::OrdinalIgnoreCase))
+            )
+            $acBin = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.gemini\config\plugins\auto-calibrate\bin\ac.mjs'
+            if (-not $acIsTempRepo -and (Test-Path -LiteralPath $acBin -PathType Leaf)) {
+                $acNode = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($null -ne $acNode) {
+                    $acErr = [string]$gateFailureMessage
+                    if ($acErr.Length -gt 400) { $acErr = $acErr.Substring(0, 400) }
+                    $pEp = [Diagnostics.ProcessStartInfo]::new($acNode.Source)
+                    $pEp.UseShellExecute = $false; $pEp.CreateNoWindow = $true
+                    $pEp.RedirectStandardOutput = $true; $pEp.RedirectStandardError = $true
+                    foreach ($a in @($acBin, 'episode', 'capture', '--error', $acErr, '--repro', 'scripts/quality-gate.ps1', '--category', 'workflow')) { [void]$pEp.ArgumentList.Add($a) }
+                    $pe = [Diagnostics.Process]::Start($pEp)
+                    if ($null -ne $pe) { $null = $pe.StandardOutput.ReadToEndAsync(); $null = $pe.StandardError.ReadToEndAsync(); if (-not $pe.WaitForExit(3000)) { try { $pe.Kill($true) } catch {} }; $pe.Dispose() }
+                }
+            }
+        } catch {}
     }
 }
 finally {

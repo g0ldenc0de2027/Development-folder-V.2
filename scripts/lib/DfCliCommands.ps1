@@ -68,7 +68,7 @@ switch ($commandKey) {
                     break
                 }
                 'recall' {
-                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('AllowRestricted', 'IncludeWithdrawn', 'IncludeDrafts', 'IncludeShared', 'RequireSharedKb', 'Json') -ValueFlags @('Query', 'SharedRoot', 'AsOf', 'CallerProjectId', 'CallerRole', 'EntityId', 'Limit', 'MaxOutputBytes', 'ProjectRoot', 'IndexPath')
+                    $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('AllowRestricted', 'IncludeWithdrawn', 'IncludeDrafts', 'IncludeShared', 'RequireSharedKb', 'Json') -ValueFlags @('Query', 'SharedRoot', 'AsOf', 'CallerProjectId', 'CallerRole', 'EntityId', 'Limit', 'MaxOutputBytes', 'TokenBudget', 'ProjectRoot', 'IndexPath')
                     if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                     if (-not $parsed.Values.Contains('Query')) { Fail 'DF_KB_QUERY_REQUIRED' }
                     $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
@@ -88,6 +88,7 @@ switch ($commandKey) {
                     if ($parsed.Values.Contains('EntityId')) { $sArgs['EntityId'] = [string]$parsed.Values['EntityId'] }
                     if ($parsed.Values.Contains('Limit')) { $sArgs['Limit'] = [int]$parsed.Values['Limit'] }
                     if ($parsed.Values.Contains('MaxOutputBytes')) { $sArgs['MaxOutputBytes'] = [int]$parsed.Values['MaxOutputBytes'] }
+                    if ($parsed.Values.Contains('TokenBudget')) { $sArgs['TokenBudget'] = [int]$parsed.Values['TokenBudget'] }
                     if ($parsed.Values.Contains('IndexPath')) { $sArgs['IndexPath'] = [string]$parsed.Values['IndexPath'] }
                     if ($parsed.Switches['AllowRestricted']) { $sArgs['AllowRestricted'] = $true }
                     if ($parsed.Switches['IncludeWithdrawn']) { $sArgs['IncludeWithdrawn'] = $true }
