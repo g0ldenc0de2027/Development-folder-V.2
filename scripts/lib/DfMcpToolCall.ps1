@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -261,6 +261,13 @@ function Invoke-McpToolCall {
                     $mobVal = [int]$rawMob
                     if ($mobVal -lt 512 -or $mobVal -gt 131072) { throw 'MCP_INVALID_ARG:maxOutputBytes' }
                     $sArgs['MaxOutputBytes'] = $mobVal
+                }
+                if ($argsDict.Contains('tokenBudget') -and $null -ne $argsDict['tokenBudget']) {
+                    $rawTb = $argsDict['tokenBudget']
+                    if ($rawTb -isnot [int] -and $rawTb -isnot [long]) { throw 'MCP_INVALID_ARG:tokenBudget' }
+                    $tbVal = [int]$rawTb
+                    if ($tbVal -lt 128 -or $tbVal -gt 32768) { throw 'MCP_INVALID_ARG:tokenBudget' }
+                    $sArgs['TokenBudget'] = $tbVal
                 }
                 if ($argsDict.Contains('includeShared') -and (ConvertTo-McpStrictBool -Value $argsDict['includeShared'] -Name 'includeShared')) {
                     $sArgs['IncludeShared'] = $true

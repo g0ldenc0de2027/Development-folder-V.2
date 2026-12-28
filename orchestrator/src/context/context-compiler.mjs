@@ -18,18 +18,20 @@ export function estimateTokens(text) {
     if (s.charCodeAt(i) < 128) ascii++;
     else nonAscii++;
   }
-  return Math.ceil(ascii / 3.5 + nonAscii / 2.0);
+  return Math.ceil(ascii / 3.5 + nonAscii / 1.75);
 }
 
 export function buildPromptCacheKey({
-  projectId = 'default', scope = 'task', specEpoch = 1, modelId = 'unknown', contentDigest = '',
+  projectId = 'default', scope = 'task', specEpoch = 1, modelId = 'unknown', contentDigest = '', retrievalDigest = '',
 } = {}) {
-  const base = contentDigest
-    ? `${projectId}::${scope}::${specEpoch}::${modelId}::${contentDigest}`
+  const effectiveDigest = String(retrievalDigest || contentDigest || '');
+  const stablePrefix = `${projectId}:${scope}:e${specEpoch}:${modelId}`;
+  const base = effectiveDigest
+    ? `${projectId}::${scope}::${specEpoch}::${modelId}::${effectiveDigest}`
     : `${projectId}::${scope}::${specEpoch}::${modelId}`;
   const hash = createHash('sha256').update(base).digest('hex');
-  const prefix = `${projectId}:${scope}:e${specEpoch}:${modelId}:${hash.slice(0, 8)}`;
-  return { hash, prefix };
+  const prefix = `${stablePrefix}:${hash.slice(0, 8)}`;
+  return { hash, prefix, stablePrefix, retrievalDigest: effectiveDigest };
 }
 
 export function resolvePlaceholders(templateText, placeholders = {}) {
@@ -263,8 +265,9 @@ export function compileContextPack({
     : '';
 
   return {
-    cacheKey: buildPromptCacheKey({ projectId, scope, specEpoch, modelId, contentDigest }),
+    cacheKey: buildPromptCacheKey({ projectId, scope, specEpoch, modelId, contentDigest, retrievalDigest: contentDigest }),
     contentDigest,
+    retrievalDigest: contentDigest,
     totalTokens,
     windowTokens,
     budgetBreakdown: {
@@ -326,15 +329,20 @@ export function compileFromProviders({
     scope,
     retrievalItems: [...providerItems, ...existing],
   });
+  const effectiveRetrievalDigest = packed.contentDigest
+    ? createHash('sha256').update(`${bundleDigest}|${packed.contentDigest}`).digest('hex').slice(0, 16)
+    : bundleDigest;
   return {
     ...packed,
     providerBundleDigest: bundleDigest,
+    retrievalDigest: effectiveRetrievalDigest,
     cacheKey: buildPromptCacheKey({
       projectId: compileOpts.projectId || 'default',
       scope,
       specEpoch: compileOpts.specEpoch ?? 1,
       modelId: compileOpts.modelId || 'default',
-      contentDigest: bundleDigest,
+      contentDigest: effectiveRetrievalDigest,
+      retrievalDigest: effectiveRetrievalDigest,
     }),
     providerCounts: {
       lessons: lessons.length,

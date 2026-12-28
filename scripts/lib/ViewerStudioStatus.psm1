@@ -2,6 +2,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $script:ViewerStatusUtf8 = [Text.UTF8Encoding]::new($false, $true)
+$script:ViewerBackupVerifyCache = @{}
 
 function Get-StudioStatus {
     param([Parameter(Mandatory)][string]$RepoRoot)
@@ -115,28 +116,31 @@ function Get-StudioStatus {
     }
     $backupCandidates = [Collections.Generic.List[string]]::new()
     $envBackupDir = [Environment]::GetEnvironmentVariable('DF_BACKUPS_DIR')
-    if (-not [string]::IsNullOrWhiteSpace($envBackupDir)) { $backupCandidates.Add($envBackupDir) }
-    $wsRootsCandidates = [Collections.Generic.List[string]]::new()
-    $envWsRoots = [Environment]::GetEnvironmentVariable('DF_WORKSPACE_ROOTS_PATH')
-    if (-not [string]::IsNullOrWhiteSpace($envWsRoots)) { $wsRootsCandidates.Add($envWsRoots) }
-    if ($env:USERPROFILE) {
-        $wsRootsCandidates.Add((Join-Path $env:USERPROFILE '.gemini\antigravity\plugin_data\df-control-center\workspace-roots.json'))
-    }
-    foreach ($wsRootsFile in $wsRootsCandidates) {
-        if ([string]::IsNullOrWhiteSpace($wsRootsFile) -or -not (Test-Path -LiteralPath $wsRootsFile -PathType Leaf)) { continue }
-        try {
-            $wsObj = Get-Content -LiteralPath $wsRootsFile -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
-            $wsBak = if ($wsObj -and $wsObj.ContainsKey('backupsDir')) { [string]$wsObj['backupsDir'] } else { '' }
-            if (-not [string]::IsNullOrWhiteSpace($wsBak)) { $backupCandidates.Add($wsBak.Trim()) }
-        } catch {}
-    }
-    $parent1 = Split-Path -Parent $root
-    if ($parent1 -and (Split-Path -Leaf $parent1) -ieq '.worktrees') {
-        $adminRoot = Split-Path -Parent $parent1
-        $studioHome = Split-Path -Parent $adminRoot
-        if ($studioHome) { $backupCandidates.Add((Join-Path $studioHome 'Backups')) }
-    } elseif ($parent1) {
-        $backupCandidates.Add((Join-Path $parent1 'Backups'))
+    if (-not [string]::IsNullOrWhiteSpace($envBackupDir)) {
+        $backupCandidates.Add($envBackupDir.Trim())
+    } else {
+        $wsRootsCandidates = [Collections.Generic.List[string]]::new()
+        $envWsRoots = [Environment]::GetEnvironmentVariable('DF_WORKSPACE_ROOTS_PATH')
+        if (-not [string]::IsNullOrWhiteSpace($envWsRoots)) { $wsRootsCandidates.Add($envWsRoots) }
+        if ($env:USERPROFILE) {
+            $wsRootsCandidates.Add((Join-Path $env:USERPROFILE '.gemini\antigravity\plugin_data\df-control-center\workspace-roots.json'))
+        }
+        foreach ($wsRootsFile in $wsRootsCandidates) {
+            if ([string]::IsNullOrWhiteSpace($wsRootsFile) -or -not (Test-Path -LiteralPath $wsRootsFile -PathType Leaf)) { continue }
+            try {
+                $wsObj = Get-Content -LiteralPath $wsRootsFile -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+                $wsBak = if ($wsObj -and $wsObj.ContainsKey('backupsDir')) { [string]$wsObj['backupsDir'] } else { '' }
+                if (-not [string]::IsNullOrWhiteSpace($wsBak)) { $backupCandidates.Add($wsBak.Trim()) }
+            } catch {}
+        }
+        $parent1 = Split-Path -Parent $root
+        if ($parent1 -and (Split-Path -Leaf $parent1) -ieq '.worktrees') {
+            $adminRoot = Split-Path -Parent $parent1
+            $studioHome = Split-Path -Parent $adminRoot
+            if ($studioHome) { $backupCandidates.Add((Join-Path $studioHome 'Backups')) }
+        } elseif ($parent1) {
+            $backupCandidates.Add((Join-Path $parent1 'Backups'))
+        }
     }
     foreach ($bkDir in $backupCandidates) {
         if ($backupInfo.available) { continue }
@@ -153,10 +157,33 @@ function Get-StudioStatus {
 
             $verifiedArchive = $null
             if (Get-Command -Name 'Test-DfBackupArchive' -ErrorAction SilentlyContinue) {
-                try {
-                    $verifiedArchive = Test-DfBackupArchive -ArchivePath $latestZip.FullName
-                } catch {
-                    $verifiedArchive = $null
+                $sidecarMeta = if ([IO.File]::Exists($sidecarPath)) {
+                    $scFi = [IO.FileInfo]::new($sidecarPath)
+                    "$($scFi.Length):$($scFi.LastWriteTimeUtc.Ticks)"
+                } else {
+                    'none'
+                }
+                $sigMeta = if ([IO.File]::Exists($sigPath)) {
+                    $sgFi = [IO.FileInfo]::new($sigPath)
+                    "$($sgFi.Length):$($sgFi.LastWriteTimeUtc.Ticks)"
+                } else {
+                    'none'
+                }
+                $backupCacheKey = "$($latestZip.FullName)|$($latestZip.Length)|$($latestZip.LastWriteTimeUtc.Ticks)|$sidecarMeta|$sigMeta"
+                if ($script:ViewerBackupVerifyCache.ContainsKey($backupCacheKey)) {
+                    $verifiedArchive = $script:ViewerBackupVerifyCache[$backupCacheKey]
+                } else {
+                    try {
+                        $verifiedArchive = Test-DfBackupArchive -ArchivePath $latestZip.FullName
+                    } catch {
+                        $verifiedArchive = $null
+                    }
+                    if ($null -ne $verifiedArchive) {
+                        if ($script:ViewerBackupVerifyCache.Count -ge 16) {
+                            $script:ViewerBackupVerifyCache.Clear()
+                        }
+                        $script:ViewerBackupVerifyCache[$backupCacheKey] = $verifiedArchive
+                    }
                 }
             }
             if ($null -ne $verifiedArchive -and [string]$verifiedArchive.status -ceq 'pass') {

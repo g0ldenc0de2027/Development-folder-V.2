@@ -1277,7 +1277,15 @@ CI_HEAD_SHA: $old
             progress = @{ schemaVersion = 1; asOf = '2026-01-01T22:00:00Z'; baselines = @($tzBaseline) }
         })
     } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $mixedRegistry -Encoding utf8
-    $mixedViewer = Start-RegressionViewer $script $mixedRegistry
+    $isolatedBkDir = Join-Path $mixedRoot 'isolated-empty-backups'
+    [void][IO.Directory]::CreateDirectory($isolatedBkDir)
+    $prevMixedBkEnv = $env:DF_BACKUPS_DIR
+    $env:DF_BACKUPS_DIR = $isolatedBkDir
+    try {
+        $mixedViewer = Start-RegressionViewer $script $mixedRegistry
+    } finally {
+        if ($null -ne $prevMixedBkEnv) { $env:DF_BACKUPS_DIR = $prevMixedBkEnv } else { Remove-Item Env:DF_BACKUPS_DIR -ErrorAction SilentlyContinue }
+    }
     $mixedProcess = $mixedViewer.process
     $mixedUrl = $mixedViewer.url
     try {
@@ -1306,6 +1314,7 @@ CI_HEAD_SHA: $old
         Assert-That ($studioRaw.Content -notmatch '[A-Za-z]:\\\\') 'T-216 GET /studio payload leaks zero host drive paths'
         $studioData = $studioRaw.Content | ConvertFrom-Json
         Assert-That ($studioData.profiles.count -eq 9 -and $studioData.knowledge.localRecords -ge 24 -and $studioData.supplyChain.sbomFormat -ceq 'CycloneDX 1.5' -and $studioData.releaseReadiness.localeCount -eq 10 -and $studioData.releaseReadiness.mcpToolsCount -eq 41 -and $null -ne $studioData.backup -and $studioData.backup.PSObject.Properties.Name -ccontains 'verifiedSidecar' -and $studioData.automation.workflowCount -eq 12 -and $studioData.automation.safetyControlCount -eq 8 -and $studioData.automation.humanGates.Count -eq 3 -and $studioData.automation.specEngineReady -and $studioData.automation.workflowEngineReady -and $studioData.automation.doraFramework -ceq 'DORA-2025-2026+AI' -and $studioData.automation.governance.oarTargetMaxMinutes -eq 8 -and $studioData.automation.governance.reviewCorridor -ceq '60-85%' -and $studioData.automation.governance.dryRunDefault) 'T-218/T-225/T-230/T-236 GET /studio reports profiles, KB records, SBOM, backup telemetry, DORA, and OAR/corridor governance metadata'
+        Assert-That (-not $studioData.backup.available -and $studioData.backup.verificationStatus -ceq 'NONE') 'T-580: explicit empty DF_BACKUPS_DIR isolates GET /studio from host Backups directory'
         $kbSearchRaw = Invoke-WebRequest ($mixedUrl + 'studio-kb?q=Studio&shared=1') -TimeoutSec 10
         Assert-That ($kbSearchRaw.StatusCode -eq 200 -and $kbSearchRaw.Content -notmatch '[A-Za-z]:\\\\') 'T-218 GET /studio-kb returns HTTP 200 without host paths'
         $kbSearchData = $kbSearchRaw.Content | ConvertFrom-Json
