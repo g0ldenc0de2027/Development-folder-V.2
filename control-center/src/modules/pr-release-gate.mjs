@@ -9,6 +9,10 @@ import {
   resolveCiStrategy,
   validateRunnerRepoSlug,
 } from '../core/self-hosted-runner-policy.mjs';
+import {
+  buildAlpLutClientEnvelope,
+  evaluateReleasePassport,
+} from '../core/alp-lut-release-passport.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -481,6 +485,41 @@ export function createPrReleaseGateModule() {
               strategy,
             };
           }
+        },
+      },
+      {
+        name: 'app_release_passport_action',
+        title: 'ALP-LUT Client Envelope & Release Passport (IMP-0163)',
+        description: 'Builds/validates an ALP-LUT client envelope (OCI-002 HPKE/P-256) or evaluates a Release Passport with G7!=G9!=G10 separation, Windows 2nd-PC QA, SQLite soak, and supply-chain pins.',
+        authPolicy: (args) => {
+          const act = String(args?.action || '').trim();
+          return ['evaluate_passport', 'build_alp_lut_envelope'].includes(act)
+            ? 'authenticated-read'
+            : 'authenticated-write';
+        },
+        inputSchema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            action: { type: 'string', enum: ['evaluate_passport', 'build_alp_lut_envelope'] },
+            payload: { type: 'object', additionalProperties: true },
+          },
+          required: ['action'],
+        },
+        visibility: ['app'],
+        async handler(args) {
+          const action = String(args?.action || '').trim();
+          const payload = args?.payload && typeof args.payload === 'object' && !Array.isArray(args.payload)
+            ? args.payload
+            : {};
+          if (action === 'build_alp_lut_envelope') {
+            return buildAlpLutClientEnvelope(payload);
+          }
+          if (action === 'evaluate_passport') {
+            const generatedAt = payload.generatedAt || new Date().toISOString();
+            return evaluateReleasePassport({ ...payload, generatedAt });
+          }
+          return { ok: false, recoverable: true, code: 'INVALID_RELEASE_PASSPORT_ACTION', guidance: `Unsupported action: ${action}` };
         },
       },
     ],

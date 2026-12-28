@@ -77,6 +77,7 @@ const READ_ACTIONS_BY_TOOL = Object.freeze({
   ]),
   app_commercial_idea_action: Object.freeze(['list', 'get', 'stats', 'get_thresholds']),
   app_self_hosted_runner_action: Object.freeze(['status', 'preflight']),
+  app_release_passport_action: Object.freeze(['evaluate_passport', 'build_alp_lut_envelope']),
 });
 
 const CONFIRMED_ACTIONS_BY_TOOL = Object.freeze({
@@ -218,6 +219,11 @@ export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
     if (CONFIRMED_ACTIONS_BY_TOOL.app_self_hosted_runner_action.includes(act)) return 'confirmed-write';
     return 'authenticated-write';
   },
+  app_release_passport_action: (args) => {
+    const act = String(args?.action || '').trim();
+    if (READ_ACTIONS_BY_TOOL.app_release_passport_action.includes(act)) return 'authenticated-read';
+    return 'authenticated-write';
+  },
   app_workspace_action: (args) => {
     if (args?.action === 'pick_folder' || args?.action === 'inspect_folder') return 'public-read';
     if (args?.action === 'create_project' && args?.dryRun === true) return 'public-read';
@@ -230,7 +236,7 @@ export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
     return 'authenticated-write';
   },
   app_spec_studio_action: (args) => {
-    if (['get_state', 'estimate_session', 'lint_spec', 'detect_boundaries', 'check_worktree'].includes(args?.action)) {
+    if (['get_state', 'estimate_session', 'lint_spec', 'detect_boundaries', 'check_worktree', 'import_radarscout_blueprint'].includes(args?.action)) {
       return 'public-read';
     }
     if (['approve_g4', 'apply_cr'].includes(args?.action)) return 'confirmed-write';
