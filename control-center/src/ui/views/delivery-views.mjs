@@ -67,9 +67,9 @@ export function renderTicketDrawer(state) {
               </div>
               <div class="inline-actions">
                 <button class="btn btn-sm" data-action="ticket-cmd" data-cmd="provision" data-ticket="${esc(t.id)}">${dfIcon('folder')} Provision</button>
-                <button class="btn btn-sm btn-primary" data-action="ticket-cmd" data-cmd="run" data-ticket="${esc(t.id)}">▶ Запустить ИИ</button>
+                <button class="btn btn-sm btn-primary" data-action="ticket-cmd" data-cmd="run" data-ticket="${esc(t.id)}">${dfIcon('play', { size: 12 })} Запустить ИИ</button>
                 <button class="btn btn-sm" data-action="ticket-cmd" data-cmd="audit" data-ticket="${esc(t.id)}">${dfIcon('search')} Audit</button>
-                <button class="btn btn-sm btn-ok" data-action="ticket-cmd" data-cmd="approve" data-ticket="${esc(t.id)}">✓ Approve</button>
+                <button class="btn btn-sm btn-ok" data-action="ticket-cmd" data-cmd="approve" data-ticket="${esc(t.id)}">${dfIcon('check', { size: 12 })} Approve</button>
                 <button class="btn btn-sm btn-danger" data-action="ticket-cmd" data-cmd="request_changes" data-ticket="${esc(t.id)}">↺ Доработка</button>
               </div>
             </div>
@@ -79,7 +79,7 @@ export function renderTicketDrawer(state) {
             <div class="inline-actions">
               <button class="btn btn-sm" data-action="read-ticket-artifact" data-kind="hand-in-report" data-ticket="${esc(t.id)}" ${t.handInReportReady ? '' : 'disabled'}>${dfIcon('file')} HAND-IN-REPORT</button>
               <button class="btn btn-sm" data-action="read-ticket-artifact" data-kind="git-diff" data-ticket="${esc(t.id)}" ${t.workbenchProvisioned ? '' : 'disabled'}>± git diff</button>
-              ${t.reportPath ? `<button class="btn btn-sm" data-action="open-ide-file" data-path="${esc(t.reportPath)}">${dfIcon('folder')} Вкладка IDE</button>` : ''}
+              ${t.reportPath ? `<button class="btn btn-sm" data-action="open-ide-file" data-path="${esc(t.reportPath)}">${dfIcon('folder')} ${state.dashboard?.hostMode === 'desktop' ? 'Показать файл' : 'Вкладка IDE'}</button>` : ''}
               ${caps.message ? `<button class="btn btn-sm" data-action="ask-coordinator-ticket" data-ticket="${esc(t.id)}">${dfIcon('message')} Координатору</button>` : ''}
             </div>
             ${t.status !== 'RUNNING' ? `<button class="btn btn-sm btn-danger" data-action="delete-ai-ticket" data-ticket="${esc(t.id)}" data-manifest="${esc(t.manifestName)}">${dfIcon('trash')} Удалить</button>` : ''}

@@ -171,7 +171,7 @@ const KNOWN_MINIMAL_TABS = Array.isArray(MINIMAL_TABS) && MINIMAL_TABS.length
 export function normalizeMinimalTab(state) {
   if (!state || typeof state !== 'object') return '';
   const d = state.dashboard || {};
-  const isDesktop = d.hostMode === 'desktop';
+  const isDesktop = d.hostMode === 'desktop' && d.hostCapabilities?.fullControlCenter !== true;
   const allowed = isDesktop
     ? new Set(Array.isArray(d.hostCapabilities?.supportedMinimalTabs) ? d.hostCapabilities.supportedMinimalTabs : ['today', 'projects'])
     : null;

@@ -165,6 +165,12 @@ export function registerAppClickHandler({
           state.sharedKbModalOpen = true;
           return render();
         }
+        if (kind === 'open-token-watch') {
+          const url = new URL('/token-watch', window.location.href).href;
+          const ok = await transport.openExternalLink(url);
+          if (!ok) addToast('Не удалось открыть Token Watch', 'err');
+          return;
+        }
         if (kind === 'open-ds-quick') {
           state.dsQuickModalOpen = true;
           return render();
@@ -525,11 +531,20 @@ export function registerAppClickHandler({
       }
       if (action === 'open-ide-file') {
         const ok = await transport.openWorkspaceFile(btn.dataset.path);
-        return addToast(ok ? 'Открыто во вкладке IDE' : 'В текущем окне вкладка файла недоступна', ok ? 'ok' : 'err');
+        const isDesktop = state.dashboard?.hostMode === 'desktop';
+        return addToast(ok ? (isDesktop ? 'Файл показан в Проводнике' : 'Открыто во вкладке IDE') : 'В текущем окне вкладка файла недоступна', ok ? 'ok' : 'err');
+      }
+      if (action === 'open-token-watch') {
+        const url = new URL('/token-watch', window.location.href).href;
+        const ok = await transport.openExternalLink(url);
+        if (!ok) addToast('Не удалось открыть Token Watch', 'err');
+        return;
       }
       if (action === 'ask-coordinator-ticket') {
         const ok = await transport.sendCoordinatorMessage(`Проверь тикет ${btn.dataset.ticket} через DF Control Center.`);
-        return addToast(ok ? 'Отправлено Координатору' : 'Недоступно здесь', ok ? 'ok' : 'err');
+        const isDesktop = state.dashboard?.hostMode === 'desktop';
+        const isFull = state.dashboard?.hostCapabilities?.fullControlCenter === true;
+        return addToast(ok ? (isDesktop ? (isFull ? 'Перенесено в Чат с ИИ (черновик готов)' : 'Скопировано в буфер обмена') : 'Отправлено Координатору') : 'Недоступно здесь', ok ? 'ok' : 'err');
       }
       if (action === 'set-log-filter') { state.logFilter = btn.dataset.filter; return render(); }
       if (action === 'refresh-prs') {
@@ -591,7 +606,9 @@ export function registerAppClickHandler({
       }
       if (action === 'send-batch-coordinator') {
         const ok = await transport.sendCoordinatorMessage(`Сверь готовность батча PR к squash-merge:\n\n${state.dashboard?.summaries?.['pr-release-gate']?.batchSummaryMarkdown || ''}`);
-        return addToast(ok ? 'Отправлено Координатору' : 'Недоступно здесь', ok ? 'ok' : 'err');
+        const isDesktop = state.dashboard?.hostMode === 'desktop';
+        const isFull = state.dashboard?.hostCapabilities?.fullControlCenter === true;
+        return addToast(ok ? (isDesktop ? (isFull ? 'Перенесено в Чат с ИИ (черновик готов)' : 'Скопировано в буфер обмена') : 'Отправлено Координатору') : 'Недоступно здесь', ok ? 'ok' : 'err');
       }
 
       // Engineering V2 actions: Factory, Spec/Gate, KB, Backup, Extensions

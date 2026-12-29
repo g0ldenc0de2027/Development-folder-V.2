@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,34 +9,15 @@ import {
   ListToolsRequestSchema,
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
-import { ControlConfigStore, PLUGIN_ROOT, resolveWorkspaceRoots } from '../core/config-store.mjs';
+import { PLUGIN_ROOT, resolveWorkspaceRoots } from '../core/config-store.mjs';
 import { tokenCraftChange, tokenCraftPercent } from '../core/token-craft-change.mjs';
 import { buildTokenWatchSummaryLine, collectTokenWatchSnapshot, readTokenWatchConfig } from '../core/token-watch.mjs';
-import { ProcessSupervisor } from '../core/process-supervisor.mjs';
-import { ProjectViewerBridge } from '../core/project-viewer-bridge.mjs';
 import { redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
 import { attachProcessTeardown, startLivenessWatchdog, startPpidWatchdog } from '../core/mcp-hygiene.mjs';
-import { createLocalSessionSecurity } from '../core/local-session-security.mjs';
-import { createBackupHandoverModule } from '../modules/backup-handover.mjs';
-import { createDesignSystemModule } from '../modules/design-system.mjs';
-import { createExtensionsSystemModule } from '../modules/extensions-system.mjs';
-import { createFleetModelsModule } from '../modules/fleet-models.mjs';
-import { createKnowledgeBaseModule } from '../modules/knowledge-base.mjs';
-import { createLogsScoreboardModule } from '../modules/logs-scoreboard.mjs';
-import { createMissionControlModule } from '../modules/mission-control.mjs';
-import { createPrReleaseGateModule } from '../modules/pr-release-gate.mjs';
-import { createProjectAnalyticsModule } from '../modules/project-analytics.mjs';
-import { createProjectsFactoryModule } from '../modules/projects-factory.mjs';
-import { createQueueWorkbenchesModule } from '../modules/queue-workbenches.mjs';
-import { createModuleRegistry, validateToolArgs } from '../modules/registry.mjs';
-import { createSpecGateSecurityModule } from '../modules/spec-gate-security.mjs';
-import { createTemplateEvolutionModule } from '../modules/template-evolution.mjs';
-import { createTodoPlannerModule } from '../modules/todo-planner.mjs';
-import { createUsageEconomicsModule } from '../modules/usage-economics.mjs';
-import { createWorkspacePickerModule } from '../modules/workspace-picker.mjs';
-import { createAiDialogModule } from '../modules/ai-dialog.mjs';
-import { createSpecStudioModule } from '../modules/spec-studio.mjs';
-import { createImprovementJournalModule } from '../modules/improvement-journal.mjs';
+import { validateToolArgs } from '../modules/registry.mjs';
+import { createControlCenterContext } from './engine-factory.mjs';
+
+export { createControlCenterContext };
 
 export const UI_RESOURCE_URI = 'ui://df-control-center/app.html';
 export const TOKEN_WATCH_RESOURCE_URI = 'ui://df-control-center/token-watch.html';
@@ -86,37 +66,6 @@ function parseCliArgs(argv) {
     }
   }
   return { dataDir };
-}
-
-export function createControlCenterContext(roots) {
-  const store = new ControlConfigStore({ roots });
-  const supervisor = new ProcessSupervisor();
-  const projectViewer = new ProjectViewerBridge({ roots, supervisor });
-  const registry = createModuleRegistry([
-    createWorkspacePickerModule(),
-    createAiDialogModule(),
-    createSpecStudioModule(),
-    createMissionControlModule(),
-    createTodoPlannerModule(),
-    createProjectAnalyticsModule(),
-    createFleetModelsModule(),
-    createUsageEconomicsModule(),
-    createQueueWorkbenchesModule(),
-    createLogsScoreboardModule(),
-    createPrReleaseGateModule(),
-    createProjectsFactoryModule(),
-    createSpecGateSecurityModule(),
-    createKnowledgeBaseModule(),
-    createImprovementJournalModule(),
-    createBackupHandoverModule(),
-    createTemplateEvolutionModule(),
-    createDesignSystemModule(),
-    createExtensionsSystemModule(),
-  ]);
-  const sessionToken = crypto.randomBytes(24).toString('hex');
-  const localSessionSecurity = createLocalSessionSecurity({ nowFn: () => Date.now() });
-  const stats = { startedAtUtc: new Date().toISOString(), toolCalls: 0, lazyInit: true };
-  return { roots, store, supervisor, projectViewer, registry, sessionToken, localSessionSecurity, stats };
 }
 
 function buildCompactStatusText(dashboard) {

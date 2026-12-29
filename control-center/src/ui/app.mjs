@@ -213,6 +213,9 @@ function hasOpenModal() {
 
 let refreshInFlight = null;
 let refreshSeq = 0;
+let lastDashboardRefreshAt = 0;
+let idleRefreshTicks = 0;
+let dashboardFocusRefreshTimer = null;
 let analyticsSyncInFlight = null;
 let cliFreshnessLastAttemptMs = 0;
 let cliFreshnessInFlight = null;
@@ -304,17 +307,22 @@ async function ensureAnalyticsHydrated({ forceRefresh = false } = {}) {
   return analyticsSyncInFlight;
 }
 
-async function refreshDashboard(skipPrFetch = true, { background = false } = {}) {
+async function refreshDashboard(skipPrFetch = true, { background = false, forceFresh = false } = {}) {
   if (background && refreshInFlight) {
     return refreshInFlight;
   }
+  idleRefreshTicks = 0;
   const seq = ++refreshSeq;
   const run = (async () => {
     try {
-      const data = await transport.callTool('app_get_dashboard', { skipPrFetch, ...(background ? { useCache: true } : {}) });
+      const data = await transport.callTool('app_get_dashboard', {
+        skipPrFetch,
+        ...(background && !forceFresh ? { useCache: true } : {}),
+      });
       if (data && seq === refreshSeq) {
         state.dashboard = data;
         state.loadError = '';
+        lastDashboardRefreshAt = Date.now();
         const todoSummary = data.summaries?.['todo-planner'];
         const hasCustomFilter = Boolean(
           state.todo.listId
@@ -468,9 +476,9 @@ function render() {
           <button class="btn btn-sm" data-action="cycle-theme" aria-label="Переключить тему оформления" title="Переключить тему оформления">${themeLabels[state.themeMode] || themeLabels.auto}</button>
           <button class="btn btn-sm" data-action="open-cmdk" aria-label="Открыть командную палитру (Ctrl+K)" title="Поиск и команды (Ctrl+K)">⌘K</button>
           ${isCalmMin ? '' : `<label class="inline-actions section-sub df-cursor-pointer"><input type="checkbox" data-action="toggle-auto-refresh" ${state.autoRefresh ? 'checked' : ''} /><span>Авто</span></label>`}
-          <button class="btn btn-sm" data-action="refresh-now">↻ Обновить</button>
-          ${isCalmMin ? '' : `<button class="btn btn-sm ${mc.queuePaused ? 'btn-ok' : 'btn-warn'}" data-action="toggle-pause">${mc.queuePaused ? '▶ Снять паузу' : '⏸ Пауза'}</button>`}
-          <button class="btn btn-sm btn-danger" data-action="emergency-stop">⏹ Стоп всё</button>
+          <button class="btn btn-sm" data-action="refresh-now">${dfIcon('refresh', { size: 12 })} Обновить</button>
+          ${isCalmMin ? '' : `<button class="btn btn-sm ${mc.queuePaused ? 'btn-ok' : 'btn-warn'}" data-action="toggle-pause">${dfIcon(mc.queuePaused ? 'play' : 'pause', { size: 12 })} ${mc.queuePaused ? 'Снять паузу' : 'Пауза'}</button>`}
+          <button class="btn btn-sm btn-danger" data-action="emergency-stop">${dfIcon('stop', { size: 12 })} Стоп всё</button>
         </div>
       </header>
       ${renderGlobalLimitAlertRibbon(d, state)}
@@ -997,18 +1005,53 @@ async function boot() {
   render();
   const hostInfo = await transport.init();
   state.hostCaps = hostInfo.capabilities || {};
+  transport.onCoordinatorMessage?.((text) => {
+    if (state.dashboard?.hostCapabilities?.fullControlCenter === true) {
+      state.aiDialog = state.aiDialog || {};
+      state.aiDialog.draft = text;
+      state.selectedTicketId = null;
+      state.operatorMode = false;
+      state.createProjectMode = false;
+      state.specStudioMode = false;
+      if (state.viewMode === 'minimal') state.minimalTab = 'chat';
+      else setActiveTab('ai-dialog');
+      render();
+      document.getElementById('aidlg-input')?.focus?.();
+    } else {
+      navigator.clipboard?.writeText?.(text).catch(() => {});
+    }
+  });
   await refreshDashboard(true);
   ensureAnalyticsHydrated();
   maybeAutoCheckCliFreshness();
   maybeAutoScanFreeModels();
   state.refreshTimer = setInterval(() => {
     const activeCount = state.dashboard?.summaries?.['mission-control']?.activeJobs?.length || 0;
-    if (state.autoRefresh && activeCount > 0) {
-      refreshDashboard(true, { background: true });
+    if (state.autoRefresh) {
+      if (activeCount > 0) {
+        refreshDashboard(true, { background: true });
+      } else if (document.visibilityState === 'visible' && !isUserEditingInput() && !hasOpenFormModal()) {
+        idleRefreshTicks += 1;
+        if (idleRefreshTicks >= 6) {
+          refreshDashboard(true, { background: true });
+        }
+      }
     }
     maybeAutoCheckCliFreshness();
     maybeAutoScanFreeModels();
   }, 5000);
+
+  const refreshDashboardOnFocus = () => {
+    if (!state.autoRefresh || isUserEditingInput() || hasOpenModal()) return;
+    if (Date.now() - lastDashboardRefreshAt < 3000) return;
+    if (dashboardFocusRefreshTimer) clearTimeout(dashboardFocusRefreshTimer);
+    dashboardFocusRefreshTimer = setTimeout(() => {
+      dashboardFocusRefreshTimer = null;
+      if (state.autoRefresh && !isUserEditingInput() && !hasOpenModal()) {
+        refreshDashboard(true, { background: true, forceFresh: true });
+      }
+    }, 350);
+  };
 
   // Sync To-Do planner on window focus so tasks added via Windows global hotkey overlay appear immediately.
   const refreshTodoIfVisible = () => {
@@ -1022,9 +1065,15 @@ async function boot() {
       }
     }, 350);
   };
-  window.addEventListener('focus', refreshTodoIfVisible);
+  window.addEventListener('focus', () => {
+    refreshDashboardOnFocus();
+    refreshTodoIfVisible();
+  });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') refreshTodoIfVisible();
+    if (document.visibilityState === 'visible') {
+      refreshDashboardOnFocus();
+      refreshTodoIfVisible();
+    }
   });
   document.addEventListener('focusout', () => {
     setTimeout(() => {
