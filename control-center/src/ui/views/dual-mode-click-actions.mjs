@@ -1,6 +1,6 @@
 import { computeHbmsDigest, evaluatePrApproveGate } from '../../modules/fleet-cockpit.mjs';
 import { handleAiDialogAction } from './ai-dialog-view.mjs';
-import { handleCreateProjectAction } from './create-project-view.mjs';
+import { handleCreateProjectAction, snapshotCreateForm } from './create-project-view.mjs';
 import { handleSpecStudioAction } from './spec-studio-view.mjs';
 import { handleMcpInstallerAction } from './mcp-installer-panel.mjs';
 import { handleMimoGatewayAction } from './mimo-gateway-panel.mjs';
@@ -49,8 +49,12 @@ export function bindDualModeFormListeners({ state, transport, refreshDashboard, 
     else if (el.id === 'ws-design-archetype') state.wsDesignArchetype = el.value;
     else if (el.id === 'cp-tier') { state.cp = state.cp || {}; state.cp.tier = el.value; }
     else if (el.id === 'cp-risk') { state.cp = state.cp || {}; state.cp.riskProfile = el.value; }
-    else if (el.id === 'cp-nda') { state.cp = state.cp || {}; state.cp.ndaLevel = el.value; }
+    else if (el.id === 'cp-nda') { snapshotCreateForm(state); state.cp.ndaLevel = el.value; render?.(); }
     else if (el.id === 'cp-design-archetype') { state.cp = state.cp || {}; state.cp.designArchetype = el.value; }
+    else if (el.id === 'cp-display-title') { state.cp = state.cp || {}; state.cp.displayTitle = el.value; }
+    else if (el.id === 'cp-product-type') { snapshotCreateForm(state); state.cp.productType = el.value; render?.(); }
+    else if (el.id === 'cp-wizard-mode') { snapshotCreateForm(state); state.cp.wizardMode = el.value; render?.(); }
+    else if (el.id === 'cp-identity-mode') { state.cp = state.cp || {}; state.cp.identityMode = el.value; }
     else if (el.id === 'cp-lead-provider') {
       state.cp = state.cp || {};
       state.cp.leadProviderId = el.value;
