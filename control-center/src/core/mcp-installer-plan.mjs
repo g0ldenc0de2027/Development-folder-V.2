@@ -168,7 +168,7 @@ export function buildDesiredDfMcpEntries({ pluginRoot = '', v2Root = '', dataDir
 }
 
 export function planJsonMcpUpdate(existingText = '', desiredEntries = {}, { format = 'json', rootKey = 'mcpServers', entryFormat = '' } = {}) {
-  const raw = String(existingText || '');
+  const raw = String(existingText || '').replace(/^\uFEFF/, '');
   const warnings = [];
   if (format === 'jsonc' && containsJsoncComments(raw)) warnings.push('JSONC_COMMENTS_MAY_BE_LOST');
   let parsed = {};
@@ -204,8 +204,15 @@ export function planJsonMcpUpdate(existingText = '', desiredEntries = {}, { form
   for (const [name, rawDesiredVal] of Object.entries(desiredEntries || {})) {
     const desiredVal = formatEntryForTarget(rawDesiredVal, entryFormat);
     if (nextServersMap.has(name)) {
-      if (jsonDeepEqual(nextServersMap.get(name), desiredVal)) continue;
+      const existingEntry = nextServersMap.get(name);
+      const mergedVal = (existingEntry && typeof existingEntry === 'object' && !Array.isArray(existingEntry))
+        ? { ...existingEntry, ...desiredVal }
+        : desiredVal;
+      if (jsonDeepEqual(existingEntry, mergedVal)) continue;
       hadExisting = true;
+      nextServersMap.set(name, mergedVal);
+      changedKeys.push(name);
+      continue;
     }
     nextServersMap.set(name, desiredVal);
     changedKeys.push(name);

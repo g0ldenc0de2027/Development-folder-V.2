@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -9,6 +10,7 @@ import {
   planJsonMcpUpdate,
   planTomlMcpUpdate,
 } from './mcp-installer-plan.mjs';
+import { acquireTwoLayerWriterLock, writeFileAtomicAclSafe } from './win-safe-io.mjs';
 
 function assertNoReparseInChain(targetPath, stopRoot) {
   const resolvedStop = path.resolve(stopRoot || path.parse(targetPath).root).toLowerCase();
@@ -36,17 +38,18 @@ async function readTextIfExists(filePath) {
   }
 }
 
-async function writeFileAtomicWithBackup(filePath, content, existedBefore) {
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
-  let backupPath = '';
-  if (existedBefore) {
-    backupPath = `${filePath}.df-bak`;
-    await fs.copyFile(filePath, backupPath);
+async function writeFileAtomicWithBackup(filePath, content, existedBefore, expectedPrevHash = null) {
+  const lock = acquireTwoLayerWriterLock(filePath, { staleMs: 30_000, timeoutMs: 5_000 });
+  try {
+    const res = await writeFileAtomicAclSafe(filePath, content, {
+      expectedPrevHash,
+      createBackup: existedBefore,
+      mode: 0o600,
+    });
+    return res.backupPath || '';
+  } finally {
+    lock.release();
   }
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(tmp, content, 'utf8');
-  await fs.rename(tmp, filePath);
-  return backupPath;
 }
 
 function selectTargets(targetIds) {
@@ -204,6 +207,9 @@ export async function applyFleetMcpInstall({
     try {
       assertNoReparseInChain(configPath, homeDir);
       const { exists, text } = await readTextIfExists(configPath);
+      const expectedPrevHash = exists
+        ? crypto.createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex')
+        : '';
       const plan = target.format === 'toml'
         ? planTomlMcpUpdate(text, desiredEntries)
         : planJsonMcpUpdate(text, desiredEntries, { format: target.format, rootKey: target.rootKey, entryFormat: target.entryFormat });
@@ -215,7 +221,7 @@ export async function applyFleetMcpInstall({
         results.push({ id: target.id, label: target.label, configPath, status: 'already_configured', changedKeys: [], backupPath: '' });
         continue;
       }
-      const backupPath = await writeFileAtomicWithBackup(configPath, plan.nextContent, exists);
+      const backupPath = await writeFileAtomicWithBackup(configPath, plan.nextContent, exists, expectedPrevHash);
       results.push({
         id: target.id,
         label: target.label,
