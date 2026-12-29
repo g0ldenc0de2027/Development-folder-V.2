@@ -28,6 +28,20 @@ import {
   scanZeroEchoPrivacy,
   validateTelemetryPayloadTier,
 } from '../core/redaction.mjs';
+import {
+  evaluateFailClosedCiAggregator,
+  evaluateFpDisciplineBenchmark,
+  evaluateHistoricalNegativeControl,
+  evaluateRatchetingBaseline,
+  parseFinalVerdictLine,
+  validateEvalConditions,
+} from '../core/anti-theatre-evals.mjs';
+import {
+  checkPrivacyCleanReflow320,
+  compareSemanticElements,
+  evaluateCalmColourBudget,
+  lintPurposeAwareTokens,
+} from '../core/design-studio-craft.mjs';
 import { computeProjectStateKey, matchSubagentPatternSafe } from '../core/win-safe-io.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -253,7 +267,7 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
           properties: {
             check: {
               type: 'string',
-              enum: ['spec_lint', 'spec_converge', 'deps_audit', 'deps_sbom', 'task_audit', 'run_quality_gate', 'security_wave3_audit'],
+              enum: ['spec_lint', 'spec_converge', 'deps_audit', 'deps_sbom', 'task_audit', 'run_quality_gate', 'security_wave3_audit', 'wave4_quality_eval'],
             },
             targetId: { type: 'string' },
             tier: { type: 'string', enum: ['C1', 'C2', 'C3', 'A', 'R'] },
@@ -271,6 +285,23 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
             hmacKey: { type: 'string', maxLength: 256 },
             prevSecrets: { type: 'array', maxItems: 200 },
             nextSecrets: { type: 'array', maxItems: 200 },
+            conditions: { type: 'array', maxItems: 16 },
+            verdictOutput: { type: 'string', maxLength: 4000 },
+            baselineResults: { type: 'array', maxItems: 50 },
+            treatmentResults: { type: 'array', maxItems: 50 },
+            brokenBaselinePassed: { type: 'boolean' },
+            fixedTargetPassed: { type: 'boolean' },
+            actualCounts: { type: 'object' },
+            baselineCounts: { type: 'object' },
+            ownerFiles: { type: 'array', maxItems: 50 },
+            needsResults: { type: 'object' },
+            expectedJobs: { type: 'array', maxItems: 20 },
+            swatches: { type: 'array', maxItems: 50 },
+            brandGroundScreens: { type: 'number' },
+            reflowBoxes: { type: 'array', maxItems: 200 },
+            expectedElements: { type: 'array', maxItems: 100 },
+            actualElements: { type: 'array', maxItems: 100 },
+            designTokens: { type: 'array', maxItems: 200 },
           },
           required: ['check'],
         },
@@ -280,6 +311,57 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
           const check = String(args?.check || '');
           const targets = await discoverWorkspaceTargets(roots);
           const targetPath = resolveTargetPathById(targets, args?.targetId, roots.v2Root);
+
+          if (check === 'wave4_quality_eval') {
+            const tempHygieneScript = path.join(roots?.v2Root || targetPath, 'scripts', 'verify-test-temp-hygiene.mjs');
+            return {
+              ok: true,
+              check,
+              tempHygieneScriptAvailable: fsSync.existsSync(tempHygieneScript),
+              conditionsCheck: Array.isArray(args?.conditions) ? validateEvalConditions(args.conditions) : null,
+              verdictParsed: args?.verdictOutput !== undefined ? parseFinalVerdictLine(args.verdictOutput) : null,
+              fpBenchmark: (Array.isArray(args?.baselineResults) && Array.isArray(args?.treatmentResults))
+                ? evaluateFpDisciplineBenchmark({
+                  baselineResults: args.baselineResults,
+                  treatmentResults: args.treatmentResults,
+                })
+                : null,
+              negativeControl: (args?.brokenBaselinePassed !== undefined || args?.fixedTargetPassed !== undefined)
+                ? evaluateHistoricalNegativeControl({
+                  brokenBaselinePassed: Boolean(args?.brokenBaselinePassed),
+                  fixedTargetPassed: Boolean(args?.fixedTargetPassed),
+                })
+                : null,
+              ratchet: (args?.actualCounts && args?.baselineCounts)
+                ? evaluateRatchetingBaseline({
+                  actualCounts: args.actualCounts,
+                  baselineCounts: args.baselineCounts,
+                  ownerFiles: args.ownerFiles || [],
+                })
+                : null,
+              ciAggregator: (args?.needsResults && Array.isArray(args?.expectedJobs))
+                ? evaluateFailClosedCiAggregator({
+                  needsResults: args.needsResults,
+                  expectedJobs: args.expectedJobs,
+                })
+                : null,
+              calmColour: Array.isArray(args?.swatches)
+                ? evaluateCalmColourBudget({
+                  swatches: args.swatches,
+                  brandGroundScreens: Number(args?.brandGroundScreens || 0),
+                })
+                : null,
+              reflow320: Array.isArray(args?.reflowBoxes)
+                ? checkPrivacyCleanReflow320({ boxes: args.reflowBoxes })
+                : null,
+              semanticCompare: (Array.isArray(args?.expectedElements) && Array.isArray(args?.actualElements))
+                ? compareSemanticElements(args.expectedElements, args.actualElements)
+                : null,
+              tokenLint: Array.isArray(args?.designTokens)
+                ? lintPurposeAwareTokens(args.designTokens)
+                : null,
+            };
+          }
 
           if (check === 'security_wave3_audit') {
             const privacy = args?.payload !== undefined

@@ -321,6 +321,7 @@ jobs:
           EVENT_TEST_SHA: ${{ github.sha }}
           CORE_RESULT: ${{ needs.quality-gate-core.result }}
           SUITES_RESULT: ${{ needs.quality-gate-suites.result }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
           if ($env:PR_HEAD_SHA) {
             Write-Output "PR_HEAD_SHA: $env:PR_HEAD_SHA"
@@ -335,6 +336,12 @@ jobs:
           - quality-gate-suites (1..4/4): $env:SUITES_RESULT
           "@
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summary
+          }
+          $expectedKeys = @('quality-gate-core', 'quality-gate-suites') | Sort-Object
+          $needsObj = $env:NEEDS_JSON | ConvertFrom-Json
+          $actualKeys = @($needsObj.PSObject.Properties.Name) | Sort-Object
+          if (($actualKeys -join ',') -cne ($expectedKeys -join ',')) {
+            throw "QUALITY-GATE-AGGREGATE=FAIL: exact needs key-set mismatch actual=$($actualKeys -join ',') expected=$($expectedKeys -join ',')"
           }
           Write-Output "quality-gate-core=$env:CORE_RESULT; quality-gate-suites=$env:SUITES_RESULT"
           if ($env:CORE_RESULT -cne 'success' -or $env:SUITES_RESULT -cne 'success') {

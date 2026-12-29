@@ -32,6 +32,9 @@
     "control-center/src/core/kb-hybrid-search.mjs",
     "control-center/src/core/kb-provenance-consolidation.mjs",
     "control-center/src/core/leak-guard-policy.mjs",
-    "control-center/src/core/agy-acp-policy.mjs"
+    "control-center/src/core/agy-acp-policy.mjs",
+    "control-center/src/core/anti-theatre-evals.mjs",
+    "control-center/src/core/design-studio-craft.mjs",
+    "control-center/src/core/widget-state-machine.mjs"
   ]
 }
