@@ -24,6 +24,11 @@ import { collectGitChurnMap, runCombineAudit, verifyAuditFindingsAgainstDisk } f
 import { buildAuditTraceLinks, computeHotspotMap, planRemediationWaves } from '../core/audit-remediation-logic.mjs';
 import { buildImmunityLockPayload, buildPreTaskRecallBlock } from '../core/audit-immunity-logic.mjs';
 import { computeVendorPrecisionScoreboard, runFaultInjectionRecallEval } from '../core/audit-verifier-logic.mjs';
+import {
+  classifyMemorySentenceZeroLlm,
+  computeVersionFreeStackSig,
+  reconcileDeathCondition,
+} from '../core/kb-provenance-consolidation.mjs';
 
 const countSchema = { type: 'integer', minimum: 0, maximum: 100000000 };
 const countFields = { p0: countSchema, p1: countSchema, p2: countSchema, p3: countSchema };
@@ -37,7 +42,7 @@ const SUPPORTED_ACTIONS = [
   'list', 'get', 'stats', 'kb_check', 'preview_kb_promotion',
   'add_finding', 'record_fast_fix', 'import_audit_findings',
   'run_ai_inspection', 'update_status', 'record_fix_outcome',
-  'save_to_local_kb', 'promote_to_shared_kb', 'approve_l3_gate',
+  'save_to_local_kb', 'auto_promote_local_kb', 'promote_to_shared_kb', 'approve_l3_gate',
   'audit_shelfware', 'seed_shelfware_findings', 'run_nightly_audit',
 ];
 
@@ -277,6 +282,7 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
             afterMetric: { type: 'string', maxLength: 200 },
             guardTest: { type: 'string', maxLength: 300 },
             search: { type: 'string', maxLength: 160 },
+            dryRun: { type: 'boolean' },
             limit: { type: 'integer', minimum: 1, maximum: 200 },
           },
           required: ['action'],
@@ -627,14 +633,27 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
             return withStore(roots, (journal) => {
               const item = journal.getById(args?.id || '');
               if (!item) return recoverable('IMPROVEMENT_NOT_FOUND', 'Запись с таким ID не найдена в Журнале улучшений.');
-              return { ok: true, item, promotionGates: evaluateSharedKbPromotionGates(item) };
+              return {
+                ok: true,
+                item,
+                promotionGates: evaluateSharedKbPromotionGates(item),
+                deathCondition: reconcileDeathCondition(item, item.verifications || [], { nowMs: Date.now() }),
+                memoryClass: classifyMemorySentenceZeroLlm(item.title),
+                stackSig: computeVersionFreeStackSig(item.description || item.title),
+              };
             });
           }
           if (action === 'preview_kb_promotion') {
             return withStore(roots, (journal) => {
               const item = journal.getById(args?.id || '');
               if (!item) return recoverable('IMPROVEMENT_NOT_FOUND', 'Запись не найдена.');
-              return { ok: true, id: item.id, ...evaluateSharedKbPromotionGates(item) };
+              return {
+                ok: true,
+                id: item.id,
+                ...evaluateSharedKbPromotionGates(item),
+                deathCondition: reconcileDeathCondition(item, item.verifications || [], { nowMs: Date.now() }),
+                memoryClass: classifyMemorySentenceZeroLlm(item.title),
+              };
             });
           }
           if (action === 'kb_check') {
@@ -859,6 +878,70 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
               console.error(`[improvement-journal] audit failed for ${item.id}:`, auditErr?.message || auditErr);
             }
             return { ok: true, ref: relRef, item: saved.item, stats: saved.stats };
+          }
+
+          if (action === 'auto_promote_local_kb') {
+            if (!roots?.v2Root) return recoverable('V2_ROOT_NOT_CONFIGURED', 'Корень проекта (v2Root) не настроен.');
+            const maxItems = Math.max(1, Math.min(50, Math.trunc(Number(args?.limit || 20))));
+            const dryRun = args?.dryRun === true;
+            const candidates = withStore(roots, (j) => j.query({
+              projectId: args?.projectId || '',
+              kbTier: 'journal',
+              limit: 200,
+            })).filter((it) => ['fixed', 'auto_fixed'].includes(it.status) && Boolean(it.guardTest || it.afterMetric))
+              .slice(0, maxItems);
+            if (dryRun) {
+              return {
+                ok: true,
+                dryRun: true,
+                candidateCount: candidates.length,
+                candidateIds: candidates.map((c) => c.id),
+              };
+            }
+            const inboxDir = path.join(roots.v2Root, 'knowledge', 'inbox');
+            assertNoSymlink(inboxDir);
+            await fs.mkdir(inboxDir, { recursive: true });
+            assertNoSymlink(inboxDir);
+            const promotedIds = [];
+            let skippedCount = 0;
+            for (const item of candidates) {
+              const safeSlug = item.id.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+              const outFile = path.join(inboxDir, `${safeSlug}.md`);
+              assertNoSymlink(outFile);
+              const md = [
+                `# ${redactSecrets(item.title)}`,
+                '',
+                `- ID: \`${item.id}\``,
+                `- Проект: \`${redactSecrets(item.projectId)}\``,
+                `- Категория: \`${item.category}\` | Приоритет: \`${item.severity}\``,
+                item.guardTest ? `- Защитный тест: \`${redactSecrets(item.guardTest)}\`` : '',
+                item.afterMetric ? `- Метрика после: ${redactSecrets(item.afterMetric)}` : '',
+                '',
+                '## Описание',
+                redactSecrets(item.description),
+                '',
+              ].filter((l, i, arr) => !(l === '' && arr[i - 1] === '')).join('\n');
+              const tmp = `${outFile}.${process.pid}.tmp`;
+              assertNoSymlink(tmp);
+              const relRef = `knowledge/inbox/${safeSlug}.md`;
+              try {
+                await fs.writeFile(tmp, md, 'utf8');
+                await renameWithRetry(tmp, outFile);
+                withStore(roots, (j) => j.updateKbTier(item.id, {
+                  kbTier: 'local_kb',
+                  kbRecordRef: relRef,
+                  actor: 'auto-promote',
+                  summary: `Авто-промоут в локальный карантин KB2 (${relRef}).`,
+                }));
+                promotedIds.push(item.id);
+              } catch {
+                await fs.rm(tmp, { force: true }).catch(() => {});
+                skippedCount += 1;
+              }
+            }
+            const stats = withStore(roots, (j) => j.getStats());
+            await cfgStore?.appendOperatorAudit?.('auto_promote_local_kb', 'kb2', `promoted=${promotedIds.length} skipped=${skippedCount}`);
+            return { ok: true, dryRun: false, promotedCount: promotedIds.length, promotedIds, skippedCount, stats };
           }
 
           if (action === 'promote_to_shared_kb') {

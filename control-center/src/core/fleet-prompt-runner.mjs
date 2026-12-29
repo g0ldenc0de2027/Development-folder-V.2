@@ -6,6 +6,15 @@ import {
   defaultCliExecutor,
 } from './improvement-inspector-runner.mjs';
 import { getGlobalLlmCircuitBreaker } from './llm-circuit-breaker.mjs';
+import {
+  hasRetrievalSubject,
+  hybridRankCatalogRecords,
+  quotaRoundRobinByBlockType,
+} from './kb-hybrid-search.mjs';
+import {
+  orderAvailableEnginesIdleFirst,
+  selectMemoryModel,
+} from './kb-provenance-consolidation.mjs';
 import { redactSecrets } from './redaction.mjs';
 
 const MAX_REPLY_CHARS = 12000;
@@ -267,6 +276,14 @@ async function readCatalogRecords(catalogPath) {
   }
 }
 
+export function orderFleetEnginesIdleFirst(engines = []) {
+  return orderAvailableEnginesIdleFirst(engines);
+}
+
+export function resolveMemoryModelTier(opts = {}) {
+  return selectMemoryModel(opts);
+}
+
 export async function recallKbContext({
   roots = {},
   store = null,
@@ -274,7 +291,7 @@ export async function recallKbContext({
   limit = 5,
 } = {}) {
   const maxItems = Math.max(1, Math.min(20, Math.round(Number(limit) || 5)));
-  const qTokens = tokenizeQuery(queryText);
+  const trimmedQuery = String(queryText || '').trim();
   const cfg = store?.getConfig?.() || {};
 
   let sharedRoot = '';
@@ -287,11 +304,15 @@ export async function recallKbContext({
     }
   }
   const sharedConnected = Boolean(sharedRoot);
+  if (trimmedQuery && !hasRetrievalSubject(trimmedQuery)) {
+    return { sharedConnected, refs: [], skippedNoSubject: true };
+  }
+
   const sources = [];
   if (roots?.v2Root) sources.push({ source: 'local-kb', dir: path.join(String(roots.v2Root), 'knowledge', 'catalog.json') });
   if (sharedConnected) sources.push({ source: 'shared-kb', dir: path.join(sharedRoot, 'knowledge', 'catalog.json') });
 
-  const hits = [];
+  const eligible = [];
   const seen = new Set();
   for (const src of sources) {
     const records = await readCatalogRecords(src.dir);
@@ -306,29 +327,40 @@ export async function recallKbContext({
       const safeTitle = redactSecrets(String(rec.title || safeId || 'Запись БЗ').trim()).slice(0, 140);
       const safeSummary = redactSecrets(String(rec.summary || rec.title || '').trim()).slice(0, 260);
       const id = safeId || `${src.source}:${safeTitle.slice(0, 80)}`;
-      const tagsText = Array.isArray(rec.tags) ? rec.tags.join(' ') : '';
-      const hay = foldRu(`${rec.id || ''} ${rec.title || ''} ${rec.summary || ''} ${tagsText}`);
-      const score = qTokens.length
-        ? qTokens.reduce((acc, tok) => acc + (tokenMatchesHay(hay, tok) ? 1 : 0), 0)
-        : 1;
-      if (qTokens.length > 0 && score <= 0) continue;
-
       const key = `${src.source}:${id}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      hits.push({
+
+      const updatedAtMs = rec.updatedAt ? Date.parse(String(rec.updatedAt)) : (rec.recheckAfter ? Date.parse(String(rec.recheckAfter)) : 0);
+      eligible.push({
         id,
         source: src.source,
         title: safeTitle,
         summary: safeSummary,
-        score,
+        tags: Array.isArray(rec.tags) ? rec.tags : [],
+        entities: Array.isArray(rec.entities) ? rec.entities : [],
+        relations: Array.isArray(rec.relations) ? rec.relations : [],
+        blockType: rec.blockType || (rec.kind === 'recipe' ? 'code' : 'prose'),
+        workspaceMatch: src.source === 'local-kb',
+        updatedAtMs: Number.isFinite(updatedAtMs) ? updatedAtMs : 0,
       });
     }
   }
 
-  hits.sort((a, b) => b.score - a.score || (a.source === 'shared-kb' ? -1 : 1));
+  const ranked = hybridRankCatalogRecords(eligible, trimmedQuery, {
+    limit: maxItems * 2,
+    nowMs: Date.now(),
+    scope: 'global',
+  });
+  const selected = quotaRoundRobinByBlockType(ranked.items, { limit: maxItems }).map((r) => ({
+    id: r.id,
+    source: r.source,
+    title: r.title,
+    summary: r.summary,
+    score: r.score,
+  }));
   return {
     sharedConnected,
-    refs: hits.slice(0, maxItems),
+    refs: selected,
   };
 }

@@ -2,10 +2,26 @@ import crypto from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { readJsonSafe } from '../core/config-store.mjs';
+import { readJsonSafe, writeJsonAtomic } from '../core/config-store.mjs';
 import { runDfCli } from '../core/df-runner.mjs';
 import { inspectGitWorktreeState } from '../core/worktree-guard.mjs';
 import { computeIdfBacklinks, detectKbContradictions, scanCatalogContradictions } from '../core/kb-contradiction-guard.mjs';
+import {
+  formatOnelineScan,
+  hybridRankCatalogRecords,
+  quotaRoundRobinByBlockType,
+} from '../core/kb-hybrid-search.mjs';
+import {
+  applySleepConsolidation,
+  combineDecisionSafe,
+  createPointerReceipt,
+  packIndependentBatches,
+  planSleepConsolidation,
+  rescueCompactCoverage,
+  shouldTriggerSleepConsolidation,
+  undoSleepConsolidation,
+  verifyPointerReceipt,
+} from '../core/kb-provenance-consolidation.mjs';
 import {
   clearSharedKbBinding,
   discoverCandidateSharedKbVaults,
@@ -389,6 +405,10 @@ export function createKnowledgeBaseModule() {
                 'inbox_list',
                 'inbox_triage',
                 'promote',
+                'hybrid_recall',
+                'sleep_consolidate',
+                'verify_receipt',
+                'compact_rescue',
               ],
             },
             query: { type: 'string', maxLength: 500 },
@@ -405,6 +425,18 @@ export function createKnowledgeBaseModule() {
             decision: { type: 'string', enum: ['accept', 'reject'] },
             reason: { type: 'string' },
             allowProjectSwitch: { type: 'boolean' },
+            mode: { type: 'string', enum: ['preview', 'apply', 'undo', 'runs'] },
+            format: { type: 'string', enum: ['full', 'oneline'] },
+            runId: { type: 'string', maxLength: 80 },
+            changedSinceTidy: { type: 'integer', minimum: 0, maximum: 100000 },
+            maxTopicsPerRun: { type: 'integer', minimum: 1, maximum: 100 },
+            clauses: { type: 'array', maxItems: 64, items: { type: 'string', maxLength: 600 } },
+            compactedText: { type: 'string', maxLength: 16000 },
+            receipt: { type: 'object', additionalProperties: true },
+            turns: { type: 'array', maxItems: 200, items: { type: 'object', additionalProperties: true } },
+            sourceId: { type: 'string', maxLength: 120 },
+            startTurn: { type: 'integer', minimum: 0 },
+            endTurn: { type: 'integer', minimum: 0 },
           },
           required: ['action'],
         },
@@ -673,6 +705,148 @@ export function createKnowledgeBaseModule() {
             lastKbResult = { action, timestampUtc: new Date().toISOString(), ...res };
             await store.appendOperatorAudit('kb_rebuild_index', 'v2_kb2', `ok=${res.ok}`);
             return lastKbResult;
+          }
+
+          if (action === 'hybrid_recall') {
+            const q = String(args?.query || '').trim();
+            const limit = Math.max(1, Math.min(50, Math.trunc(Number(args?.limit || 10))));
+            const records = [];
+            if (roots.v2Root) {
+              const localCat = await readJsonSafe(path.join(roots.v2Root, 'knowledge', 'catalog.json'), null);
+              for (const r of Array.isArray(localCat?.records) ? localCat.records : []) {
+                if (r?.id) records.push({ ...r, source: 'local-kb', workspaceMatch: true });
+              }
+            }
+            if (args?.includeShared && roots.kbRoot && (!roots.kbVaultStatus || roots.kbVaultStatus === 'connected')) {
+              const sharedCat = await readJsonSafe(path.join(roots.kbRoot, 'knowledge', 'catalog.json'), null);
+              for (const r of Array.isArray(sharedCat?.records) ? sharedCat.records : []) {
+                if (r?.id) records.push({ ...r, source: 'shared-kb', workspaceMatch: false });
+              }
+            }
+            const ranked = hybridRankCatalogRecords(records, q, {
+              limit: Math.max(limit * 2, 20),
+              nowMs: Date.now(),
+              scope: 'global',
+            });
+            const balanced = quotaRoundRobinByBlockType(ranked.items, { limit });
+            if (args?.format === 'oneline') {
+              const scan = formatOnelineScan(ranked.items, {
+                cursor: Number(args?.cursor || 0),
+                limit,
+              });
+              return { ok: true, action, query: q, clauses: ranked.clauses, floor: ranked.floor, ...scan };
+            }
+            return {
+              ok: true,
+              action,
+              query: q,
+              clauses: ranked.clauses,
+              floor: ranked.floor,
+              topCosine: ranked.topCosine,
+              count: balanced.length,
+              items: balanced,
+            };
+          }
+
+          if (action === 'sleep_consolidate') {
+            const mode = String(args?.mode || 'preview');
+            const stateBase = roots.dataDir || roots.v2Root || '';
+            if (!stateBase) throw new Error('LOCAL_KB_UNAVAILABLE');
+            const stateFile = path.join(stateBase, '.kb-sleep-revisions.json');
+            const state = await readJsonSafe(stateFile, { auditedTopics: [], runs: [], revisions: [] });
+            const localCat = roots.v2Root
+              ? await readJsonSafe(path.join(roots.v2Root, 'knowledge', 'catalog.json'), null)
+              : null;
+            const records = Array.isArray(localCat?.records) ? localCat.records : [];
+
+            if (mode === 'runs') {
+              return { ok: true, action, mode, auditedTopics: state.auditedTopics || [], runs: state.runs || [] };
+            }
+            if (mode === 'undo') {
+              const targetRunId = String(args?.runId || state.runs?.[state.runs.length - 1]?.runId || '').trim();
+              if (!targetRunId) throw new Error('SLEEP_RUN_ID_REQUIRED');
+              const undone = undoSleepConsolidation(records, state.revisions || [], targetRunId);
+              const nextState = {
+                auditedTopics: state.auditedTopics || [],
+                runs: (state.runs || []).filter((r) => r.runId !== targetRunId),
+                revisions: undone.remainingRevisions,
+              };
+              await writeJsonAtomic(stateFile, nextState);
+              return { ok: true, action, mode, runId: targetRunId, restoredCount: undone.restoredCount };
+            }
+            const runId = String(args?.runId || `sleep-${Date.now()}`).replace(/[^a-zA-Z0-9._-]/g, '-');
+            const shouldTrigger = args?.changedSinceTidy === undefined
+              ? true
+              : shouldTriggerSleepConsolidation({ changedSinceTidy: args.changedSinceTidy });
+            const plan = planSleepConsolidation({
+              records,
+              auditedTopics: state.auditedTopics || [],
+              maxTopicsPerRun: args?.maxTopicsPerRun || 10,
+              runId,
+            });
+            const batches = packIndependentBatches(plan.operations.map((op) => ({
+              topicKey: op.topic,
+              targetIds: [op.keepId, op.targetId],
+              op,
+            })));
+            if (mode === 'preview') {
+              return { ok: true, action, mode, shouldTrigger, plan, batches };
+            }
+            const applied = applySleepConsolidation(records, plan, { nowIso: new Date().toISOString() });
+            const nextState = {
+              auditedTopics: plan.nextAuditedTopics,
+              runs: [...(state.runs || []).slice(-19), {
+                runId: plan.runId,
+                appliedAtIso: new Date().toISOString(),
+                operationsCount: plan.operations.length,
+                revisionsCount: applied.revisions.length,
+              }],
+              revisions: [...(state.revisions || []), ...applied.revisions].slice(-500),
+            };
+            await writeJsonAtomic(stateFile, nextState);
+            const decisionSample = plan.operations.find((o) => o.mergedDecision)
+              ? combineDecisionSafe(null, plan.operations.find((o) => o.mergedDecision).mergedDecision)
+              : null;
+            return {
+              ok: true,
+              action,
+              mode,
+              runId: plan.runId,
+              operationsCount: plan.operations.length,
+              revisionsRecorded: applied.revisions.length,
+              batchesCount: batches.length,
+              decisionSample,
+            };
+          }
+
+          if (action === 'verify_receipt') {
+            if (args?.receipt && Array.isArray(args?.turns)) {
+              const verification = verifyPointerReceipt(args.receipt, args.turns);
+              return { ok: verification.ok, action, ...verification };
+            }
+            const turns = Array.isArray(args?.turns) ? args.turns : [];
+            const startTurn = Math.max(0, Math.trunc(Number(args?.startTurn || 0)));
+            const endTurn = Math.max(startTurn, Math.trunc(Number(args?.endTurn ?? startTurn)));
+            const first = turns[startTurn] || {};
+            const last = turns[endTurn] || first;
+            const receipt = createPointerReceipt({
+              sourceId: args?.sourceId || 'kb-session',
+              startTurn,
+              endTurn,
+              startRole: first.role || 'user',
+              startText: first.text || '',
+              endRole: last.role || 'assistant',
+              endText: last.text || '',
+              createdAtIso: new Date().toISOString(),
+            });
+            return { ok: true, action, receipt };
+          }
+
+          if (action === 'compact_rescue') {
+            const clauses = Array.isArray(args?.clauses) ? args.clauses : [];
+            const compactedText = String(args?.compactedText || '');
+            const rescue = rescueCompactCoverage(clauses, compactedText);
+            return { ok: true, action, ...rescue };
           }
 
           throw new Error(`UNSUPPORTED_KB_ACTION:${action}`);
