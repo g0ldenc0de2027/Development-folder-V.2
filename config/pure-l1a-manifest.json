@@ -30,6 +30,8 @@
     "control-center/src/core/mcp-economy.mjs",
     "control-center/src/core/llm-circuit-breaker.mjs",
     "control-center/src/core/kb-hybrid-search.mjs",
-    "control-center/src/core/kb-provenance-consolidation.mjs"
+    "control-center/src/core/kb-provenance-consolidation.mjs",
+    "control-center/src/core/leak-guard-policy.mjs",
+    "control-center/src/core/agy-acp-policy.mjs"
   ]
 }

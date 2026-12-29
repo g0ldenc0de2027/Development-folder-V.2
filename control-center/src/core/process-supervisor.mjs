@@ -24,6 +24,154 @@ function needsStop(record) {
   return record.status === 'running' || record.status === 'stop_failed';
 }
 
+/**
+ * Select verified descendant PIDs from a Win32_Process snapshot in bottom-up order.
+ * Rejects PID-reused roots (`creationMs > rootBornMs + maxClockSkewMs`) and
+ * PID-reused orphan children (`child.creationMs < parent.creationMs`).
+ */
+export function selectVerifiedDescendants(snapshotRows = [], rootPid, rootBornMs = null, { maxClockSkewMs = 2000 } = {}) {
+  const numericRoot = Number(rootPid);
+  if (!Number.isInteger(numericRoot) || numericRoot <= 0) return [];
+  const byPid = new Map();
+  const childrenByParent = new Map();
+
+  for (const row of Array.isArray(snapshotRows) ? snapshotRows : []) {
+    const pid = Number(row?.pid);
+    const parentPid = Number(row?.parentPid);
+    const creationMs = Number(row?.creationMs);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    byPid.set(pid, {
+      pid,
+      parentPid: Number.isInteger(parentPid) ? parentPid : 0,
+      creationMs: Number.isFinite(creationMs) ? creationMs : 0,
+    });
+    if (!childrenByParent.has(parentPid)) childrenByParent.set(parentPid, []);
+    childrenByParent.get(parentPid).push(pid);
+  }
+
+  const root = byPid.get(numericRoot);
+  if (!root) return [];
+  if (rootBornMs !== null && Number.isFinite(Number(rootBornMs)) && root.creationMs > 0) {
+    if (root.creationMs > Number(rootBornMs) + Math.max(0, Number(maxClockSkewMs) || 2000)) {
+      // Root PID was reused by a newer unrelated process
+      return [];
+    }
+  }
+
+  const ordered = [];
+  const visited = new Set();
+  const visit = (cur) => {
+    if (visited.has(cur.pid)) return;
+    visited.add(cur.pid);
+    const kids = childrenByParent.get(cur.pid) || [];
+    for (const kPid of kids) {
+      const child = byPid.get(kPid);
+      if (!child) continue;
+      if (child.creationMs > 0 && cur.creationMs > 0 && child.creationMs < cur.creationMs) {
+        // Skip PID-reused orphan started earlier than its nominal parent
+        continue;
+      }
+      visit(child);
+    }
+    ordered.push(cur.pid);
+  };
+  visit(root);
+  return ordered;
+}
+
+/**
+ * Build a pipe-held orphan watchdog specification (`<pid>@<born>` + owned cleanup dirs).
+ */
+export function buildOrphanWatchdogSpec({ parentPid, targetPid, bornMs = 0, cleanupDirs = [] } = {}) {
+  const safeParent = Math.max(0, Math.trunc(Number(parentPid) || 0));
+  const safeTarget = Math.max(0, Math.trunc(Number(targetPid) || 0));
+  const safeBorn = Math.max(0, Math.trunc(Number(bornMs) || 0));
+  const dirs = Array.isArray(cleanupDirs)
+    ? cleanupDirs.map((d) => String(d || '').trim()).filter(Boolean).slice(0, 16)
+    : [];
+  return {
+    token: `${safeTarget}@${safeBorn}`,
+    parentPid: safeParent,
+    targetPid: safeTarget,
+    bornMs: safeBorn,
+    cleanupDirs: dirs,
+    killMode: 'verified_bottom_up_no_t',
+  };
+}
+
+async function captureWin32ProcessSnapshot() {
+  const cmd = 'Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ pid=$_.ProcessId; parentPid=$_.ParentProcessId; creationMs=[int64]([DateTimeOffset]$_.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds() } } | ConvertTo-Json -Compress';
+  const { stdout } = await execFileAsync('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', cmd], {
+    timeout: 4000,
+    windowsHide: true,
+  });
+  const parsed = JSON.parse(String(stdout || '[]'));
+  return Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
+}
+
+/**
+ * Kill a Windows process tree bottom-up using verified CreationDate snapshot (explicitly WITHOUT `/T`).
+ */
+export async function killPidTreeVerified(pid, {
+  bornMs = null,
+  snapshotFn = null,
+  killSinglePidFn = null,
+} = {}) {
+  const numericPid = Number(pid);
+  if (!Number.isInteger(numericPid) || numericPid <= 0) {
+    throw new Error('INVALID_NUMERIC_PID');
+  }
+  const snapFn = typeof snapshotFn === 'function' ? snapshotFn : captureWin32ProcessSnapshot;
+  const rows = await snapFn();
+  const verifiedPids = selectVerifiedDescendants(rows, numericPid, bornMs);
+  if (verifiedPids.length === 0) {
+    return {
+      killed: true,
+      method: 'already_exited_or_pid_reused',
+      result: 'already_exited',
+      killedTree: false,
+      killedPids: [],
+      ownershipProof: 'none',
+    };
+  }
+  const killer = typeof killSinglePidFn === 'function'
+    ? killSinglePidFn
+    : async (targetPid) => {
+      await execFileAsync('taskkill', ['/F', '/PID', String(targetPid)], {
+        timeout: 4000,
+        windowsHide: true,
+      });
+    };
+  const killedPids = [];
+  for (const targetPid of verifiedPids) {
+    try {
+      await killer(targetPid);
+      killedPids.push(targetPid);
+    } catch (err) {
+      const msg = `${err?.stderr || ''} ${err?.stdout || ''} ${err?.message || ''}`;
+      if (!/not found|no running instance|не найден/i.test(msg)) {
+        return {
+          killed: false,
+          method: 'win32_verified_kill_partial',
+          result: 'partial',
+          killedTree: false,
+          killedPids,
+          ownershipProof: 'win32_creation_time_snapshot',
+          detail: msg.trim(),
+        };
+      }
+    }
+  }
+  return {
+    killed: true,
+    method: 'win32_verified_bottom_up',
+    result: 'ok',
+    killedTree: true,
+    killedPids,
+    ownershipProof: 'win32_creation_time_snapshot',
+  };
+}
+
 export function resolvePwshExecutable() {
   const envPwsh = String(process.env.DF_PWSH_PATH || '').trim();
   if (envPwsh && fsSync.existsSync(envPwsh)) {
@@ -64,6 +212,7 @@ export class ProcessSupervisor {
       model,
       reasoningEffort,
       pid: child.pid || null,
+      bornMs: Date.now(),
       status: 'running',
       dispatchState: child.pid ? 'ADAPTER_STARTED' : 'DISPATCH_INTENT',
       stateRev: 1,
@@ -224,49 +373,31 @@ export class ProcessSupervisor {
     };
   }
 
-  async killPidTree(pid) {
+  async killPidTree(pid, bornMs = null) {
     const numericPid = Number(pid);
     if (!Number.isInteger(numericPid) || numericPid <= 0) {
       throw new Error('INVALID_NUMERIC_PID');
     }
     if (process.platform === 'win32') {
       try {
-        await execFileAsync('taskkill', ['/PID', String(numericPid), '/T', '/F'], {
-          timeout: 5000,
-          windowsHide: true,
-        });
-        // ADR-0013: PID-only taskkill cannot prove ownership of detached/re-parented descendants.
-        return {
-          killed: true,
-          method: 'win32_taskkill',
-          result: 'partial',
-          killedTree: false,
-          ownershipProof: 'pid_only_taskkill',
-        };
-      } catch (err) {
-        const msg = `${err?.stderr || ''} ${err?.stdout || ''} ${err?.message || ''}`.trim();
-        if (/not found|no running instance|не найден/i.test(msg)) {
-          return {
-            killed: true,
-            method: 'already_exited',
-            result: 'already_exited',
-            killedTree: false,
-            ownershipProof: 'none',
-            detail: msg,
-          };
-        }
+        return await killPidTreeVerified(numericPid, { bornMs });
+      } catch (snapErr) {
         try {
-          process.kill(numericPid, 'SIGKILL');
+          await execFileAsync('taskkill', ['/PID', String(numericPid), '/F'], {
+            timeout: 5000,
+            windowsHide: true,
+          });
           return {
             killed: true,
-            method: 'node_sigkill_fallback',
+            method: 'win32_taskkill_single',
             result: 'partial',
             killedTree: false,
-            ownershipProof: 'pid_only_taskkill',
-            detail: msg,
+            ownershipProof: 'pid_only_fallback',
+            detail: snapErr?.message || '',
           };
-        } catch (innerErr) {
-          if (innerErr?.code === 'ESRCH') {
+        } catch (err) {
+          const msg = `${err?.stderr || ''} ${err?.stdout || ''} ${err?.message || ''}`.trim();
+          if (/not found|no running instance|не найден/i.test(msg)) {
             return {
               killed: true,
               method: 'already_exited',
@@ -276,14 +407,36 @@ export class ProcessSupervisor {
               detail: msg,
             };
           }
-          return {
-            killed: false,
-            method: 'win32_kill_failed',
-            result: 'failed',
-            killedTree: false,
-            ownershipProof: 'none',
-            detail: innerErr?.message || msg,
-          };
+          try {
+            process.kill(numericPid, 'SIGKILL');
+            return {
+              killed: true,
+              method: 'node_sigkill_fallback',
+              result: 'partial',
+              killedTree: false,
+              ownershipProof: 'pid_only_fallback',
+              detail: msg,
+            };
+          } catch (innerErr) {
+            if (innerErr?.code === 'ESRCH') {
+              return {
+                killed: true,
+                method: 'already_exited',
+                result: 'already_exited',
+                killedTree: false,
+                ownershipProof: 'none',
+                detail: msg,
+              };
+            }
+            return {
+              killed: false,
+              method: 'win32_kill_failed',
+              result: 'failed',
+              killedTree: false,
+              ownershipProof: 'none',
+              detail: innerErr?.message || msg,
+            };
+          }
         }
       }
     }
@@ -334,7 +487,7 @@ export class ProcessSupervisor {
     }
     let killResult = { killed: true, method: 'no_pid', result: 'already_exited', killedTree: false, ownershipProof: 'none' };
     if (rec.pid) {
-      killResult = await this.killPidTree(rec.pid);
+      killResult = await this.killPidTree(rec.pid, rec.bornMs ?? null);
       // A close event may have confirmed exit during the tree kill.
       if (!needsStop(rec)) {
         return {

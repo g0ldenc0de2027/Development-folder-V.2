@@ -10,8 +10,25 @@ import {
   sanitizeDfStudioToolArgs,
 } from '../core/df-studio-mcp-catalog.mjs';
 import { buildProjectEvidenceReadModel } from '../core/evidence-read-model.mjs';
-import { resolvePwshExecutable } from '../core/process-supervisor.mjs';
-import { redactSecrets } from '../core/redaction.mjs';
+import {
+  buildAgyAcpSpawnSpec,
+  evaluateAcpPermissionRequest,
+} from '../core/agy-acp-policy.mjs';
+import {
+  buildKeyedDenylistHashes,
+  diffRotatedSecrets,
+  evaluateCoverageClosureGate,
+  lintStrictSkillYamlFrontmatter,
+  scanTextWithKeyedDenylist,
+} from '../core/leak-guard-policy.mjs';
+import { buildOrphanWatchdogSpec, resolvePwshExecutable } from '../core/process-supervisor.mjs';
+import {
+  redactSecrets,
+  sanitizeGitRemote,
+  scanZeroEchoPrivacy,
+  validateTelemetryPayloadTier,
+} from '../core/redaction.mjs';
+import { computeProjectStateKey, matchSubagentPatternSafe } from '../core/win-safe-io.mjs';
 
 const execFileAsync = promisify(execFile);
 const MCP_MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
@@ -236,12 +253,24 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
           properties: {
             check: {
               type: 'string',
-              enum: ['spec_lint', 'spec_converge', 'deps_audit', 'deps_sbom', 'task_audit', 'run_quality_gate'],
+              enum: ['spec_lint', 'spec_converge', 'deps_audit', 'deps_sbom', 'task_audit', 'run_quality_gate', 'security_wave3_audit'],
             },
             targetId: { type: 'string' },
-            tier: { type: 'string', enum: ['C1', 'C2', 'C3'] },
+            tier: { type: 'string', enum: ['C1', 'C2', 'C3', 'A', 'R'] },
             strict: { type: 'boolean' },
             scanVulnerabilities: { type: 'boolean' },
+            payload: {},
+            consentGranted: { type: 'boolean' },
+            gitRemoteUrl: { type: 'string', maxLength: 512 },
+            frontmatter: { type: 'string', maxLength: 16000 },
+            coverageChecks: { type: 'array', maxItems: 100 },
+            acpRequest: { type: 'object' },
+            pattern: { type: 'string', maxLength: 256 },
+            sampleText: { type: 'string', maxLength: 8000 },
+            denylistTerms: { type: 'array', maxItems: 200 },
+            hmacKey: { type: 'string', maxLength: 256 },
+            prevSecrets: { type: 'array', maxItems: 200 },
+            nextSecrets: { type: 'array', maxItems: 200 },
           },
           required: ['check'],
         },
@@ -251,6 +280,69 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
           const check = String(args?.check || '');
           const targets = await discoverWorkspaceTargets(roots);
           const targetPath = resolveTargetPathById(targets, args?.targetId, roots.v2Root);
+
+          if (check === 'security_wave3_audit') {
+            const privacy = args?.payload !== undefined
+              ? scanZeroEchoPrivacy(args.payload)
+              : null;
+            const telemetry = (args?.payload !== undefined && (args?.tier === 'A' || args?.tier === 'R'))
+              ? validateTelemetryPayloadTier({
+                payload: args.payload,
+                tier: args.tier,
+                consentGranted: Boolean(args?.consentGranted),
+              })
+              : null;
+            const sanitizedRemote = args?.gitRemoteUrl ? sanitizeGitRemote(args.gitRemoteUrl) : '';
+            const yamlLint = args?.frontmatter ? lintStrictSkillYamlFrontmatter(args.frontmatter) : null;
+            const closure = Array.isArray(args?.coverageChecks)
+              ? evaluateCoverageClosureGate(args.coverageChecks)
+              : null;
+            const acpDecision = args?.acpRequest
+              ? evaluateAcpPermissionRequest({
+                ...args.acpRequest,
+                allowedRoot: args.acpRequest.allowedRoot || targetPath,
+              })
+              : null;
+            const regexCheck = args?.pattern
+              ? matchSubagentPatternSafe(args.pattern, args?.sampleText || '')
+              : null;
+            let leakScan = null;
+            if (Array.isArray(args?.denylistTerms) && args?.hmacKey) {
+              const built = buildKeyedDenylistHashes(args.denylistTerms, args.hmacKey);
+              leakScan = built.ok
+                ? scanTextWithKeyedDenylist(String(args?.sampleText || ''), {
+                  hashedDenylist: built.hashes,
+                  key: args.hmacKey,
+                })
+                : built;
+            }
+            const leakGuardCliScript = path.join(roots?.v2Root || targetPath, 'scripts', 'verify-staged-leak-guard.mjs');
+            const leakGuardCliAvailable = fsSync.existsSync(leakGuardCliScript);
+            const rotatedDiff = (Array.isArray(args?.prevSecrets) || Array.isArray(args?.nextSecrets)) && args?.hmacKey
+              ? diffRotatedSecrets({
+                prevEntries: args.prevSecrets || [],
+                nextEntries: args.nextSecrets || [],
+                hmacKey: args.hmacKey,
+              })
+              : null;
+            return {
+              ok: true,
+              check,
+              projectStateKey: computeProjectStateKey(targetPath),
+              acpSpawnSpec: buildAgyAcpSpawnSpec({ disableTelemetry: true }),
+              watchdogSpec: buildOrphanWatchdogSpec({ parentPid: process.pid, targetPid: process.pid, bornMs: Date.now() }),
+              leakGuardCliAvailable,
+              privacy,
+              telemetry,
+              sanitizedRemote,
+              yamlLint,
+              closure,
+              acpDecision,
+              regexCheck,
+              leakScan,
+              rotatedDiff,
+            };
+          }
 
           if (check === 'run_quality_gate') {
             if (!roots.v2Root) throw new Error('V2_ROOT_NOT_CONFIGURED');
