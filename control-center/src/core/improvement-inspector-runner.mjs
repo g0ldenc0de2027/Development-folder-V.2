@@ -125,25 +125,47 @@ function cleanChildEnv() {
   return env;
 }
 
+function safeWorkBuddyModel(model) {
+  const m = String(model || '').trim();
+  const lower = m.toLowerCase();
+  if (!m || lower === 'hy4.1-flash-paid' || lower === 'hy4flash' || lower.includes('paid')) {
+    return 'hy4.1-flash';
+  }
+  return m;
+}
+
 export function buildInspectorInvocation(inspector, prompt, { cwd = '', pluginRoot = '' } = {}) {
   switch (inspector.id) {
     case 'workbuddy':
       return {
         cmd: 'codebuddy',
-        args: ['-p', '--model', inspector.model, '--tools', '', '--max-turns', '1', '--output-format', 'text', prompt],
+        args: [
+          '-p', '--no-session-persistence', '--strict-mcp-config',
+          '--model', safeWorkBuddyModel(inspector.model),
+          '--tools', '', '--max-turns', '1', '--output-format', 'text', prompt,
+        ],
         stdin: '',
         closeStdin: true,
       };
     case 'mimo':
       return {
         cmd: 'mimo',
-        args: ['run', '-m', inspector.model, '--agent', 'plan', '--format', 'json', prompt],
+        args: [
+          'run', '--pure', '-m', inspector.model, '--agent', 'plan', '--format', 'json',
+          ...(cwd ? ['--dir', cwd] : []),
+          prompt,
+        ],
         stdin: '',
         closeStdin: true,
         loopGuard: { maxSteps: 8, maxSameToolLoop: 4, forbidSubagentSpawn: true },
       };
     case 'deepseek':
-      return { cmd: 'dsh', args: ['--profile', 'headless', '--permission-mode', 'read-only', '--approval-policy', 'never', '--json', prompt], stdin: '' };
+      return {
+        cmd: 'dsh',
+        args: ['--profile', 'headless', '--permission-mode', 'read-only', '--approval-policy', 'never', '--json', '-'],
+        stdin: prompt,
+        closeStdin: true,
+      };
     case 'kimi':
       return { cmd: 'kimi', args: ['-m', inspector.model, '-p', prompt, '--output-format', 'text'], stdin: '' };
     case 'codex':
@@ -169,12 +191,13 @@ export function buildInspectorInvocation(inspector, prompt, { cwd = '', pluginRo
       return {
         cmd: 'qodercli',
         args: [
-          '-p', '--no-session-persistence', '-m', inspector.model,
-          '--reasoning-effort', 'max', '--permission-mode', 'dont_ask',
+          '-p', '--no-session-persistence', '--strict-mcp-config', '-m', inspector.model,
+          '--reasoning-effort', 'low', '--permission-mode', 'dont_ask',
           '--disallowed-tools', 'Edit,Write,Bash', '--tools', '',
           '-o', 'json', prompt,
         ],
         stdin: '',
+        closeStdin: true,
       };
     default:
       return null;
@@ -317,14 +340,22 @@ function createNdjsonLoopGuard(loopGuard) {
   };
 }
 
-export function buildAuditShardInvocation(inspector, prompt, { cwd = '', pluginRoot = '', maxTurns = 8 } = {}) {
+export function buildAuditShardInvocation(inspector, prompt, { cwd = '', pluginRoot = '', maxTurns = 8, reasoningEffort = 'medium' } = {}) {
   const safeTurns = Math.max(2, Math.min(20, Math.round(Number(maxTurns) || 8)));
+  const safeEffort = ['low', 'medium', 'high', 'xhigh', 'max'].includes(String(reasoningEffort || '').toLowerCase())
+    ? String(reasoningEffort).toLowerCase()
+    : 'medium';
   const idleTimeoutMs = 90000;
   switch (inspector?.id) {
     case 'workbuddy':
       return {
         cmd: 'codebuddy',
-        args: ['-p', '--model', inspector.model, '--max-turns', String(safeTurns), '--output-format', 'stream-json', prompt],
+        args: [
+          '-p', '--no-session-persistence', '--strict-mcp-config',
+          '--model', safeWorkBuddyModel(inspector.model),
+          '--disallowedTools', 'Edit,Write,Bash',
+          '--max-turns', String(safeTurns), '--output-format', 'stream-json', prompt,
+        ],
         stdin: '',
         closeStdin: true,
         idleTimeoutMs,
@@ -332,7 +363,11 @@ export function buildAuditShardInvocation(inspector, prompt, { cwd = '', pluginR
     case 'mimo':
       return {
         cmd: 'mimo',
-        args: ['run', '-m', inspector.model, '--agent', 'plan', '--format', 'json', prompt],
+        args: [
+          'run', '--pure', '-m', inspector.model, '--agent', 'plan', '--format', 'json',
+          ...(cwd ? ['--dir', cwd] : []),
+          prompt,
+        ],
         stdin: '',
         closeStdin: true,
         idleTimeoutMs,
@@ -381,8 +416,8 @@ export function buildAuditShardInvocation(inspector, prompt, { cwd = '', pluginR
       return {
         cmd: 'qodercli',
         args: [
-          '-p', '--no-session-persistence', '-m', inspector.model,
-          '--reasoning-effort', 'max', '--permission-mode', 'dont_ask',
+          '-p', '--no-session-persistence', '--strict-mcp-config', '-m', inspector.model,
+          '--reasoning-effort', safeEffort, '--permission-mode', 'dont_ask',
           '--disallowed-tools', 'Edit,Write,Bash', '-w', cwd || process.cwd(), '-o', 'json', prompt,
         ],
         stdin: '',
@@ -518,33 +553,39 @@ function runWithStdin(cmd, args, { stdin = '', cwd = '', timeoutMs = DEFAULT_INS
 
 export async function defaultCliExecutor(inv, { cwd = '', timeoutMs = DEFAULT_INSPECTOR_TIMEOUT_MS, onProgress = null } = {}) {
   const resolved = resolveWindowsCliInvocation(inv.cmd, inv.args);
-  if (inv.closeStdin || inv.stdin || inv.loopGuard || inv.idleTimeoutMs || process.platform === 'win32') {
-    return runWithStdin(resolved.cmd, resolved.args, {
-      stdin: inv.stdin || '',
-      cwd,
-      timeoutMs,
-      idleTimeoutMs: Number(inv.idleTimeoutMs) || 0,
-      loopGuard: inv.loopGuard || null,
-      onProgress,
-    });
-  }
+  const isMimo = String(inv?.cmd || '').toLowerCase() === 'mimo'
+    || /mimo(?:\.exe)?$/i.test(path.basename(String(resolved.cmd || '')));
   try {
-    const res = await execFileAsync(resolved.cmd, resolved.args, {
-      cwd: cwd || undefined,
-      env: cleanChildEnv(),
-      windowsHide: true,
-      shell: false,
-      timeout: timeoutMs,
-      maxBuffer: 1024 * 1024,
-    });
-    return { ok: true, stdout: res.stdout || '', stderr: res.stderr || '', exitCode: 0 };
-  } catch (err) {
-    return {
-      ok: false,
-      stdout: String(err?.stdout || ''),
-      stderr: String(err?.stderr || err?.message || 'CLI_ERROR'),
-      exitCode: typeof err?.code === 'number' ? err.code : 1,
-    };
+    if (inv.closeStdin || inv.stdin || inv.loopGuard || inv.idleTimeoutMs || process.platform === 'win32') {
+      return await runWithStdin(resolved.cmd, resolved.args, {
+        stdin: inv.stdin || '',
+        cwd,
+        timeoutMs,
+        idleTimeoutMs: Number(inv.idleTimeoutMs) || 0,
+        loopGuard: inv.loopGuard || null,
+        onProgress,
+      });
+    }
+    try {
+      const res = await execFileAsync(resolved.cmd, resolved.args, {
+        cwd: cwd || undefined,
+        env: cleanChildEnv(),
+        windowsHide: true,
+        shell: false,
+        timeout: timeoutMs,
+        maxBuffer: 1024 * 1024,
+      });
+      return { ok: true, stdout: res.stdout || '', stderr: res.stderr || '', exitCode: 0 };
+    } catch (err) {
+      return {
+        ok: false,
+        stdout: String(err?.stdout || ''),
+        stderr: String(err?.stderr || err?.message || 'CLI_ERROR'),
+        exitCode: typeof err?.code === 'number' ? err.code : 1,
+      };
+    }
+  } finally {
+    if (isMimo && cwd) cleanupMimoResidue(cwd);
   }
 }
 

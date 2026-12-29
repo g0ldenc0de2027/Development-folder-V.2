@@ -672,3 +672,29 @@ test('T-563: MiMo invocation sets loopGuard & defaultCliExecutor kills runaway N
   assert.equal(fleetRes.ok, false);
   assert.equal(fleetRes.errorCode, 'CLI_LOOP_GUARD');
 });
+
+test('T-582: ported fleet hotfixes enforce free WorkBuddy model, hardened CLI flags, and fleet-run --help', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const wbInv = buildInspectorInvocation({ id: 'workbuddy', model: 'hy4.1-flash-paid' }, 'audit');
+  const modelIdx = wbInv.args.indexOf('--model');
+  assert.equal(wbInv.args[modelIdx + 1], 'hy4.1-flash');
+  assert.ok(wbInv.args.includes('--strict-mcp-config'));
+  assert.ok(wbInv.args.includes('--no-session-persistence'));
+
+  const mimoInv = buildInspectorInvocation({ id: 'mimo', model: 'xiaomi/mimo-v2.6-flash' }, 'audit', { cwd: 'C:\\demo' });
+  assert.ok(mimoInv.args.includes('--pure'));
+  assert.ok(mimoInv.args.includes('--dir'));
+
+  const dshInv = buildInspectorInvocation({ id: 'deepseek', model: 'deepseek-flash' }, 'audit-prompt');
+  assert.equal(dshInv.args.at(-1), '-');
+  assert.equal(dshInv.stdin, 'audit-prompt');
+  assert.equal(dshInv.closeStdin, true);
+
+  const qoderInv = buildInspectorInvocation({ id: 'qoder', model: 'MiniMax-M4' }, 'audit');
+  assert.ok(qoderInv.args.includes('--strict-mcp-config'));
+  assert.equal(qoderInv.closeStdin, true);
+
+  const { fileURLToPath } = await import('node:url');
+  const helpOut = execFileSync(process.execPath, [fileURLToPath(new URL('../scripts/fleet-run.mjs', import.meta.url)), '--help'], { encoding: 'utf8' });
+  assert.match(helpOut, /strictly hy4\.1-flash free/);
+});

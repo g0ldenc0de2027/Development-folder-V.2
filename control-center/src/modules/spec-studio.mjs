@@ -312,6 +312,7 @@ async function buildSnapshot(projectDir, ctx) {
     boundaries,
     worktree,
     traceability,
+    trapCoverage: evaluateTrapCoverageB01B12(specText, answers),
     reconItems,
     interview,
     estimate,
@@ -330,6 +331,7 @@ export function createSpecStudioModule() {
         description: 'Manages Spec Studio Wave 1 with 3 presets, 6 ON/OFF boosters, TAMAS quarantine, Spec Linter v2, dynamic boundaries, git worktree mismatch check, and Baseline Lock/CR.',
         authPolicy: (args) => {
           const a = String(args?.action || '');
+          if (a === 'import_radarscout_blueprint' && args?.persist === true) return 'authenticated-write';
           if (['get_state', 'estimate_session', 'lint_spec', 'detect_boundaries', 'check_worktree', 'import_radarscout_blueprint'].includes(a)) return 'public-read';
           if (['approve_g4', 'apply_cr'].includes(a)) return 'confirmed-write';
           return 'authenticated-write';
@@ -377,6 +379,7 @@ export function createSpecStudioModule() {
             },
             projectName: { type: 'string', maxLength: 120 },
             profile: { type: 'string', enum: ['Lite', 'Standard', 'Full'] },
+            persist: { type: 'boolean' },
           },
           required: ['action'],
         },
@@ -384,10 +387,40 @@ export function createSpecStudioModule() {
         async handler(args, ctx) {
           const action = String(args?.action || '');
           if (action === 'import_radarscout_blueprint') {
-            return importRadarScoutBlueprintToSpecDraft(args?.blueprint, {
+            const draft = importRadarScoutBlueprintToSpecDraft(args?.blueprint, {
               projectName: args?.projectName,
               profile: args?.profile || 'Standard',
             });
+            if (!draft.ok || args?.persist !== true) return draft;
+            const targetDir = args?.projectDir ? assertSafeLocalProjectDir(args.projectDir) : getActiveProjectDir(ctx);
+            if (!targetDir) {
+              return recoverable('PROJECT_NOT_SELECTED', 'Выберите папку проекта перед сохранением импортированного SPEC.md.');
+            }
+            const briefLines = [
+              `# BRIEF — ${draft.projectName}`,
+              '',
+              `WTP Stage: ${draft.wtpStage} · Источник: RadarScout (${draft.sourceFormat || 'blueprint'})`,
+              '',
+              ...draft.epistemicItems.map((it) => `- [${it.tag}] ${it.field}: ${it.text}`),
+              '',
+            ].join('\n');
+            const featureText = `${draft.gherkinStubs.map((g) => g.featureText).join('\n\n')}\n`;
+            await writeTextAtomic(resolveProjectRelFile(targetDir, 'spec/BRIEF.md'), briefLines);
+            await writeTextAtomic(resolveProjectRelFile(targetDir, 'spec/SPEC.md'), draft.specMarkdown.endsWith('\n') ? draft.specMarkdown : `${draft.specMarkdown}\n`);
+            await writeTextAtomic(resolveProjectRelFile(targetDir, 'spec/acceptance/radarscout-import.feature'), featureText);
+            const ir = compileSpecToIr(draft.specMarkdown, {
+              projectId: path.basename(targetDir).toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 48) || 'project',
+              profile: draft.profile,
+              acceptanceTexts: [featureText],
+            });
+            await writeJsonAtomic(resolveProjectRelFile(targetDir, 'spec/spec-ir.v1.json'), ir);
+            await ctx?.store?.appendOperatorAudit?.('spec_studio_import_radarscout', path.basename(targetDir), `format=${draft.sourceFormat || 'blueprint'};reqs=${draft.gherkinStubs.length};score=${draft.lint?.score ?? 0}`);
+            return {
+              ...draft,
+              persisted: true,
+              persistedFiles: ['spec/BRIEF.md', 'spec/SPEC.md', 'spec/acceptance/radarscout-import.feature', 'spec/spec-ir.v1.json'],
+              snapshot: await buildSnapshot(targetDir, ctx),
+            };
           }
           const explicitDir = args?.projectDir ? assertSafeLocalProjectDir(args.projectDir) : '';
           const projectDir = explicitDir || getActiveProjectDir(ctx);
@@ -794,6 +827,28 @@ export function createSpecStudioModule() {
           }
 
           return recoverable('UNSUPPORTED_ACTION', `Неизвестное действие Spec Studio: ${action}.`);
+        },
+      },
+      {
+        name: 'df_import_radarscout_blueprint',
+        title: 'Import RadarScout Blueprint to SPEC.md Draft (Read-Only)',
+        description: 'Converts a RadarScout df.radarscout-blueprint.v1, opportunity-card, or provenance.blueprint payload into a sanitized SPEC.md draft, tagged Gherkin stubs, oracle hints, Spec Linter v2 report, and honest B01-B12 trap coverage.',
+        authPolicy: () => 'public-read',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            blueprint: { type: 'object', additionalProperties: true },
+            projectName: { type: 'string', maxLength: 120 },
+            profile: { type: 'string', enum: ['Lite', 'Standard', 'Full'] },
+          },
+          required: ['blueprint'],
+        },
+        visibility: ['model', 'app'],
+        async handler(args) {
+          return importRadarScoutBlueprintToSpecDraft(args?.blueprint, {
+            projectName: args?.projectName,
+            profile: args?.profile || 'Standard',
+          });
         },
       },
       {

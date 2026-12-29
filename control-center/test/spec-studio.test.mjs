@@ -369,3 +369,110 @@ test('T-581 (ECO-4B): B01-B12 trap audit, RadarScout blueprint bridge, sanitizat
   assert.equal(liveRes.ok, true);
   assert.equal(liveRes.projectName, 'Billing Guard');
 });
+
+test('Dogfood remediation: multi-format adapter, zero [object Object], honest B01-B12, G4 pass, MCP tool, and UI', async (t) => {
+  // 1. Fail-closed on assembleBlueprintPack (summary is an object)
+  const packFail = importRadarScoutBlueprintToSpecDraft({
+    markdown: '# Pack',
+    summary: { sharedKbHits: 0, tournamentsCount: 0, atomsCount: 0, gemsCount: 0 },
+  });
+  assert.equal(packFail.ok, false);
+  assert.equal(packFail.error, 'INVALID_RADARSCOUT_BLUEPRINT');
+
+  // 2. Raw provenance.blueprint auto-normalization
+  const provBp = importRadarScoutBlueprintToSpecDraft({
+    icp: 'Backend Teams',
+    revenueModel: 'subscription',
+    mvpWedge: 'Idempotent webhook replay',
+    moat: 'Детерминированный UX (< 5 мин) + автотесты >=80%',
+  });
+  assert.equal(provBp.ok, true);
+  assert.equal(provBp.sourceFormat, 'provenance-blueprint');
+  assert.equal(provBp.specMarkdown.includes('[object Object]'), false);
+
+  // 3. Raw opportunity-card auto-normalization preserves mvpScope, falsifiers, sources
+  const rawCard = {
+    id: 'OPP-WH-1',
+    kind: 'opportunity-card',
+    title: 'Возможность ($): Сервис / ПО для "webhook replay"',
+    summary: 'Teams lose production webhooks silently.',
+    wtpStage: 'W1',
+    provenance: {
+      sources: ['https://news.ycombinator.com/item?id=47105306'],
+      blueprint: { revenueModel: 'subscription', mvpWedge: 'Dead-letter queue and replay API' },
+      commercial: {
+        mvpScope: {
+          mustHave: ['Хранить ошибки доставки с retry backoff и идемпотентным replay'],
+          outOfScope: ['Собственный биллинг с десятками тарифов'],
+        },
+        currencyBreakdown: { USD: [49] },
+      },
+      falsifiers: [{ code: 'NO_BUYER_COMMITMENT', status: 'WATCH', reason: 'Need W3+ pilot' }],
+    },
+  };
+  const cardRes = importRadarScoutBlueprintToSpecDraft(rawCard, { profile: 'Standard' });
+  assert.equal(cardRes.ok, true);
+  assert.equal(cardRes.sourceFormat, 'opportunity-card');
+  assert.equal(cardRes.profile, 'Standard', 'Out-of-Scope billing must not escalate Standard -> Full');
+  assert.equal(cardRes.lint.counts.BLOCKER, 0);
+  assert.equal(cardRes.lint.counts.ERROR, 0, JSON.stringify(cardRes.lint.findings));
+  assert.equal(cardRes.lint.gateEligible, true);
+  assert.ok(cardRes.gherkinStubs.every((g) => g.featureText.includes('@negative') && g.featureText.includes('@positive')));
+
+  // 4. Honest B01-B12: trivial empty blueprint does NOT inflate to 7/12
+  const emptyRes = importRadarScoutBlueprintToSpecDraft({ title: 'Minimal Empty Idea' });
+  assert.ok(emptyRes.trapCoverage.coveredCount <= 2, `expected <=2 traps on empty idea, got ${emptyRes.trapCoverage.coveredCount}: ${JSON.stringify(emptyRes.trapCoverage.traps.filter((x) => x.status === 'covered'))}`);
+
+  // 5. detectDynamicBoundaries skips H1 project title
+  const h1Bounds = detectDynamicBoundaries('# SPEC — WebhookGuard\nЧистый текст без коллбэков.');
+  assert.equal(h1Bounds.count, 0);
+
+  // 6. persist:true writes files, get_state returns trapCoverage, approve_g4 passes BL-0001
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-ss-dogfood-'));
+  t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
+  const mod = createSpecStudioModule();
+  const registry = createModuleRegistry([mod]);
+  const ctx = createMockCtx(tmpDir);
+
+  // Default-Deny: persist:true requires app token
+  await assert.rejects(
+    () => registry.invokeTool('app_spec_studio_action', { action: 'import_radarscout_blueprint', blueprint: rawCard, persist: true }, ctx),
+    /WRITE_ACTION_UNAUTHORIZED/,
+  );
+
+  const persisted = await registry.invokeTool('app_spec_studio_action', {
+    action: 'import_radarscout_blueprint',
+    blueprint: rawCard,
+    persist: true,
+    _appToken: ctx.sessionToken,
+  }, ctx);
+  assert.equal(persisted.ok, true);
+  assert.equal(persisted.persisted, true);
+  assert.equal(persisted.snapshot.trapCoverage.total, 12);
+
+  const g4 = await registry.invokeTool('app_spec_studio_action', {
+    action: 'approve_g4',
+    approver: 'dogfood',
+    confirmAction: true,
+    _appToken: ctx.sessionToken,
+  }, ctx);
+  assert.equal(g4.ok, true, JSON.stringify(g4));
+  assert.equal(g4.baselineId, 'BL-0001');
+
+  // 7. Model-callable read-only MCP tool df_import_radarscout_blueprint
+  const mcpTool = mod.tools.find((x) => x.name === 'df_import_radarscout_blueprint');
+  assert.ok(mcpTool);
+  assert.deepEqual(mcpTool.visibility, ['model', 'app']);
+  const mcpRes = await registry.invokeTool('df_import_radarscout_blueprint', { blueprint: rawCard }, ctx);
+  assert.equal(mcpRes.ok, true);
+  assert.equal(mcpRes.lint.gateEligible, true);
+
+  // 8. UI renders import control and live trapCoverage pills safely
+  const uiHtml = renderSpecStudioView({
+    summaries: { 'spec-studio': persisted.snapshot },
+  }, { specStudio: { subTab: 'intake' } });
+  assert.ok(uiHtml.includes('data-action="ss-import-radarscout"'));
+  assert.ok(uiHtml.includes('ss-radar-json'));
+  assert.equal(uiHtml.includes('style='), false);
+  assertAriaValid(uiHtml, 'spec-studio-dogfood-intake');
+});

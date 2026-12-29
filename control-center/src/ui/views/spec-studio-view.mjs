@@ -56,7 +56,15 @@ function renderIntakeTab(snap, ss) {
   const briefVal = ss.briefDraft !== undefined ? ss.briefDraft : (snap.briefText || '');
   const sourceKind = ss.sourceKind || 'brief';
   const interview = snap.interview || { mode: 'adaptive_batch', questions: [], assumptions: [] };
-  const trapStrip = `<div class="df-trap-strip" role="list" aria-label="Карта рисков B01–B12">${snap.traps.map((t) => `<span class="pill" role="listitem" title="${esc(t.label)}">${esc(t.id)} · ${esc(t.label)}</span>`).join('')}</div>`;
+  const trapCovById = new Map((Array.isArray(snap.trapCoverage?.traps) ? snap.trapCoverage.traps : []).map((t) => [t.id, t]));
+  const trapSummary = snap.trapCoverage ? `${snap.trapCoverage.coveredCount}/${snap.trapCoverage.total}` : '';
+  const trapStrip = `<div class="df-trap-strip" role="list" aria-label="Карта рисков B01–B12${trapSummary ? ` (${esc(trapSummary)})` : ''}">${snap.traps.map((t) => {
+    const cov = trapCovById.get(t.id);
+    const pillCls = cov ? (cov.status === 'covered' ? 'pill-ok' : 'pill-warn') : '';
+    const title = cov ? `${t.label} · ${cov.status} · ${cov.epistemicTag} (${cov.evidence})` : t.label;
+    return `<span class="pill ${pillCls}" role="listitem" title="${esc(title)}">${esc(t.id)} · ${esc(t.label)}</span>`;
+  }).join('')}</div>`;
+  const radarJsonVal = ss.radarBlueprintJson || '';
   const interviewHtml = interview.mode === 'lite_assumptions'
     ? `<div class="panel"><div class="panel-head"><div class="panel-title">Режим Lite — допущения по умолчанию (0 обязательных вопросов)</div></div><div class="panel-body df-stack-sm">${(interview.assumptions || []).map((a) => `<div class="sub-box df-between"><span><strong>${esc(a.id)}</strong> · ${esc(a.text)}</span><span class="pill pill-ok">Авто</span></div>`).join('')}</div></div>`
     : `<div class="panel"><div class="panel-head"><div class="panel-title">Адаптивное интервью (${(interview.questions || []).length})</div><span class="section-sub">Минимум кликов: рекомендованный вариант отмечен как «Авто».</span></div><div class="panel-body df-stack-sm">${(interview.questions || []).map((q) => {
@@ -74,6 +82,7 @@ function renderIntakeTab(snap, ss) {
     <div class="panel"><div class="panel-head"><div class="panel-title">Бриф, переписка или транскрипт</div><div class="df-row-gap df-wrap"><label class="sr-only" for="ss-source-kind">Источник</label><select class="select df-select-auto" id="ss-source-kind"><option value="brief" ${sourceKind === 'brief' ? 'selected' : ''}>Краткий бриф</option><option value="chat" ${sourceKind === 'chat' ? 'selected' : ''}>Переписка / чат</option><option value="transcript" ${sourceKind === 'transcript' ? 'selected' : ''}>Транскрипт созвона</option></select><label class="sr-only" for="ss-product-type">Тип продукта</label><select class="select df-select-auto" id="ss-product-type">${snap.productTypes.map((p) => `<option value="${esc(p.id)}" ${p.id === snap.config.productType ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></div></div>
     <div class="panel-body df-stack-sm"><label class="sr-only" for="ss-brief-input">Текст брифа или транскрипта</label><textarea class="input df-ss-textarea" id="ss-brief-input" rows="5" placeholder="Вставьте цель проекта, ключевой сценарий, ограничения или сырую переписку/транскрипт...">${esc(briefVal)}</textarea><div class="df-between df-wrap"><span class="section-sub">Триггеры риска (ПДн / 152-ФЗ, платежи, API) определяются автоматически по тексту.</span><div class="df-row-gap"><button type="button" class="btn btn-sm" data-action="ss-save-brief">Сохранить бриф</button><button type="button" class="btn btn-sm btn-primary" data-action="ss-generate-spec">${dfIcon('wand', { size: 12 })} Собрать SPEC.md</button></div></div></div></div>
     ${trapStrip}
+    <div class="panel"><div class="panel-head"><div class="panel-title">Импорт из RadarScout Pro</div><span class="section-sub">JSON формата df.radarscout-blueprint.v1, opportunity-card или provenance.blueprint</span></div><div class="panel-body df-stack-sm"><label class="sr-only" for="ss-radar-json">JSON blueprint из RadarScout</label><textarea class="input mono df-ss-textarea" id="ss-radar-json" rows="3" placeholder='{"schemaVersion":"df.radarscout-blueprint.v1","title":"...","pain":"...","wtpStage":"W3"}'>${esc(radarJsonVal)}</textarea><div class="df-between df-wrap"><span class="section-sub">Создаст spec/SPEC.md, @negative/@positive Gherkin, IR и обновит карту B01–B12.</span><button type="button" class="btn btn-sm" data-action="ss-import-radarscout">${dfIcon('download', { size: 12 })} Импорт из RadarScout</button></div></div></div>
     ${interviewHtml}
   </div>`;
 }
@@ -224,6 +233,7 @@ function snapshotInputs(state) {
   const ct = read('ss-cr-title'); if (ct !== undefined) state.specStudio.crTitle = ct;
   const cd = read('ss-cr-desc'); if (cd !== undefined) state.specStudio.crDesc = cd;
   const cg = read('ss-cr-targets'); if (cg !== undefined) state.specStudio.crTargets = cg;
+  const rj = read('ss-radar-json'); if (rj !== undefined) state.specStudio.radarBlueprintJson = rj;
 }
 
 function applyResSnapshot(state, res) {
@@ -328,6 +338,32 @@ export async function handleSpecStudioAction(action, btn, deps = {}) {
     applyResSnapshot(state, res);
     render?.();
     addToast?.(res?.ok ? 'Статус находки обновлён' : (res?.guidance || 'Ошибка'), res?.ok ? 'ok' : 'err');
+    return true;
+  }
+
+  if (action === 'ss-import-radarscout') {
+    const rawJson = String(state.specStudio.radarBlueprintJson || '').trim();
+    if (!rawJson) {
+      addToast?.('Вставьте JSON blueprint из RadarScout Pro', 'warn');
+      return true;
+    }
+    let blueprint = null;
+    try {
+      blueprint = JSON.parse(rawJson);
+    } catch {
+      addToast?.('Некорректный JSON blueprint из RadarScout', 'err');
+      return true;
+    }
+    const res = await call({ action: 'import_radarscout_blueprint', blueprint, persist: true });
+    if (res?.ok) {
+      applyResSnapshot(state, res);
+      if (res.specMarkdown) state.specStudio.specDraft = res.specMarkdown;
+      state.specStudio.subTab = 'spec';
+      addToast?.(`Импортировано: ${res.projectName} · Linter ${res.lint?.score ?? 0}/${res.lint?.minScore ?? 90} · B01–B12 ${res.trapCoverage?.coveredCount ?? 0}/12`, res.lint?.gateEligible ? 'ok' : 'warn');
+    } else {
+      addToast?.(res?.guidance || res?.error || 'Не удалось импортировать blueprint из RadarScout', 'err');
+    }
+    render?.();
     return true;
   }
 
