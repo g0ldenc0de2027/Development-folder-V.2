@@ -1280,3 +1280,17 @@ test('T-556: checkCssTokenReferences enforces --df token integrity in src/ui/sty
   assert.equal(synthetic.ok, false);
   assert.ok(synthetic.missingTokens.includes('--df-nonexistent-token'));
 });
+
+test('T-585: design-system CLI isEntrypoint guards verify argv[1] basename for esbuild bundles', async () => {
+  const dsDir = path.join(CC_ROOT, 'design-system');
+  const entries = (await fs.readdir(dsDir)).filter((name) => name.endsWith('.mjs')).sort();
+  let guardedCount = 0;
+  for (const name of entries) {
+    const src = await fs.readFile(path.join(dsDir, name), 'utf8');
+    if (!src.includes('isEntrypoint') || !src.includes('process.argv[1]')) continue;
+    guardedCount += 1;
+    const expected = `path.basename(process.argv[1]).toLowerCase() === '${name.toLowerCase()}'`;
+    assert.ok(src.includes(expected), `${name} must guard isEntrypoint with ${expected}`);
+  }
+  assert.ok(guardedCount >= 10, `Expected >= 10 guarded design-system CLI modules, got ${guardedCount}`);
+});
