@@ -230,9 +230,11 @@ export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
     return 'authenticated-write';
   },
   app_workspace_action: (args) => {
-    if (args?.action === 'pick_folder' || args?.action === 'inspect_folder') return 'public-read';
-    if (args?.action === 'create_project' && args?.dryRun === true) return 'public-read';
-    if (args?.action === 'create_project') return 'confirmed-write';
+    const a = args?.action;
+    if (a === 'pick_folder' || a === 'inspect_folder' || a === 'wizard_preflight' || a === 'wizard_recommend') return 'public-read';
+    if (a === 'wizard_draft_load') return 'authenticated-read';
+    if (a === 'create_project' && args?.dryRun === true) return 'public-read';
+    if (a === 'create_project') return 'confirmed-write';
     return 'authenticated-write';
   },
   app_ai_dialog_action: (args) => {

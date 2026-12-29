@@ -1,0 +1,25 @@
+{
+  "schema_id": "design.uispec.v1",
+  "project_id": "df-project-wizard",
+  "direction_lock_id": "dna-lock-df-project-wizard",
+  "archetype": "industrial-precision",
+  "rights_status": "local-svg",
+  "locales": ["ru", "en", "ar"],
+  "declared_states": ["default", "loading", "empty", "error", "focus-visible", "disabled", "success"],
+  "routes": [
+    {
+      "id": "create-project-wizard",
+      "path": "/create-project",
+      "nav_depth": 2,
+      "card_nesting_depth": 2,
+      "zones": [
+        {
+          "zone_id": "wizard-stepper-and-workspace",
+          "primary_cta_count": 1,
+          "primary_cta_label": "Создать и открыть проект",
+          "components": ["primary-button"]
+        }
+      ]
+    }
+  ]
+}
