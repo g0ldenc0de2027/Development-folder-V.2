@@ -6,6 +6,7 @@ import {
   computeFindingFingerprint,
   computeTribunalVerdict,
   IMPROVEMENT_STATUSES,
+  inferProjectAttribution,
   KB_TIERS,
   TRIBUNAL_VERDICTS,
   normalizeCategory,
@@ -618,13 +619,19 @@ export class ImprovementJournalStore {
   upsertFinding(input = {}) {
     return this.#mutate(() => {
       const now = new Date().toISOString();
-      const projectId = normalizeTextField(input.projectId || 'v2:main', 120) || 'v2:main';
-      const projectName = normalizeTextField(input.projectName || projectId, 160) || projectId;
       const title = normalizeTextField(input.title, 240);
       if (!title) throw new Error('IMPROVEMENT_TITLE_REQUIRED');
       const description = normalizeTextField(input.description || title, 4000);
       const filePaths = (Array.isArray(input.filePaths) ? input.filePaths : [])
         .map((f) => String(f || '').trim().slice(0, 300)).filter(Boolean).slice(0, 20);
+      const attributed = inferProjectAttribution({
+        projectId: input.projectId,
+        projectName: input.projectName,
+        title,
+        filePaths,
+      });
+      const projectId = attributed.projectId;
+      const projectName = attributed.projectName;
       const sourceKind = normalizeTextField(input.sourceKind || 'manual', 48) || 'manual';
       const finderVendor = normalizeVendor(input.finderVendor || 'unknown');
       const finderModel = normalizeTextField(input.finderModel || '', 120);

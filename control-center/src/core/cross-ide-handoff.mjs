@@ -881,3 +881,112 @@ export function createCrossIdeHandoffSession() {
     },
   };
 }
+
+const SKETCH_DECISION_RE = /\b(?:decision|adr|approved|agreed|merged|fixed|решен|утвержд|смерж|исправ|принят)\b/i;
+const SKETCH_ERROR_RE = /\b(?:error|fail(?:ed)?|exception|enoent|exit\s*[=:]\s*[1-9]|p0|p1|crash|ошибк|сбой|упал)\b/i;
+const SKETCH_FILE_RE = /[A-Za-z0-9_.-]+\.(?:mjs|js|ts|ps1|json|md|py|sqlite)\b/i;
+
+/**
+ * Deterministic budgeted session sketch digest (Wave 1 / T-586; IMP-0207).
+ * Always preserves anchor turns: first user, last assistant, and last user (if distinct).
+ * Pure browser + Node ESM compatible (zero node:* imports).
+ */
+export function buildSessionSketchDigest(turns = [], { maxChars = 4000 } = {}) {
+  const safeMax = Math.max(200, Math.min(32000, Math.floor(Number(maxChars) || 4000)));
+  const normalized = (Array.isArray(turns) ? turns : [])
+    .map((t, idx) => ({
+      idx,
+      role: String(t?.role || 'user').toLowerCase() === 'assistant' ? 'assistant' : 'user',
+      text: String(t?.text ?? t?.content ?? '').replace(/\r\n/g, '\n').trim(),
+    }))
+    .filter((t) => t.text.length > 0);
+
+  if (normalized.length === 0) {
+    return {
+      schemaVersion: 1,
+      totalTurns: 0,
+      includedTurns: 0,
+      omittedCount: 0,
+      charCount: 0,
+      maxChars: safeMax,
+      text: '',
+      anchors: { firstUserIdx: -1, lastUserIdx: -1, lastAssistantIdx: -1 },
+    };
+  }
+
+  let firstUserIdx = -1;
+  let lastUserIdx = -1;
+  let lastAssistantIdx = -1;
+  for (let i = 0; i < normalized.length; i += 1) {
+    if (normalized[i].role === 'user') {
+      if (firstUserIdx < 0) firstUserIdx = i;
+      lastUserIdx = i;
+    } else {
+      lastAssistantIdx = i;
+    }
+  }
+
+  const anchorSet = new Set();
+  if (firstUserIdx >= 0) anchorSet.add(firstUserIdx);
+  if (lastAssistantIdx >= 0) anchorSet.add(lastAssistantIdx);
+  if (lastUserIdx >= 0) anchorSet.add(lastUserIdx);
+
+  const scoreTurn = (t, i) => {
+    if (anchorSet.has(i)) return 1000 - i;
+    let s = 0;
+    if (SKETCH_ERROR_RE.test(t.text)) s += 40;
+    if (SKETCH_DECISION_RE.test(t.text)) s += 35;
+    if (SKETCH_FILE_RE.test(t.text)) s += 15;
+    if (t.role === 'user') s += 5;
+    return s;
+  };
+
+  const candidates = normalized.map((t, i) => ({
+    i,
+    role: t.role,
+    text: t.text,
+    anchor: anchorSet.has(i),
+    score: scoreTurn(t, i),
+  }));
+  const ranked = [...candidates].sort((a, b) => (
+    (b.anchor ? 1 : 0) - (a.anchor ? 1 : 0)
+    || b.score - a.score
+    || a.i - b.i
+  ));
+
+  const formatLine = (c, limit) => {
+    const body = c.text.replace(/\s+/g, ' ');
+    const clipped = body.length <= limit ? body : (body.slice(0, Math.max(20, limit - 1)) + '…');
+    return `[#${c.i + 1} ${c.role}] ${clipped}`;
+  };
+
+  const chosen = new Map();
+  let used = 0;
+  const anchorBudget = Math.floor(safeMax / Math.max(1, anchorSet.size));
+  for (const c of ranked) {
+    const perTurnCap = c.anchor ? Math.max(120, Math.min(anchorBudget - 2, 1200)) : 320;
+    const line = formatLine(c, perTurnCap);
+    const sep = chosen.size > 0 ? 1 : 0;
+    if (used + sep + line.length <= safeMax) {
+      chosen.set(c.i, line);
+      used += sep + line.length;
+    } else if (c.anchor && used + sep + 48 <= safeMax) {
+      const tighter = formatLine(c, safeMax - used - sep - 16);
+      chosen.set(c.i, tighter);
+      used += sep + tighter.length;
+    }
+  }
+
+  const orderedLines = [...chosen.keys()].sort((a, b) => a - b).map((idx) => chosen.get(idx));
+  const text = orderedLines.join('\n');
+  return {
+    schemaVersion: 1,
+    totalTurns: normalized.length,
+    includedTurns: chosen.size,
+    omittedCount: Math.max(0, normalized.length - chosen.size),
+    charCount: text.length,
+    maxChars: safeMax,
+    text,
+    anchors: { firstUserIdx, lastUserIdx, lastAssistantIdx },
+  };
+}

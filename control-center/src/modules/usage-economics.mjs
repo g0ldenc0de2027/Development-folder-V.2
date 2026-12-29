@@ -13,6 +13,7 @@ import { collectFleetContextXray, collectLiveContextXray } from '../core/context
 import { collectAllTelemetry, resolvePricingRate } from '../core/telemetry-collector.mjs';
 import { readAutoCalibrateSummary } from '../core/auto-calibrate-telemetry.mjs';
 import { readTokenCraftGuardConfig, readTokenCraftSummary, writeTokenCraftGuardConfig } from '../core/token-craft-telemetry.mjs';
+import { readUsageReceiptsDir } from '../core/usage-receipts.mjs';
 import {
   collectTokenWatchSnapshot,
   readTokenWatchConfig,
@@ -1126,6 +1127,8 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
           message: 'Часовой лимит может быть свободным, но недельный почти исчерпан — подготовьте замену.',
         });
       }
+
+      snap.usageReceipts = readUsageReceiptsDir(ctx?.roots?.dataDir || '');
 
       return {
         descriptor: {

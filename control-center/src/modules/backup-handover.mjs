@@ -11,6 +11,7 @@ import {
   writeBackupsDirToWorkspaceRoots,
 } from '../core/backup-folder.mjs';
 import { readJsonSafe, writeJsonAtomic } from '../core/config-store.mjs';
+import { buildSessionSketchDigest } from '../core/cross-ide-handoff.mjs';
 import { createWorktreeSourceReader } from '../core/cross-ide-worktree-reader.mjs';
 import { discoverWorkspaceTargets, inspectBackupsFolder, resolveTargetPathById, runDfCli } from '../core/df-runner.mjs';
 import { resolveScopedPath } from '../core/redaction.mjs';
@@ -336,7 +337,15 @@ export function createBackupHandoverModule() {
             try {
               const cliArgs = ['handover', '-ProjectRoot', targetPath, '-OutDir', previewOut, '-DryRun', '-Json'];
               const res = await runDfCli(roots, cliArgs, { timeoutMs: 25000, backupsDir: effective.dir });
-              lastBackupResult = { action, timestampUtc: new Date().toISOString(), ...res };
+              const sessionSketchDigest = Array.isArray(args?.turns)
+                ? buildSessionSketchDigest(args.turns, { maxChars: Number(args?.maxChars) || 4000 })
+                : null;
+              lastBackupResult = {
+                action,
+                timestampUtc: new Date().toISOString(),
+                ...res,
+                ...(sessionSketchDigest ? { sessionSketchDigest } : {}),
+              };
               await store.appendOperatorAudit('handover_dryrun', String(args?.targetId || 'v2:main'), `ok=${res.ok}`);
               return lastBackupResult;
             } finally {
