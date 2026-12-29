@@ -290,5 +290,7 @@ function main() {
   console.log(JSON.stringify(res, null, 2));
 }
 
-const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+const isEntrypoint = Boolean(process.argv[1])
+  && path.basename(process.argv[1]).toLowerCase() === 'synthesizer.mjs'
+  && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isEntrypoint) main();

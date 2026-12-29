@@ -293,5 +293,7 @@ function main() {
   process.exit(report.pass ? 0 : 1);
 }
 
-const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+const isEntrypoint = Boolean(process.argv[1])
+  && path.basename(process.argv[1]).toLowerCase() === 'validate.mjs'
+  && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isEntrypoint) main();
