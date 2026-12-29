@@ -922,7 +922,80 @@ test('T-544: Ctrl+K shortcuts, MiMo Gateway panel, and Desktop host ↔ Minimal 
   for (const blockedKind of ['open-code-graph', 'open-mcp-installer', 'open-improvement-journal', 'run-nightly-audit', 'run-shelfware-audit', 'open-create-project', 'open-spec-studio', 'open-workspace-modal', 'open-backup-folder-modal', 'open-commercial-ideas', 'open-ds-quick']) {
     assert.equal(dCmd.some((it) => it.kind === blockedKind), false, `Desktop Ctrl+K leaked unsupported action: ${blockedKind}`);
   }
+  const liveDesktopDash = {
+    ...desktopDash,
+    hostCapabilities: { ...desktopDash.hostCapabilities, hasWorkspacePicker: true, hasLocalKb: true },
+  };
+  assert.ok(renderModeHeaderControls(liveDesktopDash, { viewMode: 'minimal' }).includes('data-action="open-workspace-modal"'));
+  assert.ok(renderModeHeaderControls(liveDesktopDash, { viewMode: 'minimal' }).includes('Desktop · Live'));
+  assert.ok(renderMinimalWorkspace(liveDesktopDash, { viewMode: 'minimal', minimalTab: 'projects' }).includes('data-action="open-workspace-modal"'));
+  assert.equal(buildCommandPaletteItems(liveDesktopDash, '').some((it) => it.kind === 'open-workspace-modal'), true);
+
+  const fullDesktopDash = {
+    ...desktopDash,
+    hostCapabilities: {
+      ...desktopDash.hostCapabilities,
+      fullControlCenter: true,
+      hasWorkspacePicker: true,
+      hasLocalKb: true,
+      supportedMinimalTabs: ['fleet', 'chat', 'today', 'todo', 'projects', 'create-project', 'spec-studio', 'improvements', 'review'],
+    },
+  };
+  const fHdr = renderModeHeaderControls(fullDesktopDash, { viewMode: 'minimal' });
+  assert.ok(fHdr.includes('Desktop · Full'));
+  for (const act of ['probe-fleet', 'open-workspace-modal', 'open-create-project', 'open-spec-studio', 'open-ds-quick']) {
+    assert.ok(fHdr.includes(`data-action="${act}"`), `Full Desktop header missing ${act}`);
+  }
+  const fMin = renderMinimalWorkspace(fullDesktopDash, { viewMode: 'minimal', minimalTab: 'today' });
+  for (const tabId of ['fleet', 'chat', 'today', 'todo', 'projects', 'create-project', 'spec-studio', 'improvements', 'review']) {
+    assert.ok(fMin.includes(`data-tab="${tabId}"`), `Full Desktop minimal missing tab ${tabId}`);
+  }
+  const fCmd = buildCommandPaletteItems(fullDesktopDash, '');
+  for (const allowedKind of ['open-code-graph', 'open-mcp-installer', 'open-improvement-journal', 'run-nightly-audit']) {
+    assert.equal(fCmd.some((it) => it.kind === allowedKind), true, `Full Desktop Ctrl+K missing ${allowedKind}`);
+  }
   const blockedToast = [];
   assert.equal(await handleDualModeCmdkAction('run-nightly-audit', {}, { state: { dashboard: desktopDash }, addToast: (m) => blockedToast.push(m) }), true);
   assert.equal(blockedToast.length, 1);
+});
+
+test('Deep polish regressions: adapters TTL cache & override bypass, _archive skipped, spec-studio worktree label', async (t) => {
+  const { clearAllAdapterCaches, discoverAllAdapters } = await import('../src/core/adapters.mjs');
+  const { discoverWorkspaceTargets } = await import('../src/core/df-runner.mjs');
+  const { createSpecStudioModule } = await import('../src/modules/spec-studio.mjs');
+
+  clearAllAdapterCaches();
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-polish-reg-'));
+  t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
+
+  // 1. discoverAllAdapters returns cached object on warm call and bypasses cache for *Override options
+  const mockStore = {
+    roots: { dataDir: tmpDir },
+    readControlConfig: async () => ({ customProviders: [], customModels: {} }),
+    readProvidersCatalog: async () => ({ providers: [] }),
+  };
+  const first = await discoverAllAdapters({ store: mockStore });
+  const second = await discoverAllAdapters({ store: mockStore });
+  assert.strictEqual(first, second, 'warm discoverAllAdapters should reuse TTL cache');
+  const overridden = await discoverAllAdapters({ store: mockStore, codexHomeOverride: path.join(tmpDir, 'override-codex') });
+  assert.notStrictEqual(overridden, first, '*Override options must bypass shared adapters cache');
+  clearAllAdapterCaches();
+
+  // 2. discoverWorkspaceTargets skips Projects/_archive (and temp/backup dirs) while keeping real projects
+  const projectsDir = path.join(tmpDir, 'Projects');
+  await fs.mkdir(path.join(projectsDir, '_archive'), { recursive: true });
+  await fs.mkdir(path.join(projectsDir, '_tmp'), { recursive: true });
+  await fs.mkdir(path.join(projectsDir, 'real-app'), { recursive: true });
+  const targets = await discoverWorkspaceTargets({ devFolderRoot: tmpDir, v2Root: '' });
+  assert.deepEqual(targets.map((x) => x.name), ['real-app']);
+
+  // 3. spec-studio displays "RepoName (worktree)" instead of bare "main"
+  const wtDir = path.join(tmpDir, 'MyRepo', '.worktrees', 'main');
+  await fs.mkdir(wtDir, { recursive: true });
+  const specMod = createSpecStudioModule();
+  const specSum = await specMod.getSummary({
+    roots: { v2Root: wtDir },
+    store: { getConfig: () => ({ activeWorkspacePath: wtDir }) },
+  });
+  assert.equal(specSum.data.projectName, 'MyRepo (main)');
 });

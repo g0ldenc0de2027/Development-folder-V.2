@@ -152,7 +152,7 @@ export async function discoverWorkspaceTargets(roots) {
       try {
         const entries = await fs.readdir(projectsRoot, { withFileTypes: true });
         for (const ent of entries) {
-          if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+          if (!ent.isDirectory() || ent.name.startsWith('.') || /^_(archive|trash|tmp|temp|backup|backups|old)$/i.test(ent.name)) continue;
           const full = path.join(projectsRoot, ent.name);
           const isHandover = ent.name.startsWith('_handover-');
           const etalon = await readJsonSafe(path.join(full, '.etalon.json'), null);

@@ -11,6 +11,7 @@ import {
   discoverCandidateSharedKbVaults,
   inspectSharedKbVault,
   pickFolderNativeWindows,
+  readWorkspaceRootsSync,
   saveSharedKbBinding,
 } from '../core/shared-kb-vault.mjs';
 import {
@@ -681,6 +682,28 @@ export function createKnowledgeBaseModule() {
 
     async getSummary(ctx) {
       const { roots } = ctx;
+      const envKbRoot = String(process.env.DF_CONTROL_KB_ROOT || '').trim();
+      if (!envKbRoot && (roots.dataDir || roots.pluginRoot)) {
+        const latest = readWorkspaceRootsSync({ dataDir: roots.dataDir, pluginRoot: roots.pluginRoot }).data;
+        if (latest && typeof latest === 'object') {
+          if (Object.hasOwn(latest, 'kbRoot')) {
+            roots.kbRoot = String(latest.kbRoot || '').trim();
+          }
+          if (!String(process.env.DF_CONTROL_V2_ROOT || '').trim() && typeof latest.v2Root === 'string' && latest.v2Root.trim()) {
+            roots.v2Root = path.resolve(latest.v2Root.trim());
+          }
+          if (!String(process.env.DF_CONTROL_DEV_ROOT || '').trim() && typeof latest.devFolderRoot === 'string' && latest.devFolderRoot.trim()) {
+            roots.devFolderRoot = path.resolve(latest.devFolderRoot.trim());
+          }
+          if (Object.hasOwn(latest, 'sharedKbAnchor')) {
+            roots.sharedKbAnchor = latest.sharedKbAnchor && typeof latest.sharedKbAnchor === 'object' ? latest.sharedKbAnchor : null;
+          }
+          if (Array.isArray(latest.recentSharedKbs)) {
+            roots.recentSharedKbs = latest.recentSharedKbs;
+          }
+        }
+      }
+
       const localCatalog = roots.v2Root
         ? await readJsonSafe(path.join(roots.v2Root, 'knowledge', 'catalog.json'), null)
         : null;
@@ -691,8 +714,49 @@ export function createKnowledgeBaseModule() {
       localKbSummary.worktree = localWorktree;
       const acceptedCount = localKbSummary.acceptedCount;
 
-      const vault = roots.kbVault || null;
-      const vaultStatus = roots.kbVaultStatus || (roots.kbRoot ? 'connected' : 'disconnected');
+      let vault = null;
+      let vaultStatus = 'disconnected';
+      if (roots.kbRoot) {
+        const expectedProjectId = envKbRoot ? '' : String(roots.sharedKbAnchor?.expectedProjectId || '').trim();
+        const inspected = inspectSharedKbVault(roots.kbRoot, {
+          expectedProjectId,
+          devFolderRoot: roots.devFolderRoot || '',
+        });
+        if (inspected.ok && inspected.vault) {
+          vault = inspected.vault;
+          vaultStatus = 'connected';
+          roots.kbRoot = inspected.path;
+          roots.kbVault = inspected.vault;
+          roots.kbVaultStatus = 'connected';
+          roots.kbStatus = 'connected';
+          roots.kbUnavailableReason = '';
+          roots.kbCandidates = [];
+        } else {
+          vault = inspected.vault || null;
+          vaultStatus = inspected.status || 'invalid';
+          roots.kbVault = vault;
+          roots.kbVaultStatus = vaultStatus;
+          roots.kbStatus = 'unavailable';
+          roots.kbUnavailableReason = inspected.reason || '';
+          roots.kbCandidates = discoverCandidateSharedKbVaults({
+            anchor: roots.sharedKbAnchor || null,
+            devFolderRoot: roots.devFolderRoot || '',
+            currentRoot: roots.kbRoot || '',
+            recent: Array.isArray(roots.recentSharedKbs) ? roots.recentSharedKbs : [],
+          });
+        }
+      } else {
+        roots.kbVault = null;
+        roots.kbVaultStatus = 'disconnected';
+        roots.kbStatus = 'unavailable';
+        roots.kbUnavailableReason = 'KB_ROOT_NOT_CONFIGURED';
+        roots.kbCandidates = discoverCandidateSharedKbVaults({
+          anchor: roots.sharedKbAnchor || null,
+          devFolderRoot: roots.devFolderRoot || '',
+          currentRoot: '',
+          recent: Array.isArray(roots.recentSharedKbs) ? roots.recentSharedKbs : [],
+        });
+      }
       const inboxPage = vaultStatus === 'connected' && roots.kbRoot
         ? await listSharedKbInboxPage(roots.kbRoot, { limit: 50 })
         : { items: [], totalMatching: 0, displayedCount: 0, nextCursor: null, completedSkippedCount: 0, invalidSkippedCount: 0 };
@@ -742,7 +806,19 @@ export function createKnowledgeBaseModule() {
             path: roots.kbRoot || '',
             vault,
             anchor: roots.sharedKbAnchor || null,
-            recent: Array.isArray(roots.recentSharedKbs) ? roots.recentSharedKbs : [],
+            recent: Array.isArray(roots.recentSharedKbs)
+              ? roots.recentSharedKbs.map((entry) => {
+                if (
+                  vaultStatus === 'connected'
+                  && roots.kbRoot
+                  && entry?.path
+                  && path.resolve(String(entry.path)).toLowerCase() === path.resolve(roots.kbRoot).toLowerCase()
+                ) {
+                  return { ...entry, recordsCount: sharedRecordsCount };
+                }
+                return entry;
+              })
+              : [],
             candidates: Array.isArray(roots.kbCandidates) ? roots.kbCandidates : [],
             envOverrideActive: Boolean(process.env.DF_CONTROL_KB_ROOT),
             recordsCount: sharedRecordsCount,

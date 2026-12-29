@@ -128,7 +128,7 @@ export function bindDualModeFormListeners({ state, transport, refreshDashboard, 
 export async function handleDualModeCmdkAction(kind, _btn, deps = {}) {
   const { state, transport, refreshDashboard, render, addToast, setActiveTab } = deps;
   const desktopBlocked = new Set(['open-code-graph', 'open-mcp-installer', 'open-improvement-journal', 'run-nightly-audit', 'run-shelfware-audit', 'open-df-studio-mcp']);
-  if (state.dashboard?.hostMode === 'desktop' && desktopBlocked.has(kind)) {
+  if (state.dashboard?.hostMode === 'desktop' && state.dashboard?.hostCapabilities?.fullControlCenter !== true && desktopBlocked.has(kind)) {
     addToast?.('Действие недоступно в read-only Desktop режиме', 'warn');
     return true;
   }

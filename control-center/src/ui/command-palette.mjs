@@ -14,7 +14,7 @@ export function buildCommandPaletteItems(dashboard, rawQuery = '') {
     const metaParts = parsed.tokens.map((t) => t.label).slice(0, 4);
     items.push({
       id: 'todo:quick-add',
-      label: `⚡ Создать задачу в To-Do: ${parsed.title || captureText}`,
+      label: `Создать задачу в To-Do: ${parsed.title || captureText}`,
       meta: metaParts.length ? metaParts.join(' · ') : 'Входящие / Идеи',
       kind: 'todo-quick-add',
       rawInput: captureText,
@@ -59,6 +59,15 @@ export function buildCommandPaletteItems(dashboard, rawQuery = '') {
     { id: 'act:add-ext', label: 'Добавить новую команду-расширение Папки разработчика...', meta: 'Эталон', kind: 'open-add-extension' },
   );
 
+  if (dashboard?.hostMode === 'desktop' && dashboard?.hostCapabilities?.hasTokenWatch === true) {
+    items.unshift({
+      id: 'act:token-watch',
+      label: 'Token Watch — светофор квоты и контекста (0 токенов)',
+      meta: 'Квота',
+      kind: 'open-token-watch',
+    });
+  }
+
   // Surface personal To-Do tasks in Ctrl+K for instant jump (filtered before slicing in renderCommandPaletteModal)
   const todoTasks = (dashboard.summaries?.['todo-planner']?.tasks || [])
     .filter((t) => t.status !== 'done');
@@ -97,8 +106,11 @@ export function buildCommandPaletteItems(dashboard, rawQuery = '') {
     });
   }
 
-  const isDesktop = dashboard?.hostMode === 'desktop';
+  const isDesktop = dashboard?.hostMode === 'desktop' && dashboard?.hostCapabilities?.fullControlCenter !== true;
   const desktopAllowedKinds = new Set(['switch-tab', 'toggle-view-mode', 'open-ticket']);
+  if (dashboard?.hostCapabilities?.hasWorkspacePicker === true) {
+    desktopAllowedKinds.add('open-workspace-modal');
+  }
   const desktopAllowedTools = new Set(
     Array.isArray(dashboard?.hostCapabilities?.allowedTools)
       ? dashboard.hostCapabilities.allowedTools

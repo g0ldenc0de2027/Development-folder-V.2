@@ -42,7 +42,7 @@ export function createDesktopHttpTransport({ baseUrl = '', fetchImpl = globalThi
   let connected = false;
   let csrfToken = readDesktopCsrfMeta();
   let hostContext = {};
-  const listeners = { input: [], result: [], theme: [] };
+  const listeners = { input: [], result: [], theme: [], coordinatorMessage: [] };
 
   const requestJson = async (urlPath, options = {}) => {
     const res = await fetchImpl(`${normalizedBase}${urlPath}`, {
@@ -96,9 +96,13 @@ export function createDesktopHttpTransport({ baseUrl = '', fetchImpl = globalThi
     getHostInfo() {
       return {
         hostMode: 'desktop',
-        capabilities: { openLinks: true, message: false, desktopBridge: true },
+        capabilities: { openLinks: true, message: true, openWorkspaceFile: true, desktopBridge: true },
         context: hostContext,
       };
+    },
+
+    onCoordinatorMessage(cb) {
+      if (typeof cb === 'function') listeners.coordinatorMessage.push(cb);
     },
 
     onToolInput(cb) {
@@ -147,12 +151,25 @@ export function createDesktopHttpTransport({ baseUrl = '', fetchImpl = globalThi
       return false;
     },
 
-    async openWorkspaceFile() {
-      return false;
+    async openWorkspaceFile(filePath) {
+      if (!filePath) return false;
+      try {
+        const res = await requestJson('/api/desktop/open-file', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: String(filePath) }),
+        });
+        return Boolean(res?.ok);
+      } catch {
+        return false;
+      }
     },
 
-    async sendCoordinatorMessage() {
-      return false;
+    async sendCoordinatorMessage(text) {
+      const message = String(text || '').trim();
+      if (!message || listeners.coordinatorMessage.length === 0) return false;
+      for (const cb of listeners.coordinatorMessage) cb(message);
+      return true;
     },
   };
 }

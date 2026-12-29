@@ -42,7 +42,7 @@ function renderPreviewBox(preview) {
   if (!preview) return '';
   const warnList = Array.isArray(preview.warnings) ? preview.warnings : [];
   const warnHtml = warnList.length > 0
-    ? `<div class="section-sub u-mt-2 u-warn">⚠ ${warnList.map((w) => esc(WARNING_LABELS[w] || w)).join(' · ')}</div>`
+    ? `<div class="section-sub u-mt-2 u-warn df-inline-ico">${dfIcon('alert-triangle', { size: 13 })} ${warnList.map((w) => esc(WARNING_LABELS[w] || w)).join(' · ')}</div>`
     : '';
   if (!preview.ok) {
     return `
@@ -58,11 +58,11 @@ function renderPreviewBox(preview) {
   return `
     <div class="sub-box u-mt-3">
       <div class="inline-actions u-between u-wrap u-gap-2">
-        <strong>✓ Паспорт .kb-vault.json подтверждён</strong>
+        <strong class="df-inline-ico">${dfIcon('check', { size: 13 })} Паспорт .kb-vault.json подтверждён</strong>
         <span class="pill pill-ok">${esc(v.accessMode || 'read-write')}</span>
       </div>
       <div class="section-sub mono u-mt-1">ID: ${esc(v.projectId)} · Schema v${esc(v.schemaVersion || 2)} · Записей: ${fmtNum(v.recordsCount)} · Inbox: ${fmtNum(v.inboxPendingCount)}</div>
-      <div class="section-sub u-mt-1">Policy-lock: ${v.policyLockPresent ? '✓ OK' : '⚠ отсутствует'}${v.rebindScriptPresent ? ' · Есть REBIND_VAULT.cmd' : ''}</div>
+      <div class="section-sub u-mt-1 df-inline-ico">Policy-lock: ${v.policyLockPresent ? `${dfIcon('check', { size: 12 })} OK` : `${dfIcon('alert-triangle', { size: 12 })} отсутствует`}${v.rebindScriptPresent ? ' · Есть REBIND_VAULT.cmd' : ''}</div>
       ${warnHtml}
     </div>`;
 }
@@ -79,14 +79,14 @@ export function renderSharedKbGateModal(state = {}) {
   const canPick = !kbCaps || kbCaps.has('vault_pick_folder');
   const canConnect = !kbCaps || kbCaps.has('vault_connect');
   const canDisconnect = !kbCaps || kbCaps.has('vault_disconnect');
-  const deskDis = (ok) => (ok ? '' : ' disabled title="Недоступно в режиме Desktop"');
+  const deskDis = (ok) => (ok ? '' : ' disabled title="Недоступно в текущем режиме"');
 
   return `
     <div class="backdrop center" data-action="shared-kb-dismiss">
       <div class="modal u-modal-680" role="dialog" aria-modal="true" aria-labelledby="shared-kb-gate-title" tabindex="-1">
         <div class="modal-head">
           <div class="inline-actions u-gap-2 u-wrap">
-            <strong id="shared-kb-gate-title">◈ Подключение переносной общей Базы знаний</strong>
+            <strong id="shared-kb-gate-title" class="df-inline-ico">${dfIcon('database', { size: 14 })} Подключение переносной общей Базы знаний</strong>
             ${formatSharedKbStatusPill(sh.vaultStatus)}
           </div>
           <button type="button" class="btn btn-sm" data-action="shared-kb-dismiss" aria-label="Продолжить без общей БЗ">${dfIcon('close', { size: 12 })}</button>
@@ -145,25 +145,28 @@ export function renderSharedKbLocationCard(sh = {}, hostCaps = null) {
     <div class="panel u-mb-3" id="shared-kb-location-panel">
       <div class="panel-head">
         <div class="inline-actions u-gap-2 u-wrap">
-          <div class="panel-title">◈ Местоположение общей БЗ</div>
+          <div class="panel-title df-inline-ico">${dfIcon('database', { size: 14 })} Местоположение общей БЗ</div>
           ${formatSharedKbStatusPill(sh.vaultStatus)}
         </div>
         <div class="inline-actions u-gap-2 u-wrap">
-          ${canRebind ? '<button type="button" class="btn btn-sm" data-action="shared-kb-rebind" title="Запустить scripts/rebind-vault.ps1 для текущего vault">⟳ Перепривязать vault</button>' : ''}
-          <button type="button" class="btn btn-sm" data-action="shared-kb-open-gate"${canOpenGate ? '' : ' disabled title="Недоступно в режиме Desktop"'}>${isConnected ? 'Сменить / Проверить' : 'Подключить общую БЗ'}</button>
+          ${canRebind ? `<button type="button" class="btn btn-sm" data-action="shared-kb-rebind" title="Запустить scripts/rebind-vault.ps1 для текущего vault">${dfIcon('refresh', { size: 12 })} Перепривязать vault</button>` : ''}
+          <button type="button" class="btn btn-sm" data-action="shared-kb-open-gate"${canOpenGate ? '' : ' disabled title="Недоступно в текущем режиме"'}>${isConnected ? 'Сменить / Проверить' : 'Подключить общую БЗ'}</button>
         </div>
       </div>
       <div class="panel-body">
         <div class="mono u-fs-sm">${sh.path ? esc(sh.path) : 'Путь не выбран (операции с общей БЗ заблокированы fail-closed)'}</div>
         ${sh.vault?.projectId ? `<div class="section-sub mono u-mt-1">projectId: ${esc(sh.vault.projectId)} · Schema v${esc(sh.vault.schemaVersion || 2)} · ${esc(sh.vault.accessMode || 'read-write')}${sh.anchor?.volumeLabel ? ` · Том: ${esc(sh.anchor.volumeLabel)}` : ''}</div>` : ''}
-        ${!isConnected && sh.unavailableReason ? `<div class="section-sub u-mt-1 u-warn">⚠ ${esc(REASON_LABELS[sh.unavailableReason] || sh.unavailableReason)}</div>` : ''}
+        ${!isConnected && sh.unavailableReason ? `<div class="section-sub u-mt-1 u-warn df-inline-ico">${dfIcon('alert-triangle', { size: 13 })} ${esc(REASON_LABELS[sh.unavailableReason] || sh.unavailableReason)}</div>` : ''}
       </div>
     </div>`;
 }
 
-export function renderSharedKbInboxCard(sh = {}) {
+export function renderSharedKbInboxCard(sh = {}, hostCaps = null) {
   const isConnected = sh.vaultStatus === 'connected';
   if (!isConnected) return '';
+  const kbCaps = Array.isArray(hostCaps?.kbActions) ? new Set(hostCaps.kbActions) : null;
+  const canTriage = !kbCaps || kbCaps.has('inbox_triage');
+  const triageDis = canTriage ? '' : ' disabled title="Только чтение в режиме LAN"';
   const items = Array.isArray(sh.inboxItems) ? sh.inboxItems : [];
   const total = Number.isFinite(Number(sh.inboxPendingCount)) ? Number(sh.inboxPendingCount) : items.length;
   const totalMatching = Number.isFinite(Number(sh.inboxTotalMatching)) ? Number(sh.inboxTotalMatching) : total;
@@ -200,8 +203,8 @@ export function renderSharedKbInboxCard(sh = {}) {
                   <span class="pill u-ms-2">${esc(it.kind)}</span>
                 </div>
                 <div class="inline-actions u-gap-2">
-                  <button type="button" class="btn btn-sm btn-ok" data-action="shared-kb-inbox-triage" data-id="${esc(it.id)}" data-decision="accept">Принять</button>
-                  <button type="button" class="btn btn-sm btn-danger" data-action="shared-kb-inbox-triage" data-id="${esc(it.id)}" data-decision="reject">Отклонить</button>
+                  <button type="button" class="btn btn-sm btn-ok" data-action="shared-kb-inbox-triage" data-id="${esc(it.id)}" data-decision="accept"${triageDis}>Принять</button>
+                  <button type="button" class="btn btn-sm btn-danger" data-action="shared-kb-inbox-triage" data-id="${esc(it.id)}" data-decision="reject"${triageDis}>Отклонить</button>
                 </div>
               </div>
               <div class="section-sub mono u-mt-1">${esc(it.id)} · автор: ${esc(it.author)}${it.createdAt ? ` · ${esc(it.createdAt)}` : ''}${it.sourceProjectId ? ` · проект: ${esc(it.sourceProjectId)}` : ''}</div>

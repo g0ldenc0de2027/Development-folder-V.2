@@ -20,6 +20,7 @@ export function createFleetModelsModule() {
       cachedAdapters = await discoverAllAdapters({
         store: ctx.store,
         controlConfig: ctx.controlConfig || (await ctx.store.readControlConfig()),
+        forceRefresh: Boolean(forceProbe),
       });
     }
     return cachedAdapters;
