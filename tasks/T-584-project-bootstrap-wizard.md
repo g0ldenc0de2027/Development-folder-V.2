@@ -13,6 +13,7 @@
 - `config/pure-l1a-manifest.json`
 - `control-center/design-system/specs/project-bootstrap-wizard.dna.v1.json`
 - `control-center/design-system/specs/project-bootstrap-wizard.uispec.v1.json`
+- `control-center/design-system/uispec-validator.mjs`
 - `control-center/package.json`
 - `control-center/src/core/project-wizard-io.mjs`
 - `control-center/src/core/project-wizard-logic.mjs`
