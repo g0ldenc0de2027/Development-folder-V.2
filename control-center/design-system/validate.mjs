@@ -11,8 +11,23 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applySafeCodemods, fixFiles } from './codemods.mjs';
 import { SLOP_RULES, computeIndependentRubric, extractLintContext } from './rules-slop.mjs';
+import {
+  checkPrivacyCleanReflow320,
+  compareSemanticElements,
+  evaluateCalmColourBudget,
+  lintPurposeAwareTokens,
+} from '../src/core/design-studio-craft.mjs';
 
-export { SLOP_RULES, applySafeCodemods, computeIndependentRubric, fixFiles };
+export {
+  SLOP_RULES,
+  applySafeCodemods,
+  checkPrivacyCleanReflow320,
+  compareSemanticElements,
+  computeIndependentRubric,
+  evaluateCalmColourBudget,
+  fixFiles,
+  lintPurposeAwareTokens,
+};
 
 const GENERATED_TOKEN_FILE_RE =
   /(?:^|[\\/])(?:df\.tokens\.json|df-tokens\.css|tokens\.catalog\.json|tokens\.listing\.json|contrast-report\.json)$/i;

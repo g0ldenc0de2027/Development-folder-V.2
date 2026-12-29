@@ -1,5 +1,6 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 import { z } from 'zod';
+import { computeJitteredBackoffMs, createWidgetStateMachine } from '../core/widget-state-machine.mjs';
 
 const ToggleAuxPaneSchema = z.object({ isError: z.boolean().optional() }).passthrough();
 
@@ -42,6 +43,7 @@ export function createDesktopHttpTransport({ baseUrl = '', fetchImpl = globalThi
   let connected = false;
   let csrfToken = readDesktopCsrfMeta();
   let hostContext = {};
+  const connMachine = createWidgetStateMachine();
   const listeners = { input: [], result: [], theme: [], coordinatorMessage: [] };
 
   const requestJson = async (urlPath, options = {}) => {
@@ -76,6 +78,7 @@ export function createDesktopHttpTransport({ baseUrl = '', fetchImpl = globalThi
       const controller = typeof AbortController === 'function' ? new AbortController() : null;
       let timedOut = false;
       const timer = controller ? setTimeout(() => { timedOut = true; controller.abort(); }, INIT_TIMEOUT_MS) : null;
+      const req = connMachine.beginRefresh();
       try {
         const health = await withInitTimeout(
           requestJson('/api/health', { method: 'GET', ...(controller ? { signal: controller.signal } : {}) }),
@@ -84,13 +87,28 @@ export function createDesktopHttpTransport({ baseUrl = '', fetchImpl = globalThi
         );
         hostContext = { health };
         connected = true;
+        connMachine.resolveSuccess(req.requestId, { data: health, nowIso: new Date().toISOString() });
         return this.getHostInfo();
       } catch (err) {
+        connMachine.resolveFailure(req.requestId, {
+          code: timedOut ? 'INIT_TIMEOUT' : 'INIT_FAILED',
+          retryable: true,
+          offline: true,
+          nowIso: new Date().toISOString(),
+        });
         if (timedOut) throw new Error('desktop init timed out');
         throw err;
       } finally {
         if (timer) clearTimeout(timer);
       }
+    },
+
+    getConnectionState() {
+      return connMachine.getSnapshot();
+    },
+
+    nextReconnectDelayMs(seedUnit = 0.5) {
+      return computeJitteredBackoffMs(connMachine.getSnapshot().reconnectAttempt, { seedUnit });
     },
 
     getHostInfo() {
