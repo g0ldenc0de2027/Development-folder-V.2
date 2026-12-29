@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  SHARED_KB_ALLOWED_CLASSIFICATIONS,
+  SHARED_KB_ALLOWED_STATUSES,
   clearSharedKbBinding,
   discoverCandidateSharedKbVaults,
   inspectSharedKbVault,
@@ -242,6 +244,9 @@ test('T-440: Shared KB inbox triage handles accept/reject, mismatched filename/i
   await assert.rejects(() => triageSharedKbInboxItem({ kbRoot: vault, id: '../escape', decision: 'accept' }), /INVALID_INBOX_ITEM_ID/);
   await assert.rejects(() => triageSharedKbInboxItem({ kbRoot: vault, id: 'prop-accept-1', decision: 'delete' }), /INVALID_INBOX_DECISION/);
   await assert.rejects(() => runSharedKbRebind(vault), /REBIND_SCRIPT_NOT_FOUND/);
+
+  await fs.mkdir(path.join(vault, 'scripts'), { recursive: true });
+  await fs.writeFile(path.join(vault, 'scripts', 'rebind-vault.ps1'), '# stub\n', 'utf8');
 
   const kbMod = createKnowledgeBaseModule();
   const actionTool = kbMod.tools.find((x) => x.name === 'app_kb_action');
@@ -862,4 +867,127 @@ test('T-527: dom-contract verifies real rendered UI HTML structure, ARIA refs, a
   assert.equal(assertAriaValid(html).ok, true);
   assert.equal(assertHasControl(html, { tag: 'button', attrName: 'data-action' }).ok, true);
   assert.equal(assertNoRawScriptOrHandler('<button onclick="evil()">x</button>').ok, false);
+});
+
+test('knowledge-base getSummary() refreshes live recordsCount after external catalog promotion without reconnect', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-shared-kb-live-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+
+  const vault = await makeTempVault(tmp, 'vault-live', { records: 3 });
+  const kbMod = createKnowledgeBaseModule();
+  const actionTool = kbMod.tools.find((x) => x.name === 'app_kb_action');
+  const ctx = {
+    roots: {
+      dataDir: tmp,
+      pluginRoot: tmp,
+      v2Root: tmp,
+      kbRoot: '',
+      kbStatus: 'unavailable',
+      kbVaultStatus: 'disconnected',
+      kbUnavailableReason: 'KB_ROOT_NOT_CONFIGURED',
+      kbVault: null,
+      sharedKbAnchor: null,
+      recentSharedKbs: [],
+      kbCandidates: [],
+      devFolderRoot: tmp,
+    },
+    store: { appendOperatorAudit: async () => {} },
+  };
+
+  const conn = await actionTool.handler({ action: 'vault_connect', path: vault }, ctx);
+  assert.equal(conn.ok, true);
+  assert.equal(ctx.roots.kbVault.recordsCount, 3);
+
+  const before = await kbMod.getSummary(ctx);
+  assert.equal(before.data.sharedKb.recordsCount, 3);
+
+  // Externally promote 3 more accepted records (e.g., via kb-obsidian.ps1 -Action promote)
+  const catalogPath = path.join(vault, 'knowledge', 'catalog.json');
+  const catalog = JSON.parse(await fs.readFile(catalogPath, 'utf8'));
+  catalog.records.push(
+    { id: 'kb-4', status: 'accepted' },
+    { id: 'kb-5', status: 'accepted' },
+    { id: 'kb-6', status: 'accepted' },
+  );
+  await fs.writeFile(catalogPath, JSON.stringify(catalog), 'utf8');
+
+  const after = await kbMod.getSummary(ctx);
+  assert.equal(after.data.sharedKb.recordsCount, 6);
+  assert.equal(after.data.sharedKb.vault.recordsCount, 6);
+  assert.equal(ctx.roots.kbVault.recordsCount, 6);
+  assert.match(after.descriptor.badge, /6 зап\./);
+});
+
+test('app.mjs refreshes dashboard on idle timer and window focus/visibility when autoRefresh is enabled', async () => {
+  const appSource = await fs.readFile(path.join(HERE, '../src/ui/app.mjs'), 'utf8');
+  assert.match(appSource, /idleRefreshTicks/);
+  assert.match(appSource, /forceFresh\s*=\s*false/);
+  assert.match(appSource, /refreshDashboardOnFocus/);
+  assert.match(appSource, /addEventListener\('focus',\s*\(\)\s*=>\s*\{[\s\S]*refreshDashboardOnFocus\(\)/);
+  assert.match(appSource, /visibilitychange[\s\S]*refreshDashboardOnFocus\(\)/);
+});
+
+test('SHARED_KB_ALLOWED_CLASSIFICATIONS exports unified allowlist and excludes restricted/confidential classes', () => {
+  assert.deepEqual([...SHARED_KB_ALLOWED_STATUSES], ['accepted', 'reviewed']);
+  assert.deepEqual([...SHARED_KB_ALLOWED_CLASSIFICATIONS], ['portfolio-general', 'public', 'internal']);
+  for (const denied of ['restricted', 'confidential', 'project-confidential', 'secret', 'private']) {
+    assert.equal(SHARED_KB_ALLOWED_CLASSIFICATIONS.includes(denied), false);
+  }
+});
+
+test('knowledge-base getSummary() live-detects disconnect and reloads workspace-roots.json without restart', async (t) => {
+  const prevKbEnv = process.env.DF_CONTROL_KB_ROOT;
+  delete process.env.DF_CONTROL_KB_ROOT;
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-shared-kb-live-sync-'));
+  t.after(async () => {
+    if (prevKbEnv === undefined) delete process.env.DF_CONTROL_KB_ROOT;
+    else process.env.DF_CONTROL_KB_ROOT = prevKbEnv;
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+
+  const vaultA = await makeTempVault(tmp, 'vault-a', { records: 2, projectId: 'aaaa-1111' });
+  const vaultB = await makeTempVault(tmp, 'vault-b', { records: 5, projectId: 'bbbb-2222' });
+  await fs.writeFile(path.join(tmp, 'workspace-roots.json'), JSON.stringify({
+    kbRoot: vaultA,
+    sharedKbAnchor: { expectedProjectId: 'aaaa-1111' },
+  }), 'utf8');
+
+  const kbMod = createKnowledgeBaseModule();
+  const ctx = {
+    roots: {
+      dataDir: tmp,
+      pluginRoot: tmp,
+      v2Root: '',
+      kbRoot: vaultA,
+      kbStatus: 'connected',
+      kbVaultStatus: 'connected',
+      kbUnavailableReason: '',
+      kbVault: null,
+      sharedKbAnchor: { expectedProjectId: 'aaaa-1111' },
+      recentSharedKbs: [],
+      kbCandidates: [],
+      devFolderRoot: tmp,
+    },
+    store: { appendOperatorAudit: async () => {} },
+  };
+
+  const s1 = await kbMod.getSummary(ctx);
+  assert.equal(s1.data.sharedKb.vaultStatus, 'connected');
+  assert.equal(s1.data.sharedKb.recordsCount, 2);
+
+  // External switch via workspace-roots.json picked up live with zero restart
+  await fs.writeFile(path.join(tmp, 'workspace-roots.json'), JSON.stringify({
+    kbRoot: vaultB,
+    sharedKbAnchor: { expectedProjectId: 'bbbb-2222' },
+  }), 'utf8');
+  const s2 = await kbMod.getSummary(ctx);
+  assert.equal(s2.data.sharedKb.vaultStatus, 'connected');
+  assert.equal(s2.data.sharedKb.recordsCount, 5);
+  assert.equal(s2.data.sharedKb.vault.projectId, 'bbbb-2222');
+
+  // External removal of .kb-vault.json immediately transitions status to invalid
+  await fs.unlink(path.join(vaultB, '.kb-vault.json'));
+  const s3 = await kbMod.getSummary(ctx);
+  assert.equal(s3.data.sharedKb.vaultStatus, 'invalid');
+  assert.equal(s3.data.sharedKb.status, 'unavailable');
 });

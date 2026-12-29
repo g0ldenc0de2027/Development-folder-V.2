@@ -21,9 +21,31 @@ import {
   discoverZCodeCatalog,
 } from './adapters/ide-providers.mjs';
 
+const ADAPTERS_CACHE_TTL_MS = 60_000;
+const adaptersCache = new Map();
+const adaptersInFlight = new Map();
+
 export function clearAllAdapterCaches() {
+  adaptersCache.clear();
+  adaptersInFlight.clear();
   clearPrimaryAdapterCaches();
   clearIdeAdapterCaches();
+}
+
+function hasTestOverrides(options = {}) {
+  for (const [k, v] of Object.entries(options || {})) {
+    if (k.endsWith('Override') && v !== '' && v !== null && v !== undefined) return true;
+  }
+  return false;
+}
+
+function buildAdaptersCacheKey(options = {}, controlConfig = null) {
+  const dataDir = String(options?.store?.roots?.dataDir || '').toLowerCase();
+  const customProviders = Array.isArray(controlConfig?.customProviders)
+    ? controlConfig.customProviders.map((p) => `${p?.id || ''}:${p?.defaultCommand || ''}`).join(',')
+    : '';
+  const customModels = controlConfig?.customModels ? JSON.stringify(controlConfig.customModels) : '';
+  return `${dataDir}|${customProviders}|${customModels}`;
 }
 import {
   discoverDeepSeekHarnessCatalog,
@@ -295,32 +317,64 @@ export async function discoverExtendedAndCustomProviders({
  * Discovers live capabilities and available models across primary, extended, and custom AI/IDE providers.
  */
 export async function discoverAllAdapters(options = {}) {
-  if (options?.forceRefresh) clearAllAdapterCaches();
+  const force = options?.forceRefresh === true;
+  const bypassCache = force || hasTestOverrides(options);
+  if (force) clearAllAdapterCaches();
   const controlConfig = options.controlConfig || (options.store ? await options.store.readControlConfig() : null);
-  const customModelsMap = controlConfig?.customModels || {};
+  const cacheKey = bypassCache ? '' : buildAdaptersCacheKey(options, controlConfig);
 
-  const [antigravity, codex, claude, extended] = await Promise.all([
-    discoverAntigravityCatalog(options),
-    discoverCodexCatalog(options),
-    discoverClaudeCatalog(options),
-    discoverExtendedAndCustomProviders({ ...options, controlConfig }),
-  ]);
-
-  const primary = { antigravity, codex, claude };
-  const all = { ...primary, ...extended };
-
-  for (const [pid, adapter] of Object.entries(all)) {
-    adapter.models = appendCustomModels(adapter.models || [], customModelsMap[pid] || [], adapter.supportedEfforts || []);
+  if (!bypassCache) {
+    const cached = adaptersCache.get(cacheKey);
+    if (cached && (Date.now() - cached.atMs) < ADAPTERS_CACHE_TTL_MS) {
+      return cached.value;
+    }
+    const existingFlight = adaptersInFlight.get(cacheKey);
+    if (existingFlight) {
+      return existingFlight;
+    }
   }
 
-  return {
-    antigravity,
-    codex,
-    claude,
-    primary,
-    extended,
-    all,
-  };
+  const run = (async () => {
+    const customModelsMap = controlConfig?.customModels || {};
+
+    const [antigravity, codex, claude, extended] = await Promise.all([
+      discoverAntigravityCatalog(options),
+      discoverCodexCatalog(options),
+      discoverClaudeCatalog(options),
+      discoverExtendedAndCustomProviders({ ...options, controlConfig }),
+    ]);
+
+    const primary = { antigravity, codex, claude };
+    const all = { ...primary, ...extended };
+
+    for (const [pid, adapter] of Object.entries(all)) {
+      adapter.models = appendCustomModels(adapter.models || [], customModelsMap[pid] || [], adapter.supportedEfforts || []);
+    }
+
+    const result = {
+      antigravity,
+      codex,
+      claude,
+      primary,
+      extended,
+      all,
+    };
+    if (!bypassCache) {
+      adaptersCache.set(cacheKey, { value: result, atMs: Date.now() });
+    }
+    return result;
+  })();
+
+  if (!bypassCache) {
+    adaptersInFlight.set(cacheKey, run);
+  }
+  try {
+    return await run;
+  } finally {
+    if (!bypassCache && adaptersInFlight.get(cacheKey) === run) {
+      adaptersInFlight.delete(cacheKey);
+    }
+  }
 }
 
 /**

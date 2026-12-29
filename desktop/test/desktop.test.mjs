@@ -3,12 +3,16 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createDesktopServer, invokeBridgeChannel, renderFallbackShellHtml } from '../src/main.mjs';
+import { DESKTOP_KB_ACTIONS_ALL, DESKTOP_KB_ACTIONS_SHARED_FULL } from '../src/kb-runtime.mjs';
+import { DESKTOP_WORKSPACE_ACTIONS_FULL } from '../src/workspace-runtime.mjs';
 
 const unavailableSearch = { ok: false, channel: 'kb:search', error: 'KB_SEARCH_NOT_IMPLEMENTED' };
 
@@ -495,8 +499,9 @@ test('Audit A3 Wave D (T-454) D01: one-time /auth/launch handoff, cookie+CSRF en
   assert.equal(dashRes.status, 200);
   const dash = (await dashRes.json()).structuredContent;
   assert.equal(dash.hostMode, 'desktop');
-  // T-518 (DSK-005): explicit hostCapabilities prevent 403 buttons and dead tabs
-  assert.deepEqual(dash.hostCapabilities?.kbActions, ['vault_inspect', 'recall']);
+  // T-518/Live KB: when only Shared KB is attached (no v2Root), Desktop exposes full Shared KB actions
+  assert.deepEqual(dash.hostCapabilities?.kbActions, [...DESKTOP_KB_ACTIONS_SHARED_FULL]);
+  assert.equal(dash.hostCapabilities?.hasLocalKb, false);
   assert.equal(dash.hostCapabilities?.hasUsageEconomics, false);
   assert.equal(dash.hostCapabilities?.hasDesignSystem, false);
   assert.ok(dash.sessionToken && dash.sessionToken.length >= 32);
@@ -572,9 +577,10 @@ test('Audit A3 Wave D (T-454) K02: strict catalog projectId match, schemaVersion
   );
   assert.deepEqual(invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'calibration' }, dataRoot, sharedKbRoot: badRoleVault }), unavailableSearch);
 
-  // Allowlisted statuses and classifications: ONLY accepted/reviewed and portfolio-general
+  // Allowlisted statuses and classifications: accepted/reviewed and portfolio-general/public/internal
   // (or legacy records without a declared classification) pass; draft/superseded/withdrawn,
-  // confidential/internal/unknown classifications, and non-matching local-scope records excluded.
+  // confidential/project-confidential/restricted/private/secret/unknown classifications,
+  // and non-matching local-scope records are excluded.
   const matrixVault = await makeVault(
     'matrix',
     { schemaVersion: 1, vaultRole: 'unified-kb-obsidian', projectId: 'demoA' },
@@ -585,6 +591,8 @@ test('Audit A3 Wave D (T-454) K02: strict catalog projectId match, schemaVersion
         { id: 'ok-acc', title: 'calibration accepted', status: 'accepted' },
         { id: 'ok-rev', title: 'calibration reviewed', status: 'reviewed' },
         { id: 'ok-portfolio', title: 'calibration portfolio', status: 'accepted', classification: 'portfolio-general' },
+        { id: 'ok-public', title: 'calibration public', status: 'accepted', classification: 'public' },
+        { id: 'ok-int', title: 'calibration internal', status: 'accepted', classification: 'internal' },
         { id: 'ok-legacy', title: 'calibration legacy', status: 'reviewed', classification: '' },
         { id: 'ok-local', title: 'calibration local own', status: 'accepted', scope: 'local', originProjectId: 'demoA', classification: 'portfolio-general' },
         { id: 'no-missing', title: 'calibration missing status' },
@@ -595,7 +603,7 @@ test('Audit A3 Wave D (T-454) K02: strict catalog projectId match, schemaVersion
         { id: 'no-priv', title: 'calibration private', status: 'accepted', classification: 'private' },
         { id: 'no-sec', title: 'calibration secret', status: 'accepted', classification: 'secret' },
         { id: 'no-conf', title: 'calibration confidential', status: 'accepted', classification: 'confidential' },
-        { id: 'no-int', title: 'calibration internal', status: 'accepted', classification: 'internal' },
+        { id: 'no-restr', title: 'calibration restricted', status: 'accepted', classification: 'restricted' },
         { id: 'no-pconf', title: 'calibration project-confidential', status: 'accepted', classification: 'project-confidential' },
         { id: 'no-unknown', title: 'calibration unknown class', status: 'accepted', classification: 'mystery-class' },
         { id: 'no-local-no-origin', title: 'calibration local missing origin', status: 'accepted', scope: 'local' },
@@ -605,8 +613,8 @@ test('Audit A3 Wave D (T-454) K02: strict catalog projectId match, schemaVersion
   );
   const res = invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'calibration' }, dataRoot, sharedKbRoot: matrixVault });
   assert.equal(res.ok, true);
-  assert.equal(res.payload.totalMatches, 5);
-  assert.deepEqual(res.payload.hits.map((h) => h.id).sort(), ['ok-acc', 'ok-legacy', 'ok-local', 'ok-portfolio', 'ok-rev']);
+  assert.equal(res.payload.totalMatches, 7);
+  assert.deepEqual(res.payload.hits.map((h) => h.id).sort(), ['ok-acc', 'ok-int', 'ok-legacy', 'ok-local', 'ok-portfolio', 'ok-public', 'ok-rev']);
 
   // expectedProjectId in workspace-roots.json enforced even when sharedKbRoot is passed explicitly
   await fs.writeFile(path.join(dataRoot, 'workspace-roots.json'), JSON.stringify({
@@ -919,4 +927,696 @@ test('T-558: Desktop rejects non-loopback Host headers (DNS-rebinding guard) whe
   assert.equal(hit2.ok, true);
   assert.equal(hit2.payload.hits.length, 1);
   assert.equal(hit2.payload.hits[0].id, 'KB-2');
+});
+
+test('Live KB unification: Desktop serves full Local KB2 + Shared KB, inbox triage, live counter refresh, and LAN read-only guard', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desk-live-kb-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+
+  const dataRoot = path.join(tmp, 'data');
+  const v2Root = path.join(tmp, 'v2-proj');
+  const vaultRoot = path.join(tmp, 'shared-vault');
+  const secondVault = path.join(tmp, 'second-vault');
+  await fs.mkdir(dataRoot, { recursive: true });
+  await fs.mkdir(path.join(v2Root, 'knowledge', 'records'), { recursive: true });
+  await fs.mkdir(path.join(vaultRoot, 'knowledge'), { recursive: true });
+  await fs.mkdir(path.join(vaultRoot, 'data', 'knowledge', 'inbox'), { recursive: true });
+  await fs.mkdir(path.join(secondVault, 'knowledge'), { recursive: true });
+
+  const localBody = '# Local Decision\n\nUnified KB2 check for DCF and VK Shops.\n';
+  const localSha = createHash('sha256').update(localBody, 'utf8').digest('hex');
+  await fs.writeFile(path.join(v2Root, 'knowledge', 'records', 'local-dec-1.md'), localBody, 'utf8');
+  await fs.writeFile(path.join(v2Root, 'knowledge', 'catalog.json'), JSON.stringify({
+    schemaVersion: 2,
+    projectId: 'local-proj-1',
+    records: [{
+      id: 'local-dec-1',
+      kind: 'decision',
+      title: 'Unified KB2 Decision',
+      status: 'accepted',
+      classification: 'internal',
+      scope: 'project',
+      path: 'knowledge/records/local-dec-1.md',
+      contentSha256: localSha,
+      recheckAfter: '2027-06-30T00:00:00.000Z',
+      entities: [{ id: 'component:kb2', type: 'component', label: 'KB2' }],
+      relations: [],
+    }],
+  }), 'utf8');
+
+  const vaultId = '11111111-2222-3333-4444-555555555555';
+  const catalogPath = path.join(vaultRoot, 'knowledge', 'catalog.json');
+  await fs.writeFile(path.join(vaultRoot, '.kb-vault.json'), JSON.stringify({
+    schemaVersion: 1,
+    vaultRole: 'unified-kb-obsidian',
+    projectId: vaultId,
+  }), 'utf8');
+  await fs.writeFile(catalogPath, JSON.stringify({
+    schemaVersion: 2,
+    projectId: vaultId,
+    records: [
+      { id: 'sh-1', title: 'DCF Architecture Note', kind: 'decision', status: 'accepted', classification: 'internal', scope: 'portfolio' },
+    ],
+  }), 'utf8');
+  await fs.writeFile(path.join(vaultRoot, 'data', 'knowledge', 'inbox', 'draft-1.json'), JSON.stringify({
+    id: 'draft-1',
+    title: 'Pending DCF draft',
+    kind: 'lesson',
+    author: 'owner',
+    status: 'pending',
+    text: 'Test inbox triage from Desktop',
+  }), 'utf8');
+
+  const secondId = '99999999-8888-7777-6666-555555555555';
+  await fs.writeFile(path.join(secondVault, '.kb-vault.json'), JSON.stringify({
+    schemaVersion: 1,
+    vaultRole: 'unified-kb-obsidian',
+    projectId: secondId,
+  }), 'utf8');
+  await fs.writeFile(path.join(secondVault, 'knowledge', 'catalog.json'), JSON.stringify({
+    schemaVersion: 2,
+    projectId: secondId,
+    records: [
+      { id: 'sv-1', title: 'Second Vault Record', kind: 'reference', status: 'accepted', classification: 'internal', scope: 'portfolio' },
+    ],
+  }), 'utf8');
+
+  await fs.writeFile(path.join(dataRoot, 'workspace-roots.json'), JSON.stringify({
+    v2Root,
+    devFolderRoot: tmp,
+    kbRoot: vaultRoot,
+    sharedKbAnchor: { expectedProjectId: vaultId },
+  }), 'utf8');
+
+  const srv = createDesktopServer({ dataRoot });
+  await srv.listen();
+  t.after(() => srv.close());
+  const headers = { Authorization: `Bearer ${srv.token}`, 'Content-Type': 'application/json' };
+  const postTool = (name, args = {}) => fetch(`http://${srv.host}:${srv.port}/api/ui/tool`, {
+    method: 'POST', headers, body: JSON.stringify({ name, arguments: args }),
+  });
+
+  // 1. Dashboard exposes full live KB2 + Shared KB + all 17 actions
+  const dash1 = (await (await postTool('app_get_dashboard', {})).json()).structuredContent;
+  assert.equal(dash1.hostCapabilities.hasLocalKb, true);
+  assert.deepEqual(dash1.hostCapabilities.kbActions, [...DESKTOP_KB_ACTIONS_ALL]);
+  assert.equal(dash1.summaries['knowledge-base'].localKb.acceptedCount, 1);
+  assert.equal(dash1.summaries['knowledge-base'].localKb.graph.entitiesCount, 1);
+  assert.equal(dash1.summaries['knowledge-base'].sharedKb.recordsCount, 1);
+  assert.equal(dash1.summaries['knowledge-base'].sharedKb.inboxPendingCount, 1);
+  assert.equal(dash1.summaries['knowledge-base'].sharedKb.inboxItems.length, 1);
+  assert.match(dash1.modules.find((m) => m.id === 'knowledge-base').badge, /2 зап\./);
+
+  // Diagnostics exposes non-leaking localKb summary
+  const diag = await (await fetch(`http://${srv.host}:${srv.port}/api/diagnostics`, { headers })).json();
+  assert.deepEqual(diag.localKb, { configured: true, acceptedCount: 1, totalRecords: 1, schemaVersion: 2 });
+  assert.equal(JSON.stringify(diag).includes(v2Root), false);
+  assert.equal(JSON.stringify(diag).includes(vaultRoot), false);
+
+  // 2. local_read, contradiction_check, inbox_list, vault_inspect, vault_discover
+  const readSc = (await (await postTool('app_kb_action', { action: 'local_read', recordId: 'local-dec-1' })).json()).structuredContent;
+  assert.equal(readSc.ok, true);
+  assert.ok(readSc.content.includes('Unified KB2 check'));
+
+  const contraSc = (await (await postTool('app_kb_action', { action: 'contradiction_check' })).json()).structuredContent;
+  assert.equal(contraSc.ok, true);
+
+  const inboxBefore = (await (await postTool('app_kb_action', { action: 'inbox_list' })).json()).structuredContent;
+  assert.equal(inboxBefore.totalMatching, 1);
+
+  const triageRes = (await (await postTool('app_kb_action', { action: 'inbox_triage', id: 'draft-1', decision: 'accept' })).json()).structuredContent;
+  assert.equal(triageRes.ok, true);
+  assert.equal(triageRes.inboxPendingCount, 0);
+
+  const dashAfterTriage = (await (await postTool('app_get_dashboard', {})).json()).structuredContent;
+  assert.equal(dashAfterTriage.summaries['knowledge-base'].sharedKb.inboxPendingCount, 0);
+
+  const inspectSc = (await (await postTool('app_kb_action', { action: 'vault_inspect' })).json()).structuredContent;
+  assert.equal(inspectSc.ok, true);
+  assert.equal(inspectSc.recordsCount, 1);
+
+  const discoverSc = (await (await postTool('app_kb_action', { action: 'vault_discover' })).json()).structuredContent;
+  assert.equal(discoverSc.ok, true);
+
+  // 3. Live counter update without restart when catalog.json grows
+  await fs.writeFile(catalogPath, JSON.stringify({
+    schemaVersion: 2,
+    projectId: vaultId,
+    records: [
+      { id: 'sh-1', title: 'DCF Architecture Note', kind: 'decision', status: 'accepted', classification: 'internal', scope: 'portfolio' },
+      { id: 'sh-2', title: 'VK Shops Unit Economics', kind: 'reference', status: 'accepted', classification: 'internal', scope: 'portfolio' },
+    ],
+  }), 'utf8');
+  const dashAfterGrow = (await (await postTool('app_get_dashboard', {})).json()).structuredContent;
+  assert.equal(dashAfterGrow.summaries['knowledge-base'].sharedKb.recordsCount, 2);
+
+  // 4. vault_connect switches vault and preserves v2Root
+  const connSc = (await (await postTool('app_kb_action', { action: 'vault_connect', path: secondVault, allowProjectSwitch: true })).json()).structuredContent;
+  assert.equal(connSc.ok, true);
+  const wrSaved = JSON.parse(await fs.readFile(path.join(dataRoot, 'workspace-roots.json'), 'utf8'));
+  assert.equal(wrSaved.v2Root, v2Root);
+  assert.equal(wrSaved.kbRoot, secondVault);
+
+  const dashAfterSwitch = (await (await postTool('app_get_dashboard', {})).json()).structuredContent;
+  assert.equal(dashAfterSwitch.summaries['knowledge-base'].sharedKb.vault.projectId, secondId);
+
+  // 5. allowLan: true blocks mutating/exec KB actions
+  const lanSrv = createDesktopServer({ dataRoot, allowLan: true });
+  await lanSrv.listen();
+  t.after(() => lanSrv.close());
+  const lanPost = (args) => fetch(`http://${lanSrv.host}:${lanSrv.port}/api/ui/tool`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${lanSrv.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'app_kb_action', arguments: args }),
+  });
+  for (const blocked of ['vault_connect', 'vault_rebind', 'rebuild_index', 'promote', 'inbox_triage', 'reflect', 'radar', 'brief']) {
+    assert.equal((await lanPost({ action: blocked })).status, 403, `LAN mode must block ${blocked}`);
+  }
+  assert.equal((await lanPost({ action: 'vault_inspect' })).status, 200);
+  assert.equal((await lanPost({ action: 'local_read', recordId: 'local-dec-1' })).status, 200);
+});
+
+const REAL_V2_MAIN_ROOT = process.env.DF_CONTROL_V2_ROOT
+  ? path.resolve(process.env.DF_CONTROL_V2_ROOT)
+  : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const REAL_DEV_FOLDER_ROOT = path.resolve(REAL_V2_MAIN_ROOT, path.basename(path.dirname(REAL_V2_MAIN_ROOT)) === '.worktrees' ? '../../..' : '..');
+const REAL_OBSIDIAN_ROOT = process.env.DF_CONTROL_KB_ROOT
+  ? path.resolve(process.env.DF_CONTROL_KB_ROOT)
+  : path.resolve(REAL_DEV_FOLDER_ROOT, '../0. OBSIDIAN');
+
+test('Real-disk E2E: Desktop operates live against 0. OBSIDIAN (67 internal) + V2 main KB2 (40 accepted)', {
+  skip: !(fsSync.existsSync(path.join(REAL_OBSIDIAN_ROOT, 'knowledge', 'catalog.json')) && fsSync.existsSync(path.join(REAL_V2_MAIN_ROOT, 'knowledge', 'catalog.json'))),
+}, async (t) => {
+  const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desk-real-e2e-'));
+  t.after(() => fs.rm(dataRoot, { recursive: true, force: true }));
+
+  await fs.writeFile(path.join(dataRoot, 'workspace-roots.json'), JSON.stringify({
+    v2Root: REAL_V2_MAIN_ROOT,
+    devFolderRoot: REAL_DEV_FOLDER_ROOT,
+    kbRoot: REAL_OBSIDIAN_ROOT,
+    sharedKbAnchor: { expectedProjectId: '7c85d01f-3de1-4fe6-b090-960e41c20cf1' },
+  }), 'utf8');
+
+  const srv = createDesktopServer({ dataRoot });
+  await srv.listen();
+  t.after(() => srv.close());
+  const headers = { Authorization: `Bearer ${srv.token}`, 'Content-Type': 'application/json' };
+  const postTool = async (name, args = {}) => {
+    const res = await fetch(`http://${srv.host}:${srv.port}/api/ui/tool`, {
+      method: 'POST', headers, body: JSON.stringify({ name, arguments: args }),
+    });
+    assert.equal(res.status, 200, `${name} ${args.action || ''} expected 200`);
+    return (await res.json()).structuredContent;
+  };
+
+  const dash = await postTool('app_get_dashboard');
+  assert.equal(dash.hostCapabilities.hasLocalKb, true);
+  assert.deepEqual(dash.hostCapabilities.kbActions, [...DESKTOP_KB_ACTIONS_ALL]);
+  const kb = dash.summaries['knowledge-base'];
+  assert.ok(kb.localKb.acceptedCount >= 40, `Expected >=40 local KB2 accepted, got ${kb.localKb.acceptedCount}`);
+  assert.equal(kb.localKb.graph.coveragePct, 100);
+  assert.ok(kb.sharedKb.recordsCount >= 67, `Expected >=67 shared KB records, got ${kb.sharedKb.recordsCount}`);
+  assert.equal(kb.sharedKb.vaultStatus, 'connected');
+
+  const bridgeDcf = invokeBridgeChannel({ channel: 'kb:search', payload: { query: 'DCF' }, dataRoot });
+  assert.equal(bridgeDcf.ok, true);
+  assert.ok(bridgeDcf.payload.totalMatches >= 1);
+  assert.ok(bridgeDcf.payload.hits.some((h) => h.id === 'dcf-v3-architecture-and-roadmap'));
+
+  const recall = await postTool('app_kb_action', { action: 'recall', query: 'DCF', includeShared: true });
+  assert.equal(recall.ok, true);
+  assert.ok(recall.data.hits.some((h) => h.id === 'dcf-v3-architecture-and-roadmap'));
+
+  const radar = await postTool('app_kb_action', { action: 'radar' });
+  assert.equal(radar.ok, true);
+  assert.ok(radar.data.acceptedCount >= 40);
+
+  const reflect = await postTool('app_kb_action', { action: 'reflect' });
+  assert.equal(reflect.ok, true);
+
+  const brief = await postTool('app_kb_action', { action: 'brief', query: 'DCF', includeShared: true });
+  assert.equal(brief.ok, true);
+
+  const graph = await postTool('app_kb_action', { action: 'graph', entityId: kb.localKb.graph.topEntities[0].id, maxDepth: 2 });
+  assert.equal(graph.ok, true);
+
+  const read = await postTool('app_kb_action', { action: 'local_read', recordId: kb.localKb.records[0].id });
+  assert.equal(read.ok, true);
+});
+
+test('Workspace Picker integration: Desktop inspects, opens, creates, binds GitHub, merges projects, and enforces LAN read-only guard', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desk-ws-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+
+  const dataRoot = path.join(tmp, 'data');
+  const existingProj = path.join(tmp, 'my-dcf-app');
+  const parentDir = path.join(tmp, 'projects');
+  await fs.mkdir(dataRoot, { recursive: true });
+  await fs.mkdir(path.join(existingProj, '.git'), { recursive: true });
+  await fs.mkdir(path.join(existingProj, 'spec'), { recursive: true });
+  await fs.mkdir(parentDir, { recursive: true });
+
+  const srv = createDesktopServer({ dataRoot });
+  await srv.listen();
+  t.after(() => srv.close());
+  const headers = { Authorization: `Bearer ${srv.token}`, 'Content-Type': 'application/json' };
+  const postTool = (name, args = {}) => fetch(`http://${srv.host}:${srv.port}/api/ui/tool`, {
+    method: 'POST', headers, body: JSON.stringify({ name, arguments: args }),
+  });
+
+  // 1. Dashboard advertises full workspace picker capabilities
+  const dash1 = (await (await postTool('app_get_dashboard')).json()).structuredContent;
+  assert.equal(dash1.hostCapabilities.hasWorkspacePicker, true);
+  assert.deepEqual(dash1.hostCapabilities.workspaceActions, [...DESKTOP_WORKSPACE_ACTIONS_FULL]);
+  assert.ok(dash1.hostCapabilities.allowedTools.includes('app_workspace_action'));
+
+  // 2. inspect_folder detects Git + spec markers
+  const inspRes = await postTool('app_workspace_action', { action: 'inspect_folder', folderPath: existingProj });
+  assert.equal(inspRes.status, 200);
+  const inspSc = (await inspRes.json()).structuredContent;
+  assert.equal(inspSc.ok, true);
+  assert.equal(inspSc.markers.hasGit, true);
+  assert.equal(inspSc.markers.hasTz, true);
+
+  // 3. open_folder persists active + recent workspaces and surfaces project in project-analytics
+  const openSc = (await (await postTool('app_workspace_action', { action: 'open_folder', folderPath: existingProj })).json()).structuredContent;
+  assert.equal(openSc.ok, true);
+  const cfgOnDisk = JSON.parse(await fs.readFile(path.join(dataRoot, 'control-plane-config.json'), 'utf8'));
+  assert.equal(cfgOnDisk.activeWorkspacePath, existingProj);
+  assert.equal(cfgOnDisk.recentWorkspaces.length, 1);
+
+  const dash2 = (await (await postTool('app_get_dashboard')).json()).structuredContent;
+  assert.equal(dash2.summaries['workspace-picker'].activeWorkspacePath, existingProj);
+  assert.ok(dash2.summaries['project-analytics'].projects.some((p) => p.name === 'my-dcf-app'));
+
+  // 4. bind_github_repo persists repo slug without overwriting active project
+  const bindSc = (await (await postTool('app_workspace_action', {
+    action: 'bind_github_repo',
+    folderPath: existingProj,
+    githubRepo: 'g0ldenc0de2027/my-dcf-app',
+    initGitRemote: false,
+  })).json()).structuredContent;
+  assert.equal(bindSc.ok, true);
+  assert.equal(bindSc.githubRepo.slug, 'g0ldenc0de2027/my-dcf-app');
+
+  // 5. create_project dryRun and real empty project creation with Design DNA
+  const drySc = (await (await postTool('app_workspace_action', {
+    action: 'create_project',
+    parentDir,
+    name: 'vk-pilot-empty',
+    preset: 'empty',
+    designArchetype: 'industrial-precision',
+    dryRun: true,
+  })).json()).structuredContent;
+  assert.equal(drySc.ok, true);
+  assert.equal(drySc.dryRun, true);
+
+  const createSc = (await (await postTool('app_workspace_action', {
+    action: 'create_project',
+    parentDir,
+    name: 'vk-pilot-empty',
+    preset: 'empty',
+    designArchetype: 'industrial-precision',
+    dryRun: false,
+  })).json()).structuredContent;
+  assert.equal(createSc.ok, true);
+  const createdDir = path.join(parentDir, 'vk-pilot-empty');
+  assert.equal(fsSync.existsSync(path.join(createdDir, '.df-design-dna.json')), true);
+  assert.equal(fsSync.existsSync(path.join(createdDir, '.df-project-meta.json')), true);
+
+  // 6. Diagnostics reports non-leaking workspace counts
+  const diag = await (await fetch(`http://${srv.host}:${srv.port}/api/diagnostics`, { headers })).json();
+  assert.equal(diag.workspace.activeConfigured, true);
+  assert.equal(diag.workspace.recentCount, 2);
+  assert.equal(JSON.stringify(diag).includes(existingProj), false);
+  assert.equal(JSON.stringify(diag).includes(createdDir), false);
+
+  // 7. allowLan: true keeps workspace picker read-only (inspect_folder only)
+  const lanSrv = createDesktopServer({ dataRoot, allowLan: true });
+  await lanSrv.listen();
+  t.after(() => lanSrv.close());
+  const lanPost = (args) => fetch(`http://${lanSrv.host}:${lanSrv.port}/api/ui/tool`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${lanSrv.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'app_workspace_action', arguments: args }),
+  });
+  const lanDash = (await (await fetch(`http://${lanSrv.host}:${lanSrv.port}/api/ui/tool`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${lanSrv.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'app_get_dashboard', arguments: {} }),
+  })).json()).structuredContent;
+  assert.equal(lanDash.hostCapabilities.hasWorkspacePicker, false);
+  for (const blocked of ['pick_folder', 'open_folder', 'create_project', 'bind_github_repo']) {
+    assert.equal((await lanPost({ action: blocked, folderPath: existingProj })).status, 403, `LAN must block ${blocked}`);
+  }
+  assert.equal((await lanPost({ action: 'inspect_folder', folderPath: existingProj })).status, 200);
+});
+
+test('Full Control Center Engine in Desktop: all 19 modules, 48+ tools, isolated writes, confirmAction guard, and LAN isolation', {
+  skip: !(fsSync.existsSync(path.join(REAL_OBSIDIAN_ROOT, 'knowledge', 'catalog.json')) && fsSync.existsSync(path.join(REAL_V2_MAIN_ROOT, 'control-center', 'src', 'server', 'engine-factory.mjs'))),
+}, async (t) => {
+  const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desk-full-cc-'));
+  t.after(() => fs.rm(dataRoot, { recursive: true, force: true }));
+
+  await fs.writeFile(path.join(dataRoot, 'workspace-roots.json'), JSON.stringify({
+    v2Root: REAL_V2_MAIN_ROOT,
+    devFolderRoot: REAL_DEV_FOLDER_ROOT,
+    kbRoot: REAL_OBSIDIAN_ROOT,
+    sharedKbAnchor: { expectedProjectId: '7c85d01f-3de1-4fe6-b090-960e41c20cf1' },
+  }), 'utf8');
+
+  const srv = createDesktopServer({ dataRoot });
+  await srv.listen();
+  t.after(() => srv.close());
+  const headers = { Authorization: `Bearer ${srv.token}`, 'Content-Type': 'application/json' };
+  const callRaw = (name, args = {}) => fetch(`http://${srv.host}:${srv.port}/api/ui/tool`, {
+    method: 'POST', headers, body: JSON.stringify({ name, arguments: args }),
+  });
+  const callOk = async (name, args = {}) => {
+    const r = await callRaw(name, args);
+    assert.equal(r.status, 200, `${name} (${args.action || ''}) -> HTTP ${r.status}`);
+    return (await r.json()).structuredContent;
+  };
+
+  // 1. Health & Diagnostics advertise full engine without leaking paths
+  const health = await (await fetch(`http://${srv.host}:${srv.port}/api/health`, { headers })).json();
+  assert.equal(health.engineMode, 'full-control-center');
+  assert.equal(health.registeredModulesCount, 19);
+  assert.ok(health.registeredToolsCount >= 48);
+
+  const diag = await (await fetch(`http://${srv.host}:${srv.port}/api/diagnostics`, { headers })).json();
+  assert.equal(diag.engineMode, 'full-control-center');
+  assert.equal(diag.registeredModulesCount, 19);
+  assert.equal(JSON.stringify(diag).includes(REAL_V2_MAIN_ROOT), false);
+  assert.equal(JSON.stringify(diag).includes(REAL_OBSIDIAN_ROOT), false);
+  assert.equal(JSON.stringify(diag).includes(dataRoot), false);
+
+  // 2. Dashboard unlocks all 9 Minimal tabs + all 48+ tools
+  const dash = await callOk('app_get_dashboard', { skipPrFetch: true });
+  assert.equal(dash.hostMode, 'desktop');
+  assert.equal(dash.hostCapabilities.fullControlCenter, true);
+  assert.equal(dash.hostCapabilities.hasUsageEconomics, true);
+  assert.equal(dash.hostCapabilities.hasDesignSystem, true);
+  assert.equal(dash.hostCapabilities.supportedMinimalTabs.length, 9);
+  assert.ok(dash.hostCapabilities.allowedTools.length >= 50);
+
+  // 3. Exercise representative live tools across all major groups in isolated temp dataRoot
+  const todoCreate = await callOk('app_todo_action', { action: 'create_task', rawInput: 'Test Desktop Full Engine !1' });
+  assert.equal(todoCreate.ok, true);
+  const todoList = await callOk('app_todo_action', { action: 'query', smartList: 'all' });
+  assert.ok((todoList.snapshot?.tasks || []).length >= 1);
+
+  const impFix = await callOk('app_improvement_journal_action', {
+    action: 'record_fast_fix',
+    title: 'Desktop full engine test guard',
+    guardTest: 'desktop/test/desktop.test.mjs',
+  });
+  assert.equal(impFix.ok, true);
+  const impList = await callOk('app_improvement_journal_action', { action: 'list' });
+  assert.ok((impList.items || []).length >= 1);
+
+  const ideaCreate = await callOk('app_commercial_idea_action', {
+    action: 'create_idea',
+    title: 'Desktop Idea Smoke',
+    hypothesis: 'Fast local smoke validation',
+  });
+  assert.equal(ideaCreate.ok, true);
+  const ideaList = await callOk('app_commercial_idea_action', { action: 'list' });
+  assert.ok((ideaList.items || []).length >= 1);
+
+  const dsSynth = await callOk('app_design_system_action', {
+    action: 'synthesize_concepts',
+    domain: 'saas analytics workbench',
+  });
+  assert.ok(Array.isArray(dsSynth.concepts) && dsSynth.concepts.length >= 1);
+
+  const dsLint = await callOk('app_design_system_action', {
+    action: 'lint_snippet',
+    snippet: '<section class="panel"><button type="button" class="btn btn-primary">OK</button></section>',
+  });
+  assert.ok(dsLint.report);
+
+  const specState = await callOk('app_spec_studio_action', { action: 'get_state' });
+  assert.ok(specState);
+
+  const aiThreads = await callOk('app_ai_dialog_action', { action: 'list_threads' });
+  assert.ok(Array.isArray(aiThreads.threads));
+
+  const tw = await callOk('app_token_watch', { action: 'poll' });
+  assert.ok(tw);
+
+  const wsInsp = await callOk('app_workspace_action', { action: 'inspect_folder', folderPath: REAL_V2_MAIN_ROOT });
+  assert.equal(wsInsp.ok, true);
+
+  const kbRecall = await callOk('app_kb_action', { action: 'recall', query: 'DCF', includeShared: true });
+  assert.equal(kbRecall.ok, true);
+  assert.ok(kbRecall.data.hits.some((h) => h.id === 'dcf-v3-architecture-and-roadmap'));
+
+  const facPreview = await callOk('app_factory_action', {
+    action: 'scaffold_preview',
+    name: 'desk-preview-app',
+    profiles: ['ts-web'],
+  });
+  assert.equal(facPreview.ok, true);
+
+  // 4. Unconfirmed destructive confirmed-write stays blocked (403)
+  const unconfirmed = await callRaw('app_backup_action', { action: 'backup_run', targetId: 'v2:main' });
+  assert.equal(unconfirmed.status, 403);
+
+  // 5. allowLan: true NEVER boots full Control Center engine
+  const lanSrv = createDesktopServer({ dataRoot, allowLan: true });
+  await lanSrv.listen();
+  t.after(() => lanSrv.close());
+  const lanHeaders = { Authorization: `Bearer ${lanSrv.token}`, 'Content-Type': 'application/json' };
+  const lanHealth = await (await fetch(`http://${lanSrv.host}:${lanSrv.port}/api/health`, { headers: lanHeaders })).json();
+  assert.equal(lanHealth.engineMode, 'desktop-lite');
+  assert.equal(lanHealth.registeredModulesCount, 0);
+  const lanTodo = await fetch(`http://${lanSrv.host}:${lanSrv.port}/api/ui/tool`, {
+    method: 'POST', headers: lanHeaders, body: JSON.stringify({ name: 'app_todo_action', arguments: { action: 'query' } }),
+  });
+  assert.equal(lanTodo.status, 403);
+});
+
+test('Desktop extras: /token-watch route, /api/desktop/open-file containment, v2Root ARBITER discovery, and hubRoot forwarding', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desk-extras-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+
+  const dataRoot = path.join(tmp, 'data');
+  const v2Root = path.join(tmp, 'v2');
+  const hubRoot = path.join(tmp, 'hub');
+  const outsideFile = path.join(tmp, 'outside.txt');
+  const insideFile = path.join(v2Root, 'report.md');
+  const twHtmlPath = path.join(tmp, 'token-watch.html');
+  await fs.mkdir(dataRoot, { recursive: true });
+  await fs.mkdir(path.join(v2Root, '.work', 'arbiter'), { recursive: true });
+  await fs.mkdir(hubRoot, { recursive: true });
+  await fs.writeFile(outsideFile, 'outside', 'utf8');
+  await fs.writeFile(insideFile, '# Inside Report', 'utf8');
+  await fs.writeFile(twHtmlPath, '<!doctype html><html><head><title>TW</title></head><body>TW</body></html>', 'utf8');
+
+  // Seed v2Root/.work/arbiter/runtime.sqlite with lifecycle_state and model_telemetry_stats
+  const dbPath = path.join(v2Root, '.work', 'arbiter', 'runtime.sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE tasks (task_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, lifecycle_state TEXT, updated_at_utc TEXT);
+    CREATE TABLE runs (run_id TEXT PRIMARY KEY, task_id TEXT, state TEXT);
+    CREATE TABLE waves (wave_id TEXT PRIMARY KEY);
+    CREATE TABLE events (seq INTEGER PRIMARY KEY);
+    CREATE TABLE model_telemetry_stats (provider_id TEXT, model_id TEXT);
+    INSERT INTO tasks VALUES ('T-1', 'demo', 'Test task', 'DONE', '2026-12-28T00:00:00Z');
+    INSERT INTO model_telemetry_stats VALUES ('codex', 'gpt-6.3-astra');
+  `);
+  db.close();
+
+  await fs.writeFile(path.join(dataRoot, 'workspace-roots.json'), JSON.stringify({
+    v2Root,
+    hubRoot,
+    devFolderRoot: tmp,
+  }), 'utf8');
+
+  const openedPaths = [];
+  const srv = createDesktopServer({
+    dataRoot,
+    tokenWatchBundlePath: twHtmlPath,
+    openFileImpl: async (p) => { openedPaths.push(p); return true; },
+  });
+  await srv.listen();
+  t.after(() => srv.close());
+  const headers = { Authorization: `Bearer ${srv.token}`, 'Content-Type': 'application/json' };
+
+  // 1. /token-watch serves HTML with injected Desktop runtime + CSRF meta
+  const twRes = await fetch(`http://${srv.host}:${srv.port}/token-watch`, { headers });
+  assert.equal(twRes.status, 200);
+  const twBody = await twRes.text();
+  assert.ok(twBody.includes('<meta name="df-desktop-runtime" content="1">'));
+  assert.ok(twBody.includes('<meta name="df-desktop-csrf" content="'));
+
+  // 2. /api/health & /api/diagnostics report tokenWatchBundled + ARBITER from v2Root
+  const health = await (await fetch(`http://${srv.host}:${srv.port}/api/health`, { headers })).json();
+  assert.equal(health.tokenWatchBundled, true);
+  assert.equal(health.arbiterStatus, 'ready');
+  const diag = await (await fetch(`http://${srv.host}:${srv.port}/api/diagnostics`, { headers })).json();
+  assert.equal(diag.tokenWatchBundled, true);
+  assert.equal(diag.arbiter.status, 'ready');
+  assert.equal(diag.arbiter.tasks, 1);
+  assert.equal(diag.arbiter.telemetryModels, 1);
+
+  // 3. /api/desktop/open-file allows file inside v2Root, blocks file outside roots
+  const okOpen = await fetch(`http://${srv.host}:${srv.port}/api/desktop/open-file`, {
+    method: 'POST', headers, body: JSON.stringify({ path: insideFile }),
+  });
+  assert.equal(okOpen.status, 200);
+  assert.equal((await okOpen.json()).opened, true);
+  assert.equal(openedPaths.length, 1);
+
+  // Remove devFolderRoot from allowed roots by checking system file outside all roots
+  const sysHosts = process.platform === 'win32'
+    ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'drivers', 'etc', 'hosts')
+    : '/etc/hosts';
+  const badOpen = await fetch(`http://${srv.host}:${srv.port}/api/desktop/open-file`, {
+    method: 'POST', headers, body: JSON.stringify({ path: sysHosts }),
+  });
+  assert.equal(badOpen.status, 403);
+  assert.equal((await badOpen.json()).error, 'PATH_OUTSIDE_WORKSPACE_ROOTS');
+
+  // 4. allowLan blocks /api/desktop/open-file
+  const lanSrv = createDesktopServer({ dataRoot, allowLan: true });
+  await lanSrv.listen();
+  t.after(() => lanSrv.close());
+  const lanOpen = await fetch(`http://${lanSrv.host}:${lanSrv.port}/api/desktop/open-file`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${lanSrv.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: insideFile }),
+  });
+  assert.equal(lanOpen.status, 403);
+  assert.equal((await lanOpen.json()).error, 'LAN_OPEN_FILE_FORBIDDEN');
+
+  // 5. Full engine forwards hubRoot when pointing to real V2 main + temp hubRoot
+  const fullData = path.join(tmp, 'full-data');
+  await fs.mkdir(fullData, { recursive: true });
+  await fs.writeFile(path.join(fullData, 'workspace-roots.json'), JSON.stringify({
+    v2Root: REAL_V2_MAIN_ROOT,
+    hubRoot,
+    devFolderRoot: path.dirname(REAL_V2_MAIN_ROOT),
+    kbRoot: REAL_OBSIDIAN_ROOT,
+  }), 'utf8');
+  const fullSrv = createDesktopServer({ dataRoot: fullData, tokenWatchBundlePath: twHtmlPath });
+  await fullSrv.listen();
+  t.after(() => fullSrv.close());
+  const fullHeaders = { Authorization: `Bearer ${fullSrv.token}`, 'Content-Type': 'application/json' };
+  const fullHealth = await (await fetch(`http://${fullSrv.host}:${fullSrv.port}/api/health`, { headers: fullHeaders })).json();
+  assert.equal(fullHealth.engineMode, 'full-control-center');
+  assert.equal(fullHealth.hubConfigured, true);
+  assert.equal(fullHealth.tokenWatchBundled, true);
+  const fullDash = (await (await fetch(`http://${fullSrv.host}:${fullSrv.port}/api/ui/tool`, {
+    method: 'POST', headers: fullHeaders, body: JSON.stringify({ name: 'app_get_dashboard', arguments: { skipPrFetch: true } }),
+  })).json()).structuredContent;
+  assert.equal(fullDash.hostCapabilities.hasTokenWatch, true);
+});
+
+test('Deep polish regressions: lite readers >100 rows, mergeProjects same basename, KB_QUERY_TOO_LONG, explicit 404 projectId, spawn error, engine close race', async (t) => {
+  const { createDesktopWorkspaceRuntime } = await import('../src/workspace-runtime.mjs');
+  const { createDesktopKbRuntime } = await import('../src/kb-runtime.mjs');
+  const { openDesktopWorkspaceFile } = await import('../src/desktop-extras.mjs');
+  const { createDesktopFullEngineRuntime } = await import('../src/full-engine-runtime.mjs');
+  const { readDesktopJournalFromDisk, readDesktopCommercialIdeasFromDisk } = await import('../src/lite-readers.mjs');
+
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desk-polish-'));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const safeFile = (p) => fsSync.existsSync(p) ? fsSync.realpathSync(p) : '';
+  const safeDir = (p) => fsSync.existsSync(p) ? fsSync.realpathSync(p) : '';
+
+  // 1. lite-readers compute full-table stats & detail lookup beyond row 100
+  const jDb = new DatabaseSync(path.join(tmp, 'improvement-journal.sqlite'));
+  jDb.exec(`
+    CREATE TABLE improvements (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT, project_id TEXT, project_name TEXT, title TEXT, description TEXT, category TEXT, severity TEXT, track TEXT, autonomy_level TEXT, status TEXT, file_paths_json TEXT, repeat_count INTEGER, kb_check_json TEXT, verdict_json TEXT, kb_tier TEXT, guard_test TEXT, after_metric TEXT, created_at_utc TEXT, updated_at_utc TEXT);
+  `);
+  const insImp = jDb.prepare('INSERT INTO improvements (id, project_id, project_name, title, status, track, repeat_count, kb_tier) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+  for (let i = 1; i <= 105; i += 1) {
+    insImp.run(`IMP-${String(i).padStart(4, '0')}`, 'p1', 'Proj 1', `Item ${i}`, i === 1 ? 'new' : 'fixed', i <= 3 ? 'fast_fix' : 'journal', i === 1 ? 3 : 1, 'journal');
+  }
+  jDb.close();
+  const jRes = readDesktopJournalFromDisk(tmp, { detailId: 'IMP-0001', validateSafeLocalFile: safeFile });
+  assert.equal(jRes.available, true);
+  assert.equal(jRes.items.length, 100);
+  assert.equal(jRes.stats.total, 105);
+  assert.equal(jRes.stats.fastFixed, 3);
+  assert.equal(jRes.stats.awaitingDecision, 1);
+  assert.equal(jRes.stats.totalRepeatsPrevented, 2);
+  assert.equal(jRes.detail?.id, 'IMP-0001');
+
+  const cDb = new DatabaseSync(path.join(tmp, 'commercial-ideas.sqlite'));
+  cDb.exec(`
+    CREATE TABLE commercial_ideas (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT, title TEXT, hypothesis TEXT, target_audience TEXT, monetization_model TEXT, market TEXT, estimated_mvp_weeks INTEGER, stage TEXT, verdict TEXT, score INTEGER, wtp_stage TEXT, competitor_count INTEGER, risk_score INTEGER, radar_mode TEXT, radar_summary_json TEXT, mini_tz_markdown TEXT, refusal_reason TEXT, created_at_utc TEXT, updated_at_utc TEXT);
+  `);
+  const insIdea = cDb.prepare('INSERT INTO commercial_ideas (id, title, stage, verdict) VALUES (?, ?, ?, ?)');
+  for (let i = 1; i <= 105; i += 1) {
+    insIdea.run(`IDEA-${String(i).padStart(4, '0')}`, `Idea ${i}`, i === 1 ? 'in_development' : 'draft', i <= 2 ? 'GO' : 'WATCH');
+  }
+  cDb.close();
+  const cRes = readDesktopCommercialIdeasFromDisk(tmp, { detailId: 'IDEA-0001', validateSafeLocalFile: safeFile });
+  assert.equal(cRes.available, true);
+  assert.equal(cRes.items.length, 100);
+  assert.equal(cRes.stats.total, 105);
+  assert.equal(cRes.stats.go, 2);
+  assert.equal(cRes.stats.watch, 103);
+  assert.equal(cRes.stats.inDevelopment, 1);
+  assert.equal(cRes.detail?.id, 'IDEA-0001');
+
+  // 2. workspace-runtime.mergeProjects keeps two distinct folders with identical basename "api"
+  const wsRt = createDesktopWorkspaceRuntime({ dataRoot: tmp });
+  const merged = wsRt.mergeProjects([], {
+    discoveredProjects: [
+      { id: 'proj:a', name: 'api', path: path.join(tmp, 'team-a', 'api') },
+      { id: 'proj:b', name: 'api', path: path.join(tmp, 'team-b', 'api') },
+    ],
+  });
+  assert.equal(merged.length, 2);
+
+  // 3. kb-runtime distinguishes KB_QUERY_REQUIRED vs KB_QUERY_TOO_LONG
+  const kbRt = createDesktopKbRuntime({
+    dataRoot: tmp,
+    validateSafeLocalDir: safeDir,
+    readBoundedJsonSync: () => ({}),
+    invokeBridgeSearch: () => ({ ok: false, error: 'KB_SEARCH_NOT_IMPLEMENTED' }),
+  });
+  assert.equal((await kbRt.handleKbAction({ action: 'recall', query: '   ' })).body.error, 'KB_QUERY_REQUIRED');
+  assert.equal((await kbRt.handleKbAction({ action: 'recall', query: 'x'.repeat(4097) })).body.error, 'KB_QUERY_TOO_LONG');
+
+  // 4. desktop-extras handles failing openFileImpl cleanly without unhandled errors
+  const sampleFile = path.join(tmp, 'note.txt');
+  await fs.writeFile(sampleFile, 'hi', 'utf8');
+  const openFail = await openDesktopWorkspaceFile({
+    rawPath: sampleFile,
+    allowedRoots: [tmp],
+    validateSafeLocalFile: safeFile,
+    validateSafeLocalDir: safeDir,
+    openFileImpl: async () => { throw new Error('ENOENT_OPENER'); },
+  });
+  assert.equal(openFail.ok, false);
+  assert.equal(openFail.error, 'OPEN_FILE_FAILED');
+
+  // 5. full-engine-runtime close() prevents late init from reactivating engine
+  const engRt = createDesktopFullEngineRuntime({
+    dataRoot: tmp,
+    kbRuntime: kbRt,
+    validateSafeLocalDir: safeDir,
+    validateSafeLocalFile: safeFile,
+    readBoundedJsonSync: () => ({}),
+    readArbiterSummaryFromDisk: () => ({ dbPresent: false }),
+  });
+  await engRt.close();
+  assert.equal(await engRt.ensureReady(), false);
+  assert.equal(engRt.getMeta().active, false);
+
+  // 6. Lite app_project_analytics_query returns 404 PROJECT_NOT_FOUND for unknown explicit projectId
+  const srv = createDesktopServer({ dataRoot: tmp });
+  await srv.listen();
+  t.after(() => srv.close());
+  const headers = { Authorization: `Bearer ${srv.token}`, 'Content-Type': 'application/json' };
+  const unknownProj = await fetch(`http://${srv.host}:${srv.port}/api/ui/tool`, {
+    method: 'POST', headers, body: JSON.stringify({ name: 'app_project_analytics_query', arguments: { projectId: 'does-not-exist' } }),
+  });
+  assert.equal(unknownProj.status, 404);
+  assert.equal((await unknownProj.json()).error, 'PROJECT_NOT_FOUND');
 });

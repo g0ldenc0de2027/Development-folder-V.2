@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$OutDir,
@@ -101,7 +101,28 @@ try {
 
     Copy-Item -LiteralPath (Join-Path $desktopSrc 'package.json') -Destination (Join-Path $stagingDir 'package.json') -Force
     [void][IO.Directory]::CreateDirectory((Join-Path $stagingDir 'src'))
-    Copy-Item -LiteralPath (Join-Path $desktopSrc 'src/main.mjs') -Destination (Join-Path $stagingDir 'src/main.mjs') -Force
+    $desktopMainPath = Join-Path $desktopSrc 'src/main.mjs'
+    $stagedMainPath = Join-Path $stagingDir 'src/main.mjs'
+    $kbRuntimePath = Join-Path $desktopSrc 'src/kb-runtime.mjs'
+    $ccKbModulePath = Join-Path $repoRoot 'control-center/src/modules/knowledge-base.mjs'
+    $esbuildMainPath = Join-Path $repoRoot 'control-center/node_modules/esbuild/lib/main.js'
+    if ([IO.File]::Exists($kbRuntimePath) -and [IO.File]::Exists($ccKbModulePath)) {
+        if (-not [IO.File]::Exists($esbuildMainPath)) {
+            throw 'INSTALLER_ESBUILD_MISSING'
+        } else {
+            $bundleScript = "import fs from 'node:fs'; import { pathToFileURL } from 'node:url'; const { buildSync } = await import(pathToFileURL(process.argv[1]).href); const res = buildSync({ entryPoints: [process.argv[2]], bundle: true, write: false, platform: 'node', format: 'esm', target: 'node22', legalComments: 'none', banner: { js: '// Bundled DF Studio Desktop Runtime' } }); if (!res.outputFiles?.length) throw new Error('ESBUILD_EMPTY_OUTPUT'); fs.writeFileSync(process.argv[3], res.outputFiles[0].contents);"
+            $prevNodeOut = & node --input-type=module -e $bundleScript $esbuildMainPath $desktopMainPath $stagedMainPath 2>&1
+            if ($LASTEXITCODE -ne 0 -or -not [IO.File]::Exists($stagedMainPath)) {
+                throw ("INSTALLER_DESKTOP_BUNDLE_FAILED:$LASTEXITCODE " + (($prevNodeOut | Out-String).Trim()))
+            }
+            $chkOut = & node --check $stagedMainPath 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                throw ("INSTALLER_DESKTOP_BUNDLE_SYNTAX_FAILED:$LASTEXITCODE " + (($chkOut | Out-String).Trim()))
+            }
+        }
+    } else {
+        Copy-Item -LiteralPath $desktopMainPath -Destination $stagedMainPath -Force
+    }
     $resolvedUiBundle = if (-not [string]::IsNullOrWhiteSpace($UiBundlePath)) {
         if (-not (Test-Path -LiteralPath $UiBundlePath -PathType Leaf)) { throw 'DESKTOP_UI_BUNDLE_MISSING' }
         $UiBundlePath
@@ -133,7 +154,10 @@ try {
             $newerUi = $watchedUiInputs | Where-Object { $_.LastWriteTimeUtc -gt $bundleMtime } | Select-Object -First 1
             if ($null -ne $newerUi) { $needsUiBuild = $true }
         }
-        if ($needsUiBuild -and (Test-Path -LiteralPath $ccNodeModules -PathType Container) -and (Get-Command npm -CommandType Application -ErrorAction SilentlyContinue)) {
+        if ($needsUiBuild) {
+            if (-not (Test-Path -LiteralPath $ccNodeModules -PathType Container) -or -not (Get-Command npm -CommandType Application -ErrorAction SilentlyContinue)) {
+                if ($RebuildUi.IsPresent) { throw 'INSTALLER_UI_REBUILD_PREREQS_MISSING' }
+            } else {
             $prevNpmPy = $env:npm_config_python
             Remove-Item Env:npm_config_python -ErrorAction SilentlyContinue
             try {
@@ -151,6 +175,7 @@ try {
             } finally {
                 if ($null -ne $prevNpmPy) { $env:npm_config_python = $prevNpmPy }
             }
+            }
         }
         if (Test-Path -LiteralPath $defaultUiBundle -PathType Leaf) { $defaultUiBundle } else { '' }
     }
@@ -162,6 +187,14 @@ try {
     if ($uiBundled) {
         [void][IO.Directory]::CreateDirectory((Join-Path $stagingDir 'ui'))
         Copy-Item -LiteralPath $resolvedUiBundle -Destination (Join-Path $stagingDir 'ui/app.html') -Force
+        $resolvedTwBundle = if (-not [string]::IsNullOrWhiteSpace($UiBundlePath)) {
+            Join-Path (Split-Path -Parent $resolvedUiBundle) 'token-watch.html'
+        } else {
+            Join-Path $repoRoot 'control-center/dist/token-watch.html'
+        }
+        if ([IO.File]::Exists($resolvedTwBundle)) {
+            Copy-Item -LiteralPath $resolvedTwBundle -Destination (Join-Path $stagingDir 'ui/token-watch.html') -Force
+        }
     }
 
     $cmdLauncher = @'
@@ -176,7 +209,19 @@ if exist "%APP_DIR%desktop-config.json" (
 if not "%CFG_DATA%"=="" set "DF_DATA_ROOT=%CFG_DATA%"
 if "%DF_DATA_ROOT%"=="" set "DF_DATA_ROOT=%LOCALAPPDATA%\DF-Studio-Desktop"
 if exist "%APP_DIR%ui\app.html" set "DF_DESKTOP_UI_BUNDLE=%APP_DIR%ui\app.html"
-node "%APP_DIR%src\main.mjs" "%DF_DATA_ROOT%"
+if exist "%APP_DIR%ui\token-watch.html" set "DF_DESKTOP_TOKEN_WATCH_BUNDLE=%APP_DIR%ui\token-watch.html"
+if "%DF_DESKTOP_NO_BROWSER%"=="1" (
+  node "%APP_DIR%src\main.mjs" "%DF_DATA_ROOT%"
+  exit /b %ERRORLEVEL%
+)
+where pwsh.exe >nul 2>nul
+if errorlevel 1 (
+  node "%APP_DIR%src\main.mjs" "%DF_DATA_ROOT%"
+  exit /b %ERRORLEVEL%
+)
+set "DF_APP_MAIN=%APP_DIR%src\main.mjs"
+pwsh.exe -NoLogo -NoProfile -Command "$ErrorActionPreference='Continue'; $opened=$false; $edgeCandidates=@((Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'),(Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe'),(Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe')); & node $env:DF_APP_MAIN $env:DF_DATA_ROOT 2>&1 | ForEach-Object { $line=[string]$_; Write-Host $line; if (-not $opened -and $line -match '^Desktop launch URL:\s+(http://127\.0\.0\.1:\d+/auth/launch\?code=\S+)$') { $url=$Matches[1]; $opened=$true; $browser=$edgeCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1; if ($browser) { Start-Process -FilePath $browser -ArgumentList ('--app=' + $url) } else { Start-Process -FilePath $url } } }; exit $LASTEXITCODE"
+exit /b %ERRORLEVEL%
 '@
     [IO.File]::WriteAllBytes((Join-Path $stagingDir 'df-studio-desktop.cmd'), $utf8.GetBytes((($cmdLauncher -replace "`r`n", "`n") -replace "`n", "`r`n")))
 
@@ -254,11 +299,14 @@ function Read-DesktopInstallation([string]$InstallRoot) {
     return $config
 }
 
-$managedProgramAllowlist = @('src/main.mjs','package.json','df-studio-desktop.cmd','ui/app.html')
+$managedProgramAllowlist = @('src/main.mjs','package.json','df-studio-desktop.cmd','ui/app.html','ui/token-watch.html')
 $programNames = [Collections.Generic.List[string]]::new()
 $programNames.AddRange([string[]]@('src/main.mjs','package.json','df-studio-desktop.cmd'))
 if ([IO.File]::Exists((Join-Path $PSScriptRoot 'ui/app.html'))) {
     $programNames.Add('ui/app.html')
+}
+if ([IO.File]::Exists((Join-Path $PSScriptRoot 'ui/token-watch.html'))) {
+    $programNames.Add('ui/token-watch.html')
 }
 
 function Get-DesktopDigest([string]$Path) {
@@ -318,7 +366,7 @@ function Get-SafeDesktopProgramFiles([string]$InstallRoot) {
             }
         }
     }
-    foreach ($name in @('src/main.mjs','ui/app.html','main.mjs','package.json','df-studio-desktop.cmd','desktop-config.json','.df-install-journal.json')) {
+    foreach ($name in @('src/main.mjs','ui/app.html','ui/token-watch.html','main.mjs','package.json','df-studio-desktop.cmd','desktop-config.json','.df-install-journal.json')) {
         try {
             $item = Get-Item -LiteralPath (Join-Path $InstallRoot $name) -Force
         } catch [Management.Automation.ItemNotFoundException] {
@@ -378,7 +426,7 @@ function Remove-DesktopVersionSlot([string]$SlotDir) {
     if (-not $slotItem.PSIsContainer -or ($slotItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw 'UNSAFE_DESKTOP_PROGRAM_FILE'
     }
-    foreach ($name in @('src/main.mjs','ui/app.html','package.json','df-studio-desktop.cmd','desktop-config.json')) {
+    foreach ($name in @('src/main.mjs','ui/app.html','ui/token-watch.html','package.json','df-studio-desktop.cmd','desktop-config.json')) {
         $p = Join-Path $SlotDir $name
         if ([IO.File]::Exists($p)) {
             $fi = Get-Item -LiteralPath $p -Force
@@ -984,15 +1032,16 @@ Write-Output ([pscustomobject][ordered]@{
         $exeOut = $null
         $exeSha = $null
         if ($BuildExe) {
-            $iexpress = Get-Command iexpress.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($null -eq $iexpress) { throw 'IEXPRESS_EXE_NOT_FOUND' }
             $exeName = "df-studio-desktop-" + $Version + "-setup.exe"
             $stagedExe = Join-Path $pubStageDir $exeName
             $iexSourceDir = $stagingDir
             $iexPayloadRoot = $stagingDir
             $iexTargetExe = $stagedExe
             if ($stagingDir -match '[^\x00-\x7F]' -or $stagedExe -match '[^\x00-\x7F]') {
-                $asciiBase = if ($env:SystemRoot -and ($env:SystemRoot -notmatch '[^\x00-\x7F]') -and (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'Temp') -PathType Container)) {
+                $userTemp = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath())
+                $asciiBase = if ($userTemp -and ($userTemp -notmatch '[^\x00-\x7F]') -and (Test-Path -LiteralPath $userTemp -PathType Container)) {
+                    $userTemp
+                } elseif ($env:SystemRoot -and ($env:SystemRoot -notmatch '[^\x00-\x7F]') -and (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'Temp') -PathType Container)) {
                     Join-Path $env:SystemRoot 'Temp'
                 } else {
                     'C:\Temp'
@@ -1004,7 +1053,7 @@ Write-Output ([pscustomobject][ordered]@{
                 $iexPayloadRoot = $asciiStageDir
                 $iexTargetExe = Join-Path $asciiStageDir $exeName
             }
-            # IExpress flattens source subdirectories, so package the release tree into one zip with flat bootstrappers.
+            # Flat zip packaging avoids nested path flattening issues across SFX builders.
             $iexPayloadZip = Join-Path $iexSourceDir 'payload.zip'
             if ([IO.File]::Exists($iexPayloadZip)) { [IO.File]::Delete($iexPayloadZip) }
             $iexPayloadTemp = Join-Path $pubStageDir ('payload-' + [guid]::NewGuid().ToString('N') + '.zip')
@@ -1020,7 +1069,7 @@ chcp 65001 >nul
 setlocal
 set "PS_EXE=pwsh.exe"
 where pwsh.exe >nul 2>nul || set "PS_EXE=powershell.exe"
-"%PS_EXE%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0bootstrap.ps1" %*
+"%PS_EXE%" -STA -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0bootstrap.ps1" %*
 exit /b %ERRORLEVEL%
 '@
             $bootstrapPs1 = @'
@@ -1031,12 +1080,226 @@ Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $payloadZip = Join-Path $PSScriptRoot 'payload.zip'
 if (-not [IO.File]::Exists($payloadZip)) { throw 'DESKTOP_SETUP_PAYLOAD_MISSING' }
+
+function Show-SetupError([string]$Title, [string]$Message) {
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        [void][System.Windows.Forms.MessageBox]::Show(
+            $Message,
+            $Title,
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Error
+        )
+    } catch {
+        [Console]::Error.WriteLine("$Title`: $Message")
+    }
+}
+
 $tempDir = Join-Path ([IO.Path]::GetTempPath()) ('df-desktop-setup-' + [guid]::NewGuid().ToString('N'))
 try {
     [IO.Compression.ZipFile]::ExtractToDirectory($payloadZip, $tempDir)
     $installScript = Join-Path $tempDir 'install.ps1'
     if (-not [IO.File]::Exists($installScript)) { throw 'DESKTOP_SETUP_INSTALL_SCRIPT_MISSING' }
-    & $installScript @args
+
+    # CLI mode: keep exact headless behavior for automation and tests.
+    if ($args.Count -gt 0) {
+        function Strip-OuterQuotes([string]$v) {
+            $t = $v.Trim()
+            if ($t.Length -ge 2 -and (($t[0] -eq '"' -and $t[$t.Length - 1] -eq '"') -or ($t[0] -eq "'" -and $t[$t.Length - 1] -eq "'"))) {
+                return $t.Substring(1, $t.Length - 2)
+            }
+            return $t
+        }
+        $splat = @{}
+        $i = 0
+        while ($i -lt $args.Count) {
+            $tok = Strip-OuterQuotes ([string]$args[$i])
+            if ($tok.StartsWith('-') -and $tok.Length -gt 1) {
+                $paramName = $tok.TrimStart('-')
+                if (($i + 1) -lt $args.Count) {
+                    $nextTok = Strip-OuterQuotes ([string]$args[$i + 1])
+                    if (-not $nextTok.StartsWith('-')) { $splat[$paramName] = $nextTok; $i += 2 }
+                    else { $splat[$paramName] = $true; $i += 1 }
+                } else { $splat[$paramName] = $true; $i += 1 }
+            } else { throw "UNEXPECTED_CLI_ARGUMENT: $tok" }
+        }
+        & $installScript @splat
+        return
+    }
+
+    # Interactive double-click mode: verify PowerShell 7.6+ (required by install.ps1) and show WinForms wizard.
+    if ($PSVersionTable.PSVersion -lt [version]'7.6') {
+        Show-SetupError 'DF Studio Desktop — требуется PowerShell 7.6+' "Для установки DF Studio Desktop нужен PowerShell 7.6 или новее (pwsh.exe).`nТекущая версия: $($PSVersionTable.PSVersion)."
+        exit 1
+    }
+
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+
+    $defaultInstall = Join-Path $env:LOCALAPPDATA 'Programs\DF-Studio-Desktop'
+    $defaultData = Join-Path $env:LOCALAPPDATA 'DF-Studio-Desktop-Data'
+
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'Установка DF Studio Desktop'
+    $form.Size = New-Object System.Drawing.Size(560, 340)
+    $form.StartPosition = 'CenterScreen'
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.MaximizeBox = $false
+    $form.MinimizeBox = $true
+    $form.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
+
+    $lblTitle = New-Object System.Windows.Forms.Label
+    $lblTitle.Text = 'DF Studio Desktop — мастер установки'
+    $lblTitle.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+    $lblTitle.Location = New-Object System.Drawing.Point(20, 16)
+    $lblTitle.Size = New-Object System.Drawing.Size(505, 28)
+    $form.Controls.Add($lblTitle)
+
+    $lblInst = New-Object System.Windows.Forms.Label
+    $lblInst.Text = 'Папка программы:'
+    $lblInst.Location = New-Object System.Drawing.Point(20, 56)
+    $lblInst.Size = New-Object System.Drawing.Size(500, 20)
+    $form.Controls.Add($lblInst)
+
+    $txtInst = New-Object System.Windows.Forms.TextBox
+    $txtInst.Text = $defaultInstall
+    $txtInst.Location = New-Object System.Drawing.Point(20, 78)
+    $txtInst.Size = New-Object System.Drawing.Size(412, 26)
+    $form.Controls.Add($txtInst)
+
+    $btnInstBrowse = New-Object System.Windows.Forms.Button
+    $btnInstBrowse.Text = 'Обзор…'
+    $btnInstBrowse.Location = New-Object System.Drawing.Point(440, 76)
+    $btnInstBrowse.Size = New-Object System.Drawing.Size(86, 28)
+    $btnInstBrowse.Add_Click({
+        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dlg.Description = 'Выберите папку установки DF Studio Desktop'
+        $dlg.SelectedPath = $txtInst.Text
+        if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $txtInst.Text = $dlg.SelectedPath }
+    })
+    $form.Controls.Add($btnInstBrowse)
+
+    $lblData = New-Object System.Windows.Forms.Label
+    $lblData.Text = 'Папка данных (отдельно от папки программы):'
+    $lblData.Location = New-Object System.Drawing.Point(20, 118)
+    $lblData.Size = New-Object System.Drawing.Size(500, 20)
+    $form.Controls.Add($lblData)
+
+    $txtData = New-Object System.Windows.Forms.TextBox
+    $txtData.Text = $defaultData
+    $txtData.Location = New-Object System.Drawing.Point(20, 140)
+    $txtData.Size = New-Object System.Drawing.Size(412, 26)
+    $form.Controls.Add($txtData)
+
+    $btnDataBrowse = New-Object System.Windows.Forms.Button
+    $btnDataBrowse.Text = 'Обзор…'
+    $btnDataBrowse.Location = New-Object System.Drawing.Point(440, 138)
+    $btnDataBrowse.Size = New-Object System.Drawing.Size(86, 28)
+    $btnDataBrowse.Add_Click({
+        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dlg.Description = 'Выберите папку данных DF Studio Desktop'
+        $dlg.SelectedPath = $txtData.Text
+        if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $txtData.Text = $dlg.SelectedPath }
+    })
+    $form.Controls.Add($btnDataBrowse)
+
+    $chkDesktop = New-Object System.Windows.Forms.CheckBox
+    $chkDesktop.Text = 'Создать ярлык на Рабочем столе'
+    $chkDesktop.Checked = $true
+    $chkDesktop.Location = New-Object System.Drawing.Point(20, 180)
+    $chkDesktop.Size = New-Object System.Drawing.Size(460, 24)
+    $form.Controls.Add($chkDesktop)
+
+    $chkStartMenu = New-Object System.Windows.Forms.CheckBox
+    $chkStartMenu.Text = 'Создать ярлык в меню «Пуск»'
+    $chkStartMenu.Checked = $true
+    $chkStartMenu.Location = New-Object System.Drawing.Point(20, 206)
+    $chkStartMenu.Size = New-Object System.Drawing.Size(460, 24)
+    $form.Controls.Add($chkStartMenu)
+
+    $chkLaunch = New-Object System.Windows.Forms.CheckBox
+    $chkLaunch.Text = 'Запустить DF Studio Desktop после установки'
+    $chkLaunch.Checked = $true
+    $chkLaunch.Location = New-Object System.Drawing.Point(20, 232)
+    $chkLaunch.Size = New-Object System.Drawing.Size(460, 24)
+    $form.Controls.Add($chkLaunch)
+
+    $btnInstall = New-Object System.Windows.Forms.Button
+    $btnInstall.Text = 'Установить'
+    $btnInstall.Location = New-Object System.Drawing.Point(322, 264)
+    $btnInstall.Size = New-Object System.Drawing.Size(110, 30)
+    $form.AcceptButton = $btnInstall
+    $form.Controls.Add($btnInstall)
+
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text = 'Отмена'
+    $btnCancel.Location = New-Object System.Drawing.Point(440, 264)
+    $btnCancel.Size = New-Object System.Drawing.Size(86, 30)
+    $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $form.CancelButton = $btnCancel
+    $form.Controls.Add($btnCancel)
+
+    $btnInstall.Add_Click({
+        $instDir = $txtInst.Text.Trim()
+        $dataDir = $txtData.Text.Trim()
+        if (-not $instDir -or -not $dataDir) {
+            Show-SetupError 'DF Studio Desktop' 'Укажите папку программы и папку данных.'
+            return
+        }
+        $btnInstall.Enabled = $false
+        $btnCancel.Enabled = $false
+        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        try {
+            $null = & $installScript -InstallDir $instDir -DataRoot $dataDir
+            $launcherPath = Join-Path $instDir 'df-studio-desktop.cmd'
+            if ($chkDesktop.Checked -or $chkStartMenu.Checked) {
+                $wsh = New-Object -ComObject WScript.Shell
+                if ($chkDesktop.Checked) {
+                    $deskLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'DF Studio Desktop.lnk'
+                    $sc = $wsh.CreateShortcut($deskLnk)
+                    $sc.TargetPath = $launcherPath
+                    $sc.WorkingDirectory = $instDir
+                    $sc.Description = 'DF Studio Desktop'
+                    $sc.Save()
+                }
+                if ($chkStartMenu.Checked) {
+                    $menuLnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'DF Studio Desktop.lnk'
+                    $sc = $wsh.CreateShortcut($menuLnk)
+                    $sc.TargetPath = $launcherPath
+                    $sc.WorkingDirectory = $instDir
+                    $sc.Description = 'DF Studio Desktop'
+                    $sc.Save()
+                }
+            }
+            $form.Cursor = [System.Windows.Forms.Cursors]::Default
+            [void][System.Windows.Forms.MessageBox]::Show(
+                "Установка завершена!`n`nПрограмма: $instDir`nДанные: $dataDir",
+                'DF Studio Desktop',
+                [System.Windows.Forms.MessageBoxButtons]::OK,
+                [System.Windows.Forms.MessageBoxIcon]::Information
+            )
+            if ($chkLaunch.Checked -and [IO.File]::Exists($launcherPath)) {
+                Start-Process -FilePath $launcherPath -WorkingDirectory $instDir
+            }
+            $form.DialogResult = [System.Windows.Forms.DialogResult]::OK
+            $form.Close()
+        } catch {
+            $form.Cursor = [System.Windows.Forms.Cursors]::Default
+            $btnInstall.Enabled = $true
+            $btnCancel.Enabled = $true
+            Show-SetupError 'Ошибка установки DF Studio Desktop' $_.Exception.Message
+        }
+    })
+
+    [void]$form.ShowDialog()
+} catch {
+    if ($args.Count -eq 0) {
+        Show-SetupError 'Ошибка запуска установщика DF Studio Desktop' $_.Exception.Message
+    } else {
+        [Console]::Error.WriteLine($_.Exception.Message)
+    }
+    exit 1
 } finally {
     if ([IO.Directory]::Exists($tempDir)) {
         foreach ($entry in @(Get-ChildItem -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)) {
@@ -1049,43 +1312,15 @@ try {
     }
 }
 '@
+            $utf8Bom = [System.Text.UTF8Encoding]::new($true, $true)
+            $bootstrapPs1Path = Join-Path $iexSourceDir 'bootstrap.ps1'
             [IO.File]::WriteAllBytes((Join-Path $iexSourceDir 'bootstrap.cmd'), $utf8.GetBytes((($bootstrapCmd -replace "`r`n", "`n") -replace "`n", "`r`n")))
-            [IO.File]::WriteAllBytes((Join-Path $iexSourceDir 'bootstrap.ps1'), $utf8.GetBytes(($bootstrapPs1 -replace "`r`n", "`n")))
-            $iexSrcList = [Collections.Generic.List[string]]::new()
-            $iexSrcList.AddRange([string[]]@('payload.zip=', 'bootstrap.cmd=', 'bootstrap.ps1='))
-            $sedPath = Join-Path $iexSourceDir 'installer.sed'
-            $sedLines = @(
-                '[Version]',
-                'Class=IEXPRESS',
-                'SEDVersion=3',
-                '[Options]',
-                'PackagePurpose=InstallApp',
-                'ShowInstallProgramWindow=0',
-                'HideExtractAnimation=1',
-                'UseLongFileName=1',
-                'InsideCompressed=0',
-                'CAB_FixedSize=0',
-                'CAB_ResvCodeSigning=0',
-                'RebootMode=N',
-                'InstallPrompt=',
-                'DisplayLicense=',
-                'FinishMessage=',
-                "TargetName=$iexTargetExe",
-                'FriendlyName=DF Studio Desktop',
-                'AppLaunched=cmd /c bootstrap.cmd',
-                'PostInstallCmd=<None>',
-                'AdminQuietInstCmd=',
-                'UserQuietInstCmd=',
-                'SourceFiles=SourceFiles',
-                '[SourceFiles]',
-                "SourceFiles0=$iexSourceDir",
-                '[SourceFiles0]'
-            ) + $iexSrcList.ToArray()
-            [IO.File]::WriteAllText($sedPath, ($sedLines -join "`r`n") + "`r`n", [Text.Encoding]::ASCII)
-            & $iexpress.Source /N /Q $sedPath | Out-Null
-            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $iexTargetExe -PathType Leaf)) {
-                throw "IEXPRESS_BUILD_FAILED:$LASTEXITCODE"
-            }
+            [IO.File]::WriteAllBytes($bootstrapPs1Path, $utf8Bom.GetBytes(($bootstrapPs1 -replace "`r`n", "`n")))
+
+            $sfxStubModule = Join-Path $PSScriptRoot 'lib/DesktopSfxStub.psm1'
+            if (-not [IO.File]::Exists($sfxStubModule)) { throw "DESKTOP_SFX_MODULE_MISSING:$sfxStubModule" }
+            Import-Module $sfxStubModule -ErrorAction Stop
+            Build-DesktopSfxExecutable -SourceDir $iexSourceDir -PayloadZip $iexPayloadZip -BootstrapPs1Path $bootstrapPs1Path -TargetExe $iexTargetExe
             if ($iexTargetExe -cne $stagedExe) {
                 Copy-Item -LiteralPath $iexTargetExe -Destination $stagedExe -Force
             }

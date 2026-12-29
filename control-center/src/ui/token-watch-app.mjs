@@ -1,5 +1,6 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 import { dfIcon } from './df-icons.mjs';
+import { createDesktopHttpTransport, detectRuntimeMode } from './transport.mjs';
 
 const state = {
   snapshot: null,
@@ -18,6 +19,7 @@ const state = {
 };
 
 let appClient = null;
+let desktopTransport = null;
 let pollTimer = null;
 let requestSeq = 0;
 let queuedWindowRefresh = false;
@@ -412,6 +414,9 @@ async function ensureAppSessionToken() {
 }
 
 async function callWatchTool(args, { requireAuth = false } = {}) {
+  if (desktopTransport) {
+    return await desktopTransport.callTool('app_token_watch', args);
+  }
   if (!appClient) throw new Error('MCP App client is not initialized');
   const payloadArgs = { ...args };
   if (requireAuth) {
@@ -606,6 +611,22 @@ function attachEvents() {
 async function boot() {
   if (typeof document === 'undefined') return;
   attachEvents();
+  if (detectRuntimeMode() === 'desktop') {
+    desktopTransport = createDesktopHttpTransport();
+    try {
+      await desktopTransport.init();
+      const prefersLight = typeof window !== 'undefined'
+        && typeof window.matchMedia === 'function'
+        && window.matchMedia('(prefers-color-scheme: light)').matches;
+      document.documentElement.dataset.dfTheme = prefersLight ? 'light' : 'dark';
+      await pollNow({ silent: true });
+    } catch (err) {
+      state.loading = false;
+      state.error = err?.message || String(err);
+      renderTelemetryOnly();
+    }
+    return;
+  }
   appClient = new App({ name: 'DF Token Watch', version: '1.0.0' }, {});
 
   appClient.ontoolresult = (result) => {

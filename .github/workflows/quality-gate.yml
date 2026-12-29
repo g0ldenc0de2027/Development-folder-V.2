@@ -288,6 +288,13 @@ jobs:
               throw "design-system generate failed with exit code $LASTEXITCODE"
             }
           }
+          if (-not (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'control-center/node_modules/esbuild/lib/main.js') -PathType Leaf)) {
+            Remove-Item Env:npm_config_python -ErrorAction SilentlyContinue
+            & npm --prefix (Join-Path $env:GITHUB_WORKSPACE 'control-center') ci --ignore-scripts
+            if ($LASTEXITCODE -ne 0) {
+              throw "control-center npm ci --ignore-scripts failed with exit code $LASTEXITCODE"
+            }
+          }
           $shardArgs = @('-SuitesOnly', '-SuiteShardIndex', '${{ matrix.shard }}', '-SuiteShardTotal', '4')
           if ("${{ github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && toJSON(inputs.observe_first_go_test) == 'true' && 'observe' || 'normal' }}" -ceq 'observe') {
             $shardArgs += '-ObserveFirstGoTest'
