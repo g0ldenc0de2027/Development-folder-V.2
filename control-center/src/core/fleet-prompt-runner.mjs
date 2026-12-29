@@ -5,6 +5,7 @@ import {
   buildInspectorInvocation,
   defaultCliExecutor,
 } from './improvement-inspector-runner.mjs';
+import { getGlobalLlmCircuitBreaker } from './llm-circuit-breaker.mjs';
 import { redactSecrets } from './redaction.mjs';
 
 const MAX_REPLY_CHARS = 12000;
@@ -154,6 +155,8 @@ export async function runFleetPrompt({
   pluginRoot = '',
   timeoutMs = DEFAULT_PROMPT_TIMEOUT_MS,
   cliExecutor = null,
+  circuitBreaker = null,
+  bypassCircuitBreaker = false,
 } = {}) {
   const runnerId = normalizeFleetProviderId(providerId);
   const requestedModel = String(modelId || '').trim();
@@ -179,6 +182,23 @@ export async function runFleetPrompt({
       latencyMs: 0,
     };
   }
+  const breaker = bypassCircuitBreaker ? null : (circuitBreaker || getGlobalLlmCircuitBreaker());
+  const nowStart = Date.now();
+  if (breaker) {
+    const gate = breaker.canExecute(runnerId, nowStart);
+    if (!gate.allowed) {
+      return {
+        ok: false,
+        errorCode: 'PROVIDER_CIRCUIT_OPEN',
+        error: `Провайдер ${runnerId} временно на паузе (circuit breaker: ${gate.lastKind || 'OPEN'}, повтор через ${Math.ceil(gate.retryAfterMs / 1000)}с).`,
+        retryAfterMs: gate.retryAfterMs,
+        failureClass: gate.lastKind || '',
+        providerId: runnerId,
+        modelId: model,
+        latencyMs: 0,
+      };
+    }
+  }
   const execFn = typeof cliExecutor === 'function' ? cliExecutor : defaultCliExecutor;
   const started = Date.now();
   let raw;
@@ -191,15 +211,21 @@ export async function runFleetPrompt({
   const extracted = extractFleetReplyText(raw?.stdout || '');
   if (!raw?.ok || !extracted.text) {
     const errRaw = raw?.stderr || raw?.stdout || `exit=${raw?.exitCode ?? 1}`;
+    const cbRes = breaker
+      ? breaker.recordFailure(runnerId, { stderr: raw?.stderr, stdout: raw?.stdout, errorMessage: errRaw }, Date.now())
+      : null;
     return {
       ok: false,
       errorCode: raw?.exitCode === 124 ? 'CLI_TIMEOUT' : (raw?.exitCode === 125 ? 'CLI_LOOP_GUARD' : (raw?.exitCode === 126 ? 'CLI_IDLE_TIMEOUT' : 'CLI_EXEC_FAILED')),
       error: redactSecrets(String(errRaw)).slice(0, 240),
+      failureClass: cbRes?.classification?.kind || '',
+      circuitTripped: Boolean(cbRes?.tripped),
       providerId: runnerId,
       modelId: model,
       latencyMs,
     };
   }
+  breaker?.recordSuccess(runnerId);
   return {
     ok: true,
     providerId: runnerId,

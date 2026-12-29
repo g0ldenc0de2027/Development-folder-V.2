@@ -4,6 +4,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { discoverAntigravityCatalog } from './adapters/primary-providers.mjs';
+import { readCodexLocalQuotaSnapshot } from './usage-receipts.mjs';
 
 export const DEFAULT_TOKEN_WATCH_CONFIG = Object.freeze({
   windowMinutes: 30,
@@ -467,6 +468,7 @@ async function readAntigravityQuota({
   quotaSnapshotPaths = [],
   nowMs = Date.now(),
   allowLiveLs = true,
+  codexHomeDir = '',
 } = {}) {
   if (allowLiveLs && isLoopbackAddress(process.env.ANTIGRAVITY_LS_ADDRESS) && process.env.ANTIGRAVITY_CSRF_TOKEN) {
     if (liveQuotaCache.snapshot && nowMs - liveQuotaCache.fetchedAtMs < LIVE_QUOTA_CACHE_TTL_MS) {
@@ -678,6 +680,7 @@ export async function collectTokenWatchSnapshot({
   configOverride = null,
   nowMs = Date.now(),
   allowLiveLs = true,
+  codexHomeDir = '',
 } = {}) {
   const cfgState = configOverride
     ? { source: 'override', path: '', config: normalizeTokenWatchConfig(configOverride) }
@@ -844,6 +847,7 @@ export async function collectTokenWatchSnapshot({
     );
   }
   const quota = await readAntigravityQuota({ quotaSnapshotPaths, nowMs, allowLiveLs });
+  const codexQuota = readCodexLocalQuotaSnapshot(codexHomeDir ? { homeDir: codexHomeDir } : {});
 
   const metrics = {
     windowMinutes: cfg.windowMinutes,
@@ -883,6 +887,7 @@ export async function collectTokenWatchSnapshot({
     },
     leak,
     quota,
+    codexQuota,
     buckets,
   };
 

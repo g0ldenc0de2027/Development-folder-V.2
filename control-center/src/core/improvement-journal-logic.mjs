@@ -142,6 +142,45 @@ export function classifyFindingTriage({
   return { category: cat, severity: sev, autonomyLevel, track, reasons };
 }
 
+const RADARSCOUT_ONLY_PATH_RE = /(?:^|\/)(?:4\.\s*osint and deep research parser\/|src\/engines\/|src\/core\/(?:db|http-client|scan-scope-guard)\.mjs$|src\/server\/web-server\.mjs$)/i;
+
+export function inferProjectAttribution({
+  projectId = '',
+  projectName = '',
+  title = '',
+  filePaths = [],
+} = {}) {
+  const rawId = normalizeTextField(projectId || 'v2:main', 120) || 'v2:main';
+  const rawName = normalizeTextField(projectName || '', 160);
+  const lowId = rawId.toLowerCase();
+
+  if (lowId === 'radarscout:main') {
+    const fixedName = (!rawName || rawName === 'Development folder V.2' || rawName === rawId)
+      ? 'RadarScout Pro'
+      : rawName;
+    return { projectId: rawId, projectName: fixedName };
+  }
+
+  if (lowId === 'v2:main') {
+    const cleanTitle = String(title || '').trim();
+    const normPaths = (Array.isArray(filePaths) ? filePaths : [])
+      .map((f) => String(f || '').replace(/\\/g, '/').trim())
+      .filter(Boolean);
+    const hasRsPath = normPaths.some((p) => !/^control-center\//i.test(p) && RADARSCOUT_ONLY_PATH_RE.test(p));
+    if (/^radarscout\b/i.test(cleanTitle) || hasRsPath) {
+      return { projectId: 'radarscout:main', projectName: 'RadarScout Pro' };
+    }
+    if (/^(?:dcf|digital content factory)\b/i.test(cleanTitle)) {
+      return { projectId: 'dcf:main', projectName: 'Digital Content Factory' };
+    }
+    if (/^vk\s*shops\b/i.test(cleanTitle)) {
+      return { projectId: 'vk-shops:main', projectName: 'VK Shops' };
+    }
+  }
+
+  return { projectId: rawId, projectName: rawName || rawId };
+}
+
 export function selectInspectorPanel({
   finderVendor = 'unknown',
   severity = 'P2',

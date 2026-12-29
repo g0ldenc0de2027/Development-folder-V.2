@@ -15,6 +15,7 @@ import { buildTokenWatchSummaryLine, collectTokenWatchSnapshot, readTokenWatchCo
 import { redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
 import { attachProcessTeardown, startLivenessWatchdog, startPpidWatchdog } from '../core/mcp-hygiene.mjs';
 import { validateToolArgs } from '../modules/registry.mjs';
+import { createRetainedEvidenceStore, paginateToolsCatalog } from '../core/mcp-economy.mjs';
 import { createControlCenterContext } from './engine-factory.mjs';
 
 export { createControlCenterContext };
@@ -143,6 +144,7 @@ function redactDashboardForModel(dashboard) {
 
 export function createControlCenterMcpServer(ctx) {
   const STATUS_CACHE_TTL_MS = 10_000;
+  const evidenceStore = createRetainedEvidenceStore();
   // A local-only request and one that includes external PRs are distinct
   // snapshots. Both maps have at most two entries per server.
   const snapshots = new Map();
@@ -221,6 +223,7 @@ export function createControlCenterMcpServer(ctx) {
           },
         },
       },
+      ...evidenceStore.listResources(Date.now()),
     ],
     };
   });
@@ -228,6 +231,18 @@ export function createControlCenterMcpServer(ctx) {
   server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
     touchLiveness();
     const uri = request.params?.uri;
+    if (typeof uri === 'string' && uri.startsWith('df://evidence/')) {
+      const ev = evidenceStore.readResource(uri, { nowMs: Date.now() });
+      return {
+        contents: [
+          {
+            uri: ev.uri,
+            mimeType: ev.mimeType,
+            text: ev.text,
+          },
+        ],
+      };
+    }
     if (uri !== UI_RESOURCE_URI && uri !== TOKEN_WATCH_RESOURCE_URI) {
       throw new Error(`UNKNOWN_RESOURCE_URI:${uri}`);
     }
@@ -257,7 +272,7 @@ export function createControlCenterMcpServer(ctx) {
     };
   });
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
+  server.setRequestHandler(ListToolsRequestSchema, async (request) => {
     touchLiveness();
     const modelTools = [
       {
@@ -353,7 +368,16 @@ export function createControlCenterMcpServer(ctx) {
       },
     }));
 
-    return { tools: [...modelTools, ...moduleTools] };
+    const allTools = [...modelTools, ...moduleTools];
+    const paged = paginateToolsCatalog(allTools, {
+      cursor: request?.params?.cursor || '',
+      brief: process.env.DF_MCP_BRIEF === '1',
+      progressive: process.env.DF_MCP_PROGRESSIVE === '1',
+    });
+    return {
+      tools: paged.tools,
+      ...(paged.nextCursor ? { nextCursor: paged.nextCursor } : {}),
+    };
   });
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
@@ -469,9 +493,25 @@ export function createControlCenterMcpServer(ctx) {
           invalidateDashboardCache();
         }
         const failed = result?.ok === false || result?.success === false || Boolean(result?.error || result?.isError || result?.recoverable);
-        const text = result?.recoverable && result?.guidance
+        let text = result?.recoverable && result?.guidance
           ? `${name} [${result.code || 'GUIDANCE'}]: ${redactSecrets(result.guidance)}`
           : `${name}: ${failed ? 'failed' : 'ok'}`;
+        if (!failed && process.env.DF_MCP_RETAIN_EVIDENCE === '1') {
+          const serialized = JSON.stringify(result ?? null);
+          const retained = evidenceStore.maybeRetain(serialized, { toolName: name, nowMs: Date.now() });
+          if (retained.retained) {
+            return {
+              content: [{
+                type: 'text',
+                text: `${name}: ok (retained ${retained.byteLength} bytes at ${retained.uri})`,
+              }],
+              structuredContent: {
+                ok: true,
+                retainedEvidence: retained,
+              },
+            };
+          }
+        }
         return {
           content: [{ type: 'text', text }],
           structuredContent: failed ? { ...result, ok: false } : result,
