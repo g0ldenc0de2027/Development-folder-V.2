@@ -4,6 +4,19 @@ import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  ALLOWED_KB_CLASSIFICATIONS,
+  ALLOWED_KB_STATUSES,
+  createDesktopKbRuntime,
+  validateCatalogProjectIdStrict,
+} from './kb-runtime.mjs';
+import { createDesktopWorkspaceRuntime } from './workspace-runtime.mjs';
+import { createDesktopFullEngineRuntime } from './full-engine-runtime.mjs';
+import {
+  readDesktopCommercialIdeasFromDisk as readIdeasLite,
+  readDesktopJournalFromDisk as readJournalLite,
+} from './lite-readers.mjs';
+import { openDesktopWorkspaceFile, resolveDesktopTokenWatchBundle } from './desktop-extras.mjs';
 
 export const BRIDGE_CHANNELS = Object.freeze([
   'cockpit:status', 'arbiter:summary', 'telemetry:read', 'kb:search', 'control:ping',
@@ -13,6 +26,7 @@ export const DESKTOP_ALLOWED_UI_TOOLS = Object.freeze([
   'app_get_dashboard',
   'app_project_analytics_query',
   'app_kb_action',
+  'app_workspace_action',
   'app_read_log',
   'app_read_artifact',
   'app_improvement_journal_action',
@@ -34,6 +48,7 @@ export const LAN_FORBIDDEN_ROUTES = Object.freeze([
 const cloudFolder = /^(OneDrive|Dropbox|Google Drive|iCloudDrive|YandexDisk|Box|Nextcloud)$/i;
 const lifecyclePrefixes = LAN_FORBIDDEN_ROUTES.slice(0, 3);
 const maxBridgeBodyBytes = 16 * 1024;
+const maxUiToolBodyBytes = 512 * 1024;
 const minLaunchTokenLength = 32;
 const maxAuthFailureSources = 4096;
 const MAX_CACHED_CATALOGS = 16;
@@ -151,18 +166,14 @@ function readCachedCatalogJsonSync(catalogPath) {
   return structuredClone(data);
 }
 
-const ALLOWED_KB_STATUSES = new Set(['accepted', 'reviewed']);
-// Only explicitly portfolio-wide records are searchable across projects. Legacy
-// records without a classification field stay compatible; any declared
-// classification must be on the allowlist (internal/confidential/unknown denied).
-const ALLOWED_KB_CLASSIFICATIONS = new Set(['portfolio-general']);
 const SESSION_COOKIE_NAME = 'df_desktop_sid';
 const LAUNCH_CODE_TTL_MS = 120_000;
 
-function readArbiterDetailsFromDisk(dataRoot, arbiterDbPath = '') {
+function readArbiterDetailsFromDisk(dataRoot, arbiterDbPath = '', v2Root = '') {
   const candidates = [];
   if (arbiterDbPath) candidates.push(arbiterDbPath);
   if (dataRoot) candidates.push(path.join(dataRoot, 'runtime.sqlite'));
+  if (v2Root) candidates.push(path.join(v2Root, '.work', 'arbiter', 'runtime.sqlite'));
   for (const dbFile of candidates) {
     if (!dbFile) continue;
     let safeDb = '';
@@ -170,7 +181,7 @@ function readArbiterDetailsFromDisk(dataRoot, arbiterDbPath = '') {
       if (!existsSync(dbFile)) continue;
       safeDb = validateSafeLocalFile(dbFile);
     } catch {
-      return { status: 'unsafe_path_blocked', dbPresent: false, activeRuns: 0, tasks: 0, waves: 0, taskRows: [], runRows: [], projects: [] };
+      return { status: 'unsafe_path_blocked', dbPresent: false, activeRuns: 0, tasks: 0, waves: 0, eventsCount: 0, telemetryModels: 0, taskRows: [], runRows: [], projects: [] };
     }
     if (!safeDb) continue;
     let db = null;
@@ -179,28 +190,32 @@ function readArbiterDetailsFromDisk(dataRoot, arbiterDbPath = '') {
       const hasTasks = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'").get());
       const hasRuns = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").get());
       const hasWaves = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='waves'").get());
+      const hasEvents = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").get());
+      const hasTelemetry = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_telemetry_stats'").get());
       if (!hasTasks && !hasRuns && !hasWaves) {
-        return { status: 'uninitialized_schema', dbPresent: true, activeRuns: 0, tasks: 0, waves: 0, taskRows: [], runRows: [], projects: [] };
+        return { status: 'uninitialized_schema', dbPresent: true, activeRuns: 0, tasks: 0, waves: 0, eventsCount: 0, telemetryModels: 0, taskRows: [], runRows: [], projects: [] };
       }
       const cols = (table) => new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((r) => String(r.name)));
       const tasks = hasTasks ? Number(db.prepare('SELECT COUNT(*) AS c FROM tasks').get()?.c || 0) : 0;
       const activeRuns = hasRuns ? Number(db.prepare("SELECT COUNT(*) AS c FROM runs WHERE state IN ('STARTING', 'RUNNING')").get()?.c || 0) : 0;
       const waves = hasWaves ? Number(db.prepare('SELECT COUNT(*) AS c FROM waves').get()?.c || 0) : 0;
+      const eventsCount = hasEvents ? Number(db.prepare('SELECT COUNT(*) AS c FROM events').get()?.c || 0) : 0;
+      const telemetryModels = hasTelemetry ? Number(db.prepare('SELECT COUNT(*) AS c FROM model_telemetry_stats').get()?.c || 0) : 0;
       let taskRows = [];
       if (hasTasks) {
         const tc = cols('tasks');
         const sel = ['task_id'];
-        for (const c of ['project_id', 'title', 'state', 'status', 'wave_id', 'updated_at', 'priority']) {
+        for (const c of ['project_id', 'title', 'lifecycle_state', 'state', 'status', 'wave_id', 'updated_at_utc', 'updated_at', 'priority']) {
           if (tc.has(c)) sel.push(c);
         }
         taskRows = db.prepare(`SELECT ${sel.join(', ')} FROM tasks LIMIT 200`).all().map((r) => ({
           id: String(r.task_id || ''),
           projectId: String(r.project_id || 'default'),
           title: String(r.title || r.task_id || ''),
-          state: String(r.state || r.status || 'OPEN'),
+          state: String(r.lifecycle_state || r.state || r.status || 'OPEN'),
           waveId: String(r.wave_id || ''),
           priority: String(r.priority || 'P2'),
-          updatedAt: String(r.updated_at || ''),
+          updatedAt: String(r.updated_at_utc || r.updated_at || ''),
         }));
       }
       let runRows = [];
@@ -235,19 +250,19 @@ function readArbiterDetailsFromDisk(dataRoot, arbiterDbPath = '') {
           tasks: p.tasks.map((t) => ({ id: t.id, title: t.title, status: t.state, priority: t.priority, waveId: t.waveId })),
         };
       });
-      return { status: 'ready', dbPresent: true, activeRuns, tasks, waves, taskRows, runRows, activeRunRows, projects };
+      return { status: 'ready', dbPresent: true, activeRuns, tasks, waves, eventsCount, telemetryModels, taskRows, runRows, activeRunRows, projects };
     } catch {
-      return { status: 'unreadable_or_stub', dbPresent: true, activeRuns: 0, tasks: 0, waves: 0, taskRows: [], runRows: [], activeRunRows: [], projects: [] };
+      return { status: 'unreadable_or_stub', dbPresent: true, activeRuns: 0, tasks: 0, waves: 0, eventsCount: 0, telemetryModels: 0, taskRows: [], runRows: [], activeRunRows: [], projects: [] };
     } finally {
       try { db?.close(); } catch {}
     }
   }
-  return { status: 'not_initialized', dbPresent: false, activeRuns: 0, tasks: 0, waves: 0, taskRows: [], runRows: [], activeRunRows: [], projects: [] };
+  return { status: 'not_initialized', dbPresent: false, activeRuns: 0, tasks: 0, waves: 0, eventsCount: 0, telemetryModels: 0, taskRows: [], runRows: [], activeRunRows: [], projects: [] };
 }
 
-function readArbiterSummaryFromDisk(dataRoot, arbiterDbPath = '') {
-  const { status, dbPresent, activeRuns, tasks, waves } = readArbiterDetailsFromDisk(dataRoot, arbiterDbPath);
-  return { status, dbPresent, activeRuns, tasks, waves };
+function readArbiterSummaryFromDisk(dataRoot, arbiterDbPath = '', v2Root = '') {
+  const { status, dbPresent, activeRuns, tasks, waves, eventsCount, telemetryModels } = readArbiterDetailsFromDisk(dataRoot, arbiterDbPath, v2Root);
+  return { status, dbPresent, activeRuns, tasks, waves, eventsCount, telemetryModels };
 }
 
 function readBoundedTelemetryEvents(dataRoot, maxEvents = 100) {
@@ -387,10 +402,7 @@ const SEARCH_UNAVAILABLE = Object.freeze({
 });
 
 function validateCatalogProjectId(catalog, vaultProjectId) {
-  if (typeof vaultProjectId !== 'string' || !vaultProjectId) return false;
-  const keys = ['collectionId', 'projectId'].filter(key => Object.hasOwn(catalog, key));
-  return keys.length > 0 && keys.every(key =>
-    typeof catalog[key] === 'string' && catalog[key].trim() === vaultProjectId);
+  return validateCatalogProjectIdStrict(catalog, vaultProjectId);
 }
 
 function resolveDesktopSharedKbInfo({ dataRoot = '', sharedKbRoot = '', includeCatalog = false } = {}) {
@@ -521,7 +533,7 @@ function searchDesktopSharedKb(kbInfo, query) {
   };
 }
 
-export function invokeBridgeChannel({ channel, payload, role = 'renderer', dataRoot = '', arbiterDbPath = '', uiBundlePath = '', sharedKbRoot = '' } = {}) {
+export function invokeBridgeChannel({ channel, payload, role = 'renderer', dataRoot = '', arbiterDbPath = '', uiBundlePath = '', sharedKbRoot = '', v2Root = '' } = {}) {
   if (role !== 'renderer' || !BRIDGE_CHANNELS.includes(channel)) {
     throw new Error('FORBIDDEN_BRIDGE_CHANNEL');
   }
@@ -548,13 +560,13 @@ export function invokeBridgeChannel({ channel, payload, role = 'renderer', dataR
   }
 
   if (channel === 'arbiter:summary') {
-    return { ok: true, channel, payload: readArbiterSummaryFromDisk(dataRoot, arbiterDbPath) };
+    return { ok: true, channel, payload: readArbiterSummaryFromDisk(dataRoot, arbiterDbPath, v2Root) };
   }
   if (channel === 'telemetry:read') {
     return { ok: true, channel, payload: readBoundedTelemetryEvents(dataRoot) };
   }
   if (channel === 'cockpit:status') {
-    const arbiter = readArbiterSummaryFromDisk(dataRoot, arbiterDbPath);
+    const arbiter = readArbiterSummaryFromDisk(dataRoot, arbiterDbPath, v2Root);
     const telemetry = readBoundedTelemetryEvents(dataRoot);
     const bundleInfo = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath });
     return {
@@ -589,12 +601,12 @@ function routePath(target) {
   return path.posix.normalize(decodeURIComponent(pathname).replace(/\\/g, '/'));
 }
 
-async function readBridgeRequest(request) {
+async function readBridgeRequest(request, maxBytes = maxBridgeBodyBytes) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > maxBridgeBodyBytes) {
+    if (size > maxBytes) {
       request.resume();
       throw new Error('BRIDGE_BODY_TOO_LARGE');
     }
@@ -696,178 +708,24 @@ function readSafeDesktopLogFile(dataRoot, sourceName) {
   }
 }
 
-function safeParseJson(raw, fallback) {
-  try {
-    const parsed = JSON.parse(String(raw ?? ''));
-    return parsed !== null && parsed !== undefined ? parsed : fallback;
-  } catch {
-    return fallback;
-  }
+function readDesktopJournalFromDisk(dataRoot, opts = {}) {
+  return readJournalLite(dataRoot, { ...opts, validateSafeLocalFile });
 }
 
-function readDesktopJournalFromDisk(dataRoot, { detailId = '' } = {}) {
-  const emptyStats = { total: 0, fastFixed: 0, awaitingDecision: 0, inspectionsCount: 0, totalRepeatsPrevented: 0, byKbTier: {}, projects: [] };
-  const empty = { available: false, stats: emptyStats, items: [], detail: null };
-  if (!dataRoot) return empty;
-  const dbFile = path.join(dataRoot, 'improvement-journal.sqlite');
-  let safeDb = '';
-  try {
-    if (!existsSync(dbFile)) return empty;
-    safeDb = validateSafeLocalFile(dbFile);
-  } catch {
-    return empty;
-  }
-  if (!safeDb) return empty;
-  let db = null;
-  try {
-    db = new DatabaseSync(safeDb, { readOnly: true });
-    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='improvements'").get()) return empty;
-    const rows = db.prepare('SELECT * FROM improvements ORDER BY seq DESC LIMIT 100').all();
-    const closed = new Set(['fixed', 'auto_fixed', 'rejected', 'deferred']);
-    const byKbTier = {};
-    const projMap = new Map();
-    let fastFixed = 0;
-    let awaitingDecision = 0;
-    let totalRepeatsPrevented = 0;
-    const mapRow = (r) => ({
-      id: String(r.id || ''),
-      projectId: String(r.project_id || 'default'),
-      projectName: String(r.project_name || r.project_id || 'default'),
-      title: String(r.title || ''),
-      description: String(r.description || ''),
-      category: String(r.category || 'bug'),
-      severity: String(r.severity || 'P2'),
-      track: String(r.track || 'journal'),
-      autonomyLevel: String(r.autonomy_level || 'L2'),
-      status: String(r.status || 'new'),
-      filePaths: safeParseJson(r.file_paths_json, []),
-      repeatCount: Number(r.repeat_count || 1),
-      kbCheck: safeParseJson(r.kb_check_json, {}),
-      verdict: safeParseJson(r.verdict_json, {}),
-      kbTier: String(r.kb_tier || 'journal'),
-      guardTest: String(r.guard_test || ''),
-      afterMetric: String(r.after_metric || ''),
-      createdAtUtc: String(r.created_at_utc || ''),
-      updatedAtUtc: String(r.updated_at_utc || ''),
-    });
-    const items = rows.map(mapRow);
-    for (const it of items) {
-      if (it.track === 'fast_fix') fastFixed += 1;
-      if (!closed.has(it.status)) awaitingDecision += 1;
-      if (it.repeatCount > 1) totalRepeatsPrevented += it.repeatCount - 1;
-      byKbTier[it.kbTier] = (byKbTier[it.kbTier] || 0) + 1;
-      if (!projMap.has(it.projectId)) projMap.set(it.projectId, { id: it.projectId, name: it.projectName });
-    }
-    const hasInsp = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='improvement_inspections'").get());
-    const hasTl = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='improvement_timeline'").get());
-    const inspectionsCount = hasInsp ? Number(db.prepare('SELECT COUNT(*) AS c FROM improvement_inspections').get()?.c || 0) : 0;
-    let detail = null;
-    if (detailId) {
-      const target = db.prepare('SELECT * FROM improvements WHERE id = ?').get(String(detailId));
-      if (target) {
-        detail = mapRow(target);
-        detail.inspections = hasInsp
-          ? db.prepare('SELECT * FROM improvement_inspections WHERE improvement_id = ? ORDER BY id DESC LIMIT 50').all(detail.id).map((x) => ({
-            id: Number(x.id || 0),
-            inspectorProvider: String(x.inspector_provider || ''),
-            inspectorVendor: String(x.inspector_vendor || ''),
-            inspectorModel: String(x.inspector_model || ''),
-            tier: String(x.tier || ''),
-            verdict: String(x.verdict || ''),
-            confidence: Number(x.confidence || 0),
-            rationale: String(x.rationale || ''),
-            risks: safeParseJson(x.risks_json, []),
-            tokensUsed: Number(x.tokens_used || 0),
-            costUsd: Number(x.cost_usd || 0),
-            createdAtUtc: String(x.created_at_utc || ''),
-          }))
-          : [];
-        detail.timeline = hasTl
-          ? db.prepare('SELECT * FROM improvement_timeline WHERE improvement_id = ? ORDER BY id DESC LIMIT 50').all(detail.id).map((x) => ({
-            id: Number(x.id || 0),
-            actor: String(x.actor || ''),
-            action: String(x.action || ''),
-            summary: String(x.summary || ''),
-            createdAtUtc: String(x.created_at_utc || ''),
-          }))
-          : [];
-      }
-    }
-    return {
-      available: true,
-      stats: { total: items.length, fastFixed, awaitingDecision, inspectionsCount, totalRepeatsPrevented, byKbTier, projects: [...projMap.values()] },
-      items,
-      detail,
-    };
-  } catch {
-    return empty;
-  } finally {
-    try { db?.close(); } catch {}
-  }
+function readDesktopCommercialIdeasFromDisk(dataRoot, opts = {}) {
+  return readIdeasLite(dataRoot, { ...opts, validateSafeLocalFile });
 }
 
-function readDesktopCommercialIdeasFromDisk(dataRoot, { detailId = '' } = {}) {
-  const emptyStats = { total: 0, go: 0, watch: 0, inDevelopment: 0 };
-  const empty = { available: false, stats: emptyStats, items: [], detail: null };
-  if (!dataRoot) return empty;
-  const dbFile = path.join(dataRoot, 'commercial-ideas.sqlite');
-  let safeDb = '';
-  try {
-    if (!existsSync(dbFile)) return empty;
-    safeDb = validateSafeLocalFile(dbFile);
-  } catch {
-    return empty;
-  }
-  if (!safeDb) return empty;
-  let db = null;
-  try {
-    db = new DatabaseSync(safeDb, { readOnly: true });
-    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='commercial_ideas'").get()) return empty;
-    const rows = db.prepare('SELECT * FROM commercial_ideas ORDER BY seq DESC LIMIT 100').all();
-    const mapRow = (r) => ({
-      id: String(r.id || ''),
-      title: String(r.title || ''),
-      hypothesis: String(r.hypothesis || ''),
-      targetAudience: String(r.target_audience || ''),
-      monetizationModel: String(r.monetization_model || ''),
-      market: String(r.market || 'ru_intl'),
-      estimatedMvpWeeks: Number(r.estimated_mvp_weeks || 4),
-      stage: String(r.stage || 'draft'),
-      verdict: String(r.verdict || 'PENDING'),
-      score: Number(r.score || 0),
-      wtpStage: String(r.wtp_stage || 'W0'),
-      competitorCount: Number(r.competitor_count || 0),
-      riskScore: Number(r.risk_score || 0),
-      radarMode: String(r.radar_mode || ''),
-      radarSummary: safeParseJson(r.radar_summary_json, {}),
-      miniTzMarkdown: String(r.mini_tz_markdown || ''),
-      refusalReason: String(r.refusal_reason || ''),
-      createdAtUtc: String(r.created_at_utc || ''),
-      updatedAtUtc: String(r.updated_at_utc || ''),
-    });
-    const items = rows.map(mapRow);
-    const stats = {
-      total: items.length,
-      go: items.filter((x) => x.verdict === 'GO').length,
-      watch: items.filter((x) => x.verdict === 'WATCH').length,
-      inDevelopment: items.filter((x) => x.stage === 'in_development').length,
-    };
-    const detail = detailId ? (items.find((x) => x.id === String(detailId)) || null) : null;
-    return { available: true, stats, items, detail };
-  } catch {
-    return empty;
-  } finally {
-    try { db?.close(); } catch {}
-  }
-}
-
-function buildDesktopDashboard({ dataRoot, arbiterDbPath, sharedKbRoot, desktopState }) {
-  const arbiter = readArbiterDetailsFromDisk(dataRoot, arbiterDbPath);
+async function buildDesktopDashboard({ dataRoot, arbiterDbPath, desktopState, kbRuntime, wsRuntime }) {
+  const kbSnap = await kbRuntime.getSummary();
+  const arbiter = readArbiterDetailsFromDisk(dataRoot, arbiterDbPath, kbSnap.roots?.v2Root || '');
   const telemetry = readBoundedTelemetryEvents(dataRoot);
-  const sharedKb = resolveDesktopSharedKbInfo({ dataRoot, sharedKbRoot });
+  const wsSnap = await wsRuntime.getSummary(kbSnap.roots);
+  const sharedKbData = kbSnap.summaryData?.sharedKb || {};
+  const sharedConnected = sharedKbData.vaultStatus === 'connected';
   const journal = readDesktopJournalFromDisk(dataRoot);
   const ideas = readDesktopCommercialIdeasFromDisk(dataRoot);
-  const projects = readDesktopConfigProjects(dataRoot, arbiter.projects);
+  const projects = wsRuntime.mergeProjects(readDesktopConfigProjects(dataRoot, arbiter.projects), wsSnap.summaryData);
   if (!desktopState.selectedProjectId && projects.length > 0) {
     desktopState.selectedProjectId = projects[0].id;
   }
@@ -886,7 +744,7 @@ function buildDesktopDashboard({ dataRoot, arbiterDbPath, sharedKbRoot, desktopS
     { id: 'project-progress', group: 'projects', title: 'Ход разработки', shortTitle: 'Прогресс', icon: '▣', order: 20, status: 'active' },
     { id: 'queue-workbenches', group: 'delivery', title: 'Очередь и задачи', shortTitle: 'Задачи', icon: '▤', order: 30, status: 'active', badge: tickets.length ? String(tickets.length) : '' },
     { id: 'logs-scoreboard', group: 'engineering', title: 'Логи и телеметрия', shortTitle: 'Логи', icon: '≡', order: 40, status: 'active' },
-    { id: 'knowledge-base', group: 'engineering', title: 'База Знаний', shortTitle: 'БЗ', icon: '◈', order: 50, status: 'active', badge: sharedKb.status === 'connected' ? `${sharedKb.recordsCount} зап.` : '⚠' },
+    { id: 'knowledge-base', group: 'engineering', title: 'База Знаний (KB + KB2)', shortTitle: 'БЗ', icon: '◈', order: 50, status: 'active', badge: kbSnap.badge },
     { id: 'improvement-journal', group: 'engineering', title: 'Журнал улучшений', shortTitle: 'Улучшения', icon: '✦', order: 55, status: 'active', badge: journal.stats.awaitingDecision ? String(journal.stats.awaitingDecision) : '' },
     { id: 'extensions-system', group: 'system', title: 'Состояние Desktop', shortTitle: 'Desktop', icon: '⚙', order: 60, status: 'active' },
   ];
@@ -894,18 +752,20 @@ function buildDesktopDashboard({ dataRoot, arbiterDbPath, sharedKbRoot, desktopS
     { id: 'projects', title: 'Проекты', shortTitle: 'Проекты', icon: '◉' },
     { id: 'delivery', title: 'Задачи', shortTitle: 'Задачи', icon: '▤' },
     { id: 'engineering', title: 'Инженерия', shortTitle: 'Инженерия', icon: '◈' },
-    { id: 'system', title: 'Система', shortTitle: 'Система', icon: '⚙' },
+    { id: 'system', title: 'Система', shortTitle: 'Система', icon: 'sys' },
   ];
   return {
     version: 'desktop-shell-1.0',
     hostMode: 'desktop',
     hostCapabilities: {
-      kbActions: ['vault_inspect', 'recall'],
+      kbActions: kbSnap.kbActions,
+      hasWorkspacePicker: wsSnap.hasWorkspacePicker,
+      workspaceActions: wsSnap.workspaceActions,
       allowedTools: DESKTOP_ALLOWED_UI_TOOLS,
       supportedMinimalTabs: DESKTOP_SUPPORTED_MINIMAL_TABS,
       hasUsageEconomics: false,
       hasDesignSystem: false,
-      hasLocalKb: false,
+      hasLocalKb: kbSnap.hasLocalKb,
       hasImprovementJournal: true,
       hasCommercialIdeas: true,
     },
@@ -932,6 +792,7 @@ function buildDesktopDashboard({ dataRoot, arbiterDbPath, sharedKbRoot, desktopS
         selectedProjectId: activeProj?.id || '',
         projects,
       },
+      'workspace-picker': wsSnap.summaryData,
       'queue-workbenches': { tickets, collisions: [], manifests: [], arbiterEvents: telemetry.events },
       'logs-scoreboard': {
         jobs: arbiter.runRows.map((r) => ({ jobId: r.id, kind: 'arbiter-run', ticketId: r.taskId || r.id, status: r.state })),
@@ -941,28 +802,12 @@ function buildDesktopDashboard({ dataRoot, arbiterDbPath, sharedKbRoot, desktopS
         operatorAudit: telemetry.events.slice(-25),
         scoreboard: { agents: [] },
       },
-      'knowledge-base': {
-        localKb: { configured: false, schemaVersion: 1, totalRecords: 0, acceptedCount: 0, draftCount: 0 },
-        sharedKb: {
-          configured: sharedKb.configured,
-          status: sharedKb.status === 'connected' ? 'connected' : 'unavailable',
-          vaultStatus: sharedKb.status,
-          unavailableReason: sharedKb.status === 'connected' ? '' : (sharedKb.status === 'vault_id_mismatch' ? 'VAULT_PROJECT_ID_MISMATCH' : 'KB_ROOT_NOT_CONFIGURED'),
-          path: sharedKb.status === 'connected' ? path.basename(sharedKb.path) : '',
-          vault: sharedKb.status === 'connected' ? { projectId: sharedKb.vaultProjectId, schemaVersion: sharedKb.schemaVersion || 2, recordsCount: sharedKb.recordsCount, accessMode: 'read-only' } : null,
-          recordsCount: sharedKb.recordsCount,
-          inboxPendingCount: 0,
-          inboxItems: [],
-          candidates: [],
-          recent: [],
-        },
-        lastKbResult: desktopState.lastKbResult,
-      },
+      'knowledge-base': kbSnap.summaryData,
       'extensions-system': {
         mode: 'desktop',
         dataRootName: path.basename(dataRoot),
         bridgeChannels: BRIDGE_CHANNELS,
-        unavailableBridgeChannels: sharedKb.status === 'connected' ? [] : [SEARCH_UNAVAILABLE.channel],
+        unavailableBridgeChannels: sharedConnected ? [] : [SEARCH_UNAVAILABLE.channel],
       },
       'improvement-journal': {
         available: journal.available,
@@ -988,7 +833,8 @@ function buildDesktopDashboard({ dataRoot, arbiterDbPath, sharedKbRoot, desktopS
 export function createDesktopServer({
   dataRoot, host = '127.0.0.1', port = 0, allowLan = false,
   launchToken = generateLaunchToken(), maxAuthFailures = 3, lockoutMs = 60000,
-  arbiterDbPath = '', uiBundlePath = '', sharedKbRoot = '',
+  arbiterDbPath = '', uiBundlePath = '', tokenWatchBundlePath = '', sharedKbRoot = '',
+  v2Root = '', devFolderRoot = '', openFileImpl = null,
 } = {}) {
   dataRoot = assertSafeNtfsDataRoot(dataRoot);
   allowLan = allowLan === true;
@@ -1014,6 +860,38 @@ export function createDesktopServer({
   const launchCodeExpiresAt = Date.now() + LAUNCH_CODE_TTL_MS;
   let launchCodeUsed = false;
   const desktopState = { lastKbResult: null, selectedProjectId: '' };
+  const wsRuntime = createDesktopWorkspaceRuntime({ dataRoot, allowLan });
+  const kbRuntime = createDesktopKbRuntime({
+    dataRoot,
+    allowLan,
+    sharedKbRoot,
+    v2Root,
+    devFolderRoot,
+    sessionToken: csrfToken,
+    validateSafeLocalDir,
+    readBoundedJsonSync,
+    invokeBridgeSearch: (query) => {
+      const activeRoots = kbRuntime.getRoots();
+      return invokeBridgeChannel({
+        channel: 'kb:search',
+        payload: { query },
+        dataRoot,
+        sharedKbRoot: activeRoots.kbVaultStatus === 'connected' ? activeRoots.kbRoot : '',
+      });
+    },
+    desktopState,
+  });
+  const fullEngine = createDesktopFullEngineRuntime({
+    dataRoot,
+    allowLan,
+    csrfToken,
+    arbiterDbPath,
+    kbRuntime,
+    validateSafeLocalDir,
+    validateSafeLocalFile,
+    readBoundedJsonSync,
+    readArbiterSummaryFromDisk,
+  });
   const failures = new Map();
   let nextSweep = 0;
 
@@ -1142,8 +1020,8 @@ export function createDesktopServer({
       }
 
       if (request.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
-        const sharedKb = resolveDesktopSharedKbInfo({ dataRoot, sharedKbRoot });
-        const bundle = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath, sharedKbStatus: sharedKb.status });
+        const kbRoots = kbRuntime.getRoots();
+        const bundle = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath, sharedKbStatus: kbRoots.kbVaultStatus });
         const csp = bundle.uiBundled
           ? "default-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'"
           : "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
@@ -1163,32 +1041,97 @@ export function createDesktopServer({
         return;
       }
 
+      if (request.method === 'GET' && (pathname === '/token-watch' || pathname === '/token-watch.html')) {
+        const kbRoots = kbRuntime.getRoots();
+        const tw = resolveDesktopTokenWatchBundle(tokenWatchBundlePath, { v2Root: kbRoots.v2Root, validateSafeLocalFile });
+        if (!tw.bundled) {
+          sendJson(response, 404, { ok: false, error: 'TOKEN_WATCH_BUNDLE_MISSING' });
+          return;
+        }
+        const html = injectDesktopRuntimeMeta(tw.html, csrfToken);
+        response.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'",
+          'Set-Cookie': `${SESSION_COOKIE_NAME}=${sessionCookieValue}; HttpOnly; SameSite=Strict; Path=/`,
+        });
+        response.end(html);
+        return;
+      }
+
+      if (request.method === 'POST' && pathname === '/api/desktop/open-file') {
+        if (allowLan) {
+          sendJson(response, 403, { ok: false, error: 'LAN_OPEN_FILE_FORBIDDEN' });
+          return;
+        }
+        const body = await readBridgeRequest(request, maxBridgeBodyBytes);
+        if (!isRecord(body) || typeof body.path !== 'string') {
+          sendJson(response, 400, { ok: false, error: 'INVALID_FILE_PATH' });
+          return;
+        }
+        const kbRoots = kbRuntime.getRoots();
+        const wsSnap = await wsRuntime.getSummary(kbRoots);
+        const wsData = wsSnap.summaryData || {};
+        const allowedRoots = [
+          kbRoots.v2Root,
+          kbRoots.devFolderRoot,
+          kbRoots.kbRoot,
+          fullEngine.getHubRoot(),
+          dataRoot,
+          fullEngine.getEffectiveDataDir(),
+          wsData.activeWorkspacePath,
+          ...(Array.isArray(wsData.recentWorkspaces) ? wsData.recentWorkspaces.map((w) => w?.path) : []),
+        ];
+        const res = await openDesktopWorkspaceFile({
+          rawPath: body.path,
+          allowedRoots,
+          validateSafeLocalFile,
+          validateSafeLocalDir,
+          openFileImpl,
+        });
+        sendJson(response, res.status, res.ok ? { ok: true, opened: true } : { ok: false, error: res.error });
+        return;
+      }
+
       if (request.method === 'GET' && pathname === '/api/health') {
-        const sharedKb = resolveDesktopSharedKbInfo({ dataRoot, sharedKbRoot });
-        const bundle = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath, sharedKbStatus: sharedKb.status });
-        const arbiter = readArbiterSummaryFromDisk(dataRoot, arbiterDbPath);
+        const kbRoots = kbRuntime.getRoots();
+        await fullEngine.ensureReady();
+        const engMeta = fullEngine.getMeta();
+        const bundle = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath, sharedKbStatus: kbRoots.kbVaultStatus });
+        const tw = resolveDesktopTokenWatchBundle(tokenWatchBundlePath, { v2Root: kbRoots.v2Root, validateSafeLocalFile });
+        const arbiter = readArbiterSummaryFromDisk(dataRoot, arbiterDbPath, kbRoots.v2Root);
         sendJson(response, 200, {
           ok: true,
           bridgeChannels: BRIDGE_CHANNELS,
-          unavailableBridgeChannels: sharedKb.status === 'connected' ? [] : [SEARCH_UNAVAILABLE.channel],
+          unavailableBridgeChannels: kbRoots.kbVaultStatus === 'connected' ? [] : [SEARCH_UNAVAILABLE.channel],
           dataRootConfigured: true,
           dataRootName: path.basename(dataRoot),
           allowLan,
           edition: bundle.edition,
           uiBundled: bundle.uiBundled,
+          tokenWatchBundled: Boolean(tw.bundled),
           arbiterStatus: arbiter.status,
-          sharedKbStatus: sharedKb.status,
+          sharedKbStatus: kbRoots.kbVaultStatus,
+          localKbConfigured: kbRoots.localKbConfigured,
+          ...engMeta,
         });
         return;
       }
 
       if (request.method === 'GET' && pathname === '/api/diagnostics') {
-        const sharedKb = resolveDesktopSharedKbInfo({ dataRoot, sharedKbRoot });
-        const bundle = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath, sharedKbStatus: sharedKb.status });
-        const arbiter = readArbiterSummaryFromDisk(dataRoot, arbiterDbPath);
+        const kbSnap = await kbRuntime.getSummary();
+        const kbRoots = kbSnap.roots;
+        await fullEngine.ensureReady();
+        const engMeta = fullEngine.getMeta();
+        const wsSnap = await wsRuntime.getSummary(kbRoots);
+        const localKb = kbSnap.summaryData?.localKb || {};
+        const bundle = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath, sharedKbStatus: kbRoots.kbVaultStatus });
+        const tw = resolveDesktopTokenWatchBundle(tokenWatchBundlePath, { v2Root: kbRoots.v2Root, validateSafeLocalFile });
+        const arbiter = readArbiterSummaryFromDisk(dataRoot, arbiterDbPath, kbRoots.v2Root);
         const telemetry = readBoundedTelemetryEvents(dataRoot);
-        const journal = readDesktopJournalFromDisk(dataRoot);
-        const ideas = readDesktopCommercialIdeasFromDisk(dataRoot);
+        const journal = readDesktopJournalFromDisk(fullEngine.getEffectiveDataDir());
+        const ideas = readDesktopCommercialIdeasFromDisk(fullEngine.getEffectiveDataDir());
         sendJson(response, 200, {
           ok: true,
           schemaVersion: 1,
@@ -1198,89 +1141,108 @@ export function createDesktopServer({
           memoryRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
           edition: bundle.edition,
           uiBundled: bundle.uiBundled,
+          tokenWatchBundled: Boolean(tw.bundled),
           bundleSource: bundle.bundleSource,
           dataRootName: path.basename(dataRoot),
           allowLan,
+          ...engMeta,
           arbiter,
+          workspace: {
+            activeConfigured: Boolean(wsSnap.summaryData?.activeWorkspacePath),
+            recentCount: Array.isArray(wsSnap.summaryData?.recentWorkspaces) ? wsSnap.summaryData.recentWorkspaces.length : 0,
+            discoveredCount: Array.isArray(wsSnap.summaryData?.discoveredProjects) ? wsSnap.summaryData.discoveredProjects.length : 0,
+          },
+          localKb: {
+            configured: Boolean(localKb.configured),
+            acceptedCount: Number(localKb.acceptedCount || 0),
+            totalRecords: Number(localKb.totalRecords || 0),
+            schemaVersion: Number(localKb.schemaVersion || 1),
+          },
           sharedKb: {
-            configured: sharedKb.configured,
-            status: sharedKb.status,
-            vaultProjectId: sharedKb.vaultProjectId,
-            recordsCount: sharedKb.recordsCount,
+            configured: Boolean(kbRoots.rawKbCandidate),
+            status: kbRoots.kbVaultStatus,
+            vaultProjectId: kbRoots.kbVault?.projectId || '',
+            recordsCount: kbRoots.kbVaultStatus === 'connected' ? Number(kbRoots.kbVault?.recordsCount || 0) : 0,
           },
           telemetry: { source: telemetry.source, eventsCount: telemetry.events.length },
           journal: { available: journal.available, total: journal.stats.total, awaitingDecision: journal.stats.awaitingDecision },
           commercialIdeas: { available: ideas.available, total: ideas.stats.total, go: ideas.stats.go },
           bridgeChannels: BRIDGE_CHANNELS,
-          unavailableBridgeChannels: sharedKb.status === 'connected' ? [] : [SEARCH_UNAVAILABLE.channel],
+          unavailableBridgeChannels: kbRoots.kbVaultStatus === 'connected' ? [] : [SEARCH_UNAVAILABLE.channel],
         });
         return;
       }
 
       if (request.method === 'POST' && pathname === '/api/ui/tool') {
         try {
-          const body = await readBridgeRequest(request);
+          const body = await readBridgeRequest(request, maxUiToolBodyBytes);
           if (!isRecord(body) || typeof body.name !== 'string' || !body.name.trim()) {
             sendJson(response, 400, { ok: false, error: 'INVALID_TOOL_REQUEST' });
             return;
           }
           const toolName = body.name.trim();
           const args = isRecord(body.arguments) ? body.arguments : {};
+          const fullReady = await fullEngine.ensureReady();
           if (toolName === 'app_get_dashboard') {
-            const dashboard = buildDesktopDashboard({ dataRoot, arbiterDbPath, sharedKbRoot, desktopState });
+            if (fullReady) {
+              const tw = resolveDesktopTokenWatchBundle(tokenWatchBundlePath, { v2Root: kbRuntime.getRoots().v2Root, validateSafeLocalFile });
+              const dashboard = await fullEngine.getDashboard({
+                skipPrFetch: args.skipPrFetch !== false,
+                useCache: args.useCache === true,
+                hasTokenWatch: Boolean(tw.bundled),
+              });
+              sendJson(response, 200, { ok: true, structuredContent: dashboard });
+              return;
+            }
+            const dashboard = await buildDesktopDashboard({ dataRoot, arbiterDbPath, desktopState, kbRuntime, wsRuntime });
             sendJson(response, 200, { ok: true, structuredContent: { ...dashboard, sessionToken: csrfToken } });
             return;
           }
-          if (toolName === 'app_project_analytics_query') {
-            if (typeof args.projectId === 'string' && args.projectId.trim()) {
-              desktopState.selectedProjectId = args.projectId.trim();
-            }
-            const arbiter = readArbiterDetailsFromDisk(dataRoot, arbiterDbPath);
-            const projects = readDesktopConfigProjects(dataRoot, arbiter.projects);
-            const project = projects.find((p) => p.id === desktopState.selectedProjectId) || projects[0] || null;
-            sendJson(response, 200, { ok: true, structuredContent: { ok: true, readOnly: true, forecastsAvailable: false, action: String(args.action || 'summary'), project, projects } });
-            return;
-          }
-          if (toolName === 'app_kb_action') {
-            const action = String(args.action || '').trim();
-            if (action === 'vault_inspect') {
-              const info = resolveDesktopSharedKbInfo({ dataRoot, sharedKbRoot });
-              sendJson(response, 200, { ok: true, structuredContent: { ok: info.status === 'connected', status: info.status, vaultProjectId: info.vaultProjectId, recordsCount: info.recordsCount } });
-              return;
-            }
-            if (action === 'recall') {
-              const query = typeof args.query === 'string' ? args.query.trim() : '';
-              if (!query || query.length > 4096) {
-                sendJson(response, 400, { ok: false, isError: true, error: 'KB_QUERY_REQUIRED' });
-                return;
-              }
-              const res = invokeBridgeChannel({ channel: 'kb:search', payload: { query }, dataRoot, sharedKbRoot });
-              if (!res.ok) {
-                sendJson(response, 501, { ok: false, isError: true, error: res.error, structuredContent: res });
-                return;
-              }
-              desktopState.lastKbResult = {
-                action: 'recall',
-                query,
-                ok: true,
-                exitCode: 0,
-                stdout: JSON.stringify(res.payload, null, 2),
-                timestampUtc: new Date().toISOString(),
-                ...res.payload,
-              };
-              sendJson(response, 200, { ok: true, structuredContent: desktopState.lastKbResult });
-              return;
-            }
-            sendJson(response, 403, { ok: false, isError: true, error: `DESKTOP_KB_ACTION_NOT_ALLOWED:${action}` });
-            return;
-          }
           if (toolName === 'app_read_log') {
-            const log = readSafeDesktopLogFile(dataRoot, args.source || args.name);
+            const log = readSafeDesktopLogFile(dataRoot, args.source || args.name)
+              || (fullReady ? readSafeDesktopLogFile(fullEngine.getEffectiveDataDir(), args.source || args.name) : null);
             if (!log) {
               sendJson(response, 404, { ok: false, isError: true, error: 'LOG_NOT_FOUND' });
               return;
             }
             sendJson(response, 200, { ok: true, structuredContent: { ok: true, ...log } });
+            return;
+          }
+          if (fullReady && fullEngine.hasTool(toolName)) {
+            const result = await fullEngine.invokeTool(toolName, args);
+            if (result.handled) {
+              sendJson(response, result.status, result.body);
+              return;
+            }
+          }
+          if (toolName === 'app_project_analytics_query') {
+            const reqId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
+            const activeKbRoots = kbRuntime.getRoots();
+            const arbiter = readArbiterDetailsFromDisk(dataRoot, arbiterDbPath, activeKbRoots.v2Root);
+            const wsSnap = await wsRuntime.getSummary(activeKbRoots);
+            const projects = wsRuntime.mergeProjects(readDesktopConfigProjects(dataRoot, arbiter.projects), wsSnap.summaryData);
+            if (reqId) {
+              const matched = projects.find((p) => p.id === reqId);
+              if (!matched) {
+                sendJson(response, 404, { ok: false, isError: true, error: 'PROJECT_NOT_FOUND' });
+                return;
+              }
+              desktopState.selectedProjectId = reqId;
+              sendJson(response, 200, { ok: true, structuredContent: { ok: true, readOnly: true, forecastsAvailable: false, action: String(args.action || 'summary'), project: matched, projects } });
+              return;
+            }
+            const project = projects.find((p) => p.id === desktopState.selectedProjectId) || projects[0] || null;
+            sendJson(response, 200, { ok: true, structuredContent: { ok: true, readOnly: true, forecastsAvailable: false, action: String(args.action || 'summary'), project, projects } });
+            return;
+          }
+          if (toolName === 'app_workspace_action') {
+            const result = await wsRuntime.handleWorkspaceAction(args, kbRuntime.getRoots());
+            sendJson(response, result.status, result.body);
+            return;
+          }
+          if (toolName === 'app_kb_action') {
+            const result = await kbRuntime.handleKbAction(args);
+            sendJson(response, result.status, result.body);
             return;
           }
           if (toolName === 'app_read_artifact') {
@@ -1315,6 +1277,10 @@ export function createDesktopServer({
             const action = String(args.action || '').trim();
             if (action === 'list' || action === 'stats') {
               const j = readDesktopJournalFromDisk(dataRoot);
+              if (!j.available && j.reason === 'read_error') {
+                sendJson(response, 503, { ok: false, isError: true, error: 'JOURNAL_DB_UNAVAILABLE' });
+                return;
+              }
               sendJson(response, 200, { ok: true, structuredContent: { ok: true, readOnly: true, stats: j.stats, items: j.items } });
               return;
             }
@@ -1325,6 +1291,10 @@ export function createDesktopServer({
                 return;
               }
               const j = readDesktopJournalFromDisk(dataRoot, { detailId: id });
+              if (!j.available && j.reason === 'read_error') {
+                sendJson(response, 503, { ok: false, isError: true, error: 'JOURNAL_DB_UNAVAILABLE' });
+                return;
+              }
               if (!j.detail) {
                 sendJson(response, 404, { ok: false, isError: true, error: 'IMPROVEMENT_NOT_FOUND' });
                 return;
@@ -1339,6 +1309,10 @@ export function createDesktopServer({
             const action = String(args.action || '').trim();
             if (action === 'list' || action === 'stats') {
               const ci = readDesktopCommercialIdeasFromDisk(dataRoot);
+              if (!ci.available && ci.reason === 'read_error') {
+                sendJson(response, 503, { ok: false, isError: true, error: 'COMMERCIAL_IDEAS_DB_UNAVAILABLE' });
+                return;
+              }
               sendJson(response, 200, { ok: true, structuredContent: { ok: true, readOnly: true, stats: ci.stats, items: ci.items } });
               return;
             }
@@ -1349,6 +1323,10 @@ export function createDesktopServer({
                 return;
               }
               const ci = readDesktopCommercialIdeasFromDisk(dataRoot, { detailId: id });
+              if (!ci.available && ci.reason === 'read_error') {
+                sendJson(response, 503, { ok: false, isError: true, error: 'COMMERCIAL_IDEAS_DB_UNAVAILABLE' });
+                return;
+              }
               if (!ci.detail) {
                 sendJson(response, 404, { ok: false, isError: true, error: 'IDEA_NOT_FOUND' });
                 return;
@@ -1376,7 +1354,9 @@ export function createDesktopServer({
           const body = await readBridgeRequest(request);
           if (!isRecord(body)) throw new Error('INVALID_BRIDGE_PAYLOAD');
           const { channel, payload } = body;
-          const result = invokeBridgeChannel({ channel, payload, dataRoot, arbiterDbPath, uiBundlePath, sharedKbRoot });
+          const activeRoots = kbRuntime.getRoots();
+          const effectiveSharedKb = activeRoots.kbVaultStatus === 'connected' ? activeRoots.kbRoot : '';
+          const result = invokeBridgeChannel({ channel, payload, dataRoot, arbiterDbPath, uiBundlePath, sharedKbRoot: effectiveSharedKb, v2Root: activeRoots.v2Root });
           sendJson(response, result.error === SEARCH_UNAVAILABLE.error ? 501 : 200, result);
         } catch (error) {
           if (response.destroyed) return;
@@ -1442,7 +1422,7 @@ export function createDesktopServer({
           if (error && error.code !== 'ERR_SERVER_NOT_RUNNING') reject(error);
           else resolve();
         });
-      });
+      }).then(() => fullEngine.close().catch(() => {}));
     },
   };
 }
@@ -1454,6 +1434,14 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       launchToken: process.env.DF_DESKTOP_LAUNCH_TOKEN,
     });
     await runtime.listen();
+    let shuttingDown = false;
+    const shutdown = () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      runtime.close().finally(() => process.exit(0));
+    };
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
     process.send?.({
       host: runtime.host,
       port: runtime.port,

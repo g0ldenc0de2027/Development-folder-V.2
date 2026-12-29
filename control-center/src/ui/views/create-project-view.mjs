@@ -1,15 +1,23 @@
 import { esc } from '../components.mjs';
 import { dfIcon } from '../df-icons.mjs';
+import {
+  CANONICAL_SLUG_RE,
+  WIZARD_STEPS,
+  buildWizardFileTreePreview,
+  buildWizardInterview,
+  evaluateWizardReadiness,
+  slugifyProjectName,
+} from '../../core/project-wizard-logic.mjs';
+import {
+  renderStepBlueprint,
+  renderStepDesign,
+  renderStepFolder,
+  renderStepInterview,
+  renderStepLaunch,
+  renderStepStack,
+  renderWizardSuccessCard,
+} from './create-project-wizard-steps.mjs';
 
-const PROFILES = ['ts-web', 'py-api', 'go-service', 'flutter-app', 'docker-infra', 'rust-service', 'dotnet-api', 'py-data', 'db-stack'];
-const ARCHETYPES = [
-  ['ai-agent-workbench', 'AI Agent Workbench'],
-  ['industrial-precision', 'Industrial Precision'],
-  ['telemetry-finops', 'Telemetry & FinOps'],
-  ['clinical-calm', 'Clinical Calm'],
-  ['editorial-magazine', 'Editorial Magazine'],
-  ['commerce-luxury', 'Commerce Luxury'],
-];
 const PRESETS = [
   { id: 'site', icon: 'globe', title: 'Сайт', desc: 'HTML/Vite, SEO', profiles: ['ts-web'], archetype: 'editorial-magazine' },
   { id: 'webapp', icon: 'layout-sidebar', title: 'Веб-приложение', desc: 'Web + API + тесты', profiles: ['ts-web', 'py-api'], archetype: 'industrial-precision' },
@@ -18,7 +26,6 @@ const PRESETS = [
   { id: 'bot', icon: 'bot', title: 'Бот / CLI', desc: 'Автоматизация', profiles: ['py-api'], archetype: 'ai-agent-workbench' },
   { id: 'empty', icon: 'folder', title: 'Пустая папка', desc: 'С нуля', profiles: [], archetype: 'industrial-precision' },
 ];
-const NAME_RE = /^[a-z0-9][a-z0-9_-]{1,48}$/i;
 const GH_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,38}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 
 function parseClientGithubRepo(raw) {
@@ -40,6 +47,8 @@ const joinPath = (p, n) => {
   const b = String(n || '').trim();
   return a && b ? `${a}${a.includes('\\') || /^[A-Za-z]:/.test(a) ? '\\' : '/'}${b}` : '';
 };
+
+const parseListInput = (raw) => String(raw || '').split(/[\r\n,;]+/).map((s) => s.trim()).filter(Boolean);
 
 function dedupeProjects(a = [], b = []) {
   const seen = new Set();
@@ -72,7 +81,7 @@ function getFleetChoices(d = {}) {
   return list.length ? list : [{ id: 'antigravity', name: 'Antigravity / Gemini', activeModel: 'default', models: [{ id: 'default', label: 'Active IDE Model' }] }];
 }
 
-function snapshotCreateForm(state) {
+export function snapshotCreateForm(state) {
   const readVal = (id, fb) => {
     const el = typeof document !== 'undefined' ? document.getElementById(id) : null;
     return el ? el.value : fb;
@@ -83,16 +92,25 @@ function snapshotCreateForm(state) {
   };
   state.cp = state.cp || {};
   state.cp.parentDir = readVal('cp-parent-input', state.cp.parentDir);
+  state.cp.existingFolderPath = readVal('cp-existing-dir', state.cp.existingFolderPath || '');
+  state.cp.adoptExisting = readChk('cp-adopt-existing', Boolean(state.cp.adoptExisting));
+  state.cp.displayTitle = readVal('cp-display-title', state.cp.displayTitle || '');
   state.cp.name = readVal('cp-name-input', state.cp.name);
   state.cp.githubRepo = readVal('cp-github-repo', state.cp.githubRepo);
   state.cp.initGitRemote = readChk('cp-init-git', state.cp.initGitRemote !== false);
+  state.cp.productType = readVal('cp-product-type', state.cp.productType || 'webapp');
+  state.cp.wizardMode = readVal('cp-wizard-mode', state.cp.wizardMode || 'standard');
   state.cp.tier = readVal('cp-tier', state.cp.tier || 'C2');
-  state.cp.riskProfile = readVal('cp-risk', state.cp.riskProfile || 'Lite');
+  state.cp.riskProfile = readVal('cp-risk', state.cp.riskProfile || 'Standard');
   state.cp.ndaLevel = readVal('cp-nda', state.cp.ndaLevel || 'private-cloud-ai-ok');
   state.cp.designArchetype = readVal('cp-design-archetype', state.cp.designArchetype);
+  state.cp.identityMode = readVal('cp-identity-mode', state.cp.identityMode || 'bespoke');
   state.cp.leadProviderId = readVal('cp-lead-provider', state.cp.leadProviderId);
   state.cp.leadModelId = readVal('cp-lead-model', state.cp.leadModelId);
   state.cp.brief = readVal('cp-brief', state.cp.brief || '');
+  state.cp.refDocsRaw = readVal('cp-ref-docs', state.cp.refDocsRaw || '');
+  const specEl = typeof document !== 'undefined' ? document.getElementById('cp-spec-draft') : null;
+  if (specEl) state.cp.specDraft = specEl.value;
   state.cp.startDate = readVal('cp-start-date', state.cp.startDate || '');
   state.cp.plannedTasks = readVal('cp-tasks', state.cp.plannedTasks || '');
   state.cp.plannedHours = readVal('cp-hours', state.cp.plannedHours || '');
@@ -138,63 +156,307 @@ export function renderCreateProjectView(dashboard = {}, state = {}) {
   const presets = Array.isArray(ws.presets) && ws.presets.length ? ws.presets : PRESETS;
   const selPreset = presets.some((p) => p.id === cp.preset) ? cp.preset : 'webapp';
   const selProfiles = Array.isArray(cp.profiles) ? cp.profiles : (presets.find((p) => p.id === selPreset)?.profiles || ['ts-web', 'py-api']);
+  const folderMode = cp.folderMode === 'use_existing_folder' ? 'use_existing_folder' : 'create_in_parent';
   const parentDir = cp.parentDir !== undefined ? cp.parentDir : (ws.defaultParentDir || '');
+  const existingDir = cp.existingFolderPath || '';
+  const displayTitle = cp.displayTitle || '';
   const name = cp.name || '';
-  const validName = !name || NAME_RE.test(name.trim());
-  const target = joinPath(parentDir, name);
+  const isEmptyPreset = selPreset === 'empty' || selProfiles.length === 0;
+  const validName = !name || (isEmptyPreset ? /^[a-z0-9][a-z0-9_-]{1,48}$/i.test(name.trim()) : CANONICAL_SLUG_RE.test(name.trim()));
+  const suggestedSlug = slugifyProjectName(name || displayTitle || 'my-app');
+  const target = folderMode === 'use_existing_folder' ? existingDir : joinPath(parentDir, name);
   const ghRaw = cp.githubRepo || '';
   const ghParsed = parseClientGithubRepo(ghRaw);
   const initGit = cp.initGitRemote !== false;
-  const selArch = ARCHETYPES.some(([id]) => id === cp.designArchetype)
-    ? cp.designArchetype
-    : (presets.find((p) => p.id === selPreset)?.archetype || 'industrial-precision');
+  const selArch = cp.designArchetype || presets.find((p) => p.id === selPreset)?.archetype || 'industrial-precision';
   const tier = ['C1', 'C2', 'C3'].includes(cp.tier) ? cp.tier : 'C2';
-  const risk = ['Lite', 'Full'].includes(cp.riskProfile) ? cp.riskProfile : 'Lite';
+  const risk = ['Lite', 'Standard', 'Full'].includes(cp.riskProfile) ? cp.riskProfile : 'Standard';
   const nda = ['private-cloud-ai-ok', 'strict-local-only', 'public'].includes(cp.ndaLevel) ? cp.ndaLevel : 'private-cloud-ai-ok';
+  const productType = cp.productType || (selPreset === 'empty' ? 'webapp' : selPreset);
+  const wizardMode = ['lite', 'standard', 'full'].includes(cp.wizardMode) ? cp.wizardMode : 'standard';
+  const viewMode = cp.wizardViewMode === 'all' ? 'all' : 'wizard';
+  const activeStep = Math.max(1, Math.min(6, Number(cp.activeStep) || 1));
   const fleet = getFleetChoices(dashboard);
   const selProv = fleet.find((f) => f.id === cp.leadProviderId) || fleet[0];
   const selModel = selProv.models.some((m) => m.id === cp.leadModelId) ? cp.leadModelId : selProv.activeModel;
+  const rec = cp.recommend || null;
+  const interview = rec?.interview || buildWizardInterview({ brief: cp.brief || '', productType, wizardMode, answers: cp.answers || {} });
+  const preflight = cp.preflight || null;
   const dry = cp.dryRunPreview || null;
+  const tree = rec?.fileTreePreview || buildWizardFileTreePreview({
+    slug: name || suggestedSlug,
+    profiles: selProfiles,
+    clientContour: Boolean(cp.clientContour),
+    hasBrief: Boolean(String(cp.brief || '').trim()),
+    hasSpec: Boolean(cp.specDraft || rec?.specMarkdown),
+    hasUi: selProfiles.includes('ts-web') || selProfiles.includes('flutter-app') || Boolean(cp.specDraft || rec?.specMarkdown),
+    hasAdr: Boolean(rec?.adrMarkdown || cp.specDraft),
+    hasTasks: Boolean(rec?.starterTasks || cp.specDraft),
+  });
+  const readiness = evaluateWizardReadiness({
+    preflight,
+    slug: name || (isEmptyPreset ? '' : ''),
+    displayTitle,
+    profiles: selProfiles,
+    preset: selPreset,
+    githubParsed: ghParsed,
+    brief: cp.brief || '',
+    ndaLevel: nda,
+    riskProfile: risk,
+    riskFloor: rec?.recommendation?.riskFloor || 'Lite',
+    designArchetype: selArch,
+    specLintScore: rec?.specLint?.score ?? null,
+  });
+
   const projects = dedupeProjects(Array.isArray(ws.recentWorkspaces) ? ws.recentWorkspaces : [], Array.isArray(ws.discoveredProjects) ? ws.discoveredProjects : []);
   const editingPath = String(cp.editingRepoPath || '').toLowerCase();
-
   const repoRows = projects.length
     ? projects.slice(0, 12).map((p) => {
       const pPath = String(p.path || '');
-      const key = pPath.toLowerCase();
-      const isEdit = editingPath && editingPath === key;
+      const isEdit = editingPath && editingPath === pPath.toLowerCase();
       const slug = p.githubRepo?.slug || '';
       return `<div class="df-repo-row"><div><strong>${esc(p.name || pPath)}</strong> ${slug ? `<span class="pill pill-ok df-inline-ico">${dfIcon('git-pull-request', { size: 12 })} ${esc(slug)}</span>` : '<span class="pill">GitHub не привязан</span>'}<div class="section-sub mono">${esc(pPath)}</div></div><div class="df-row-gap df-wrap">${isEdit ? `<input class="input mono df-flex-input" id="cp-bind-repo-input" value="${esc(cp.editingRepoDraft ?? slug)}" placeholder="owner/repo или https://github.com/owner/repo" aria-label="GitHub репозиторий для ${esc(p.name || pPath)}"/><button type="button" class="btn btn-sm btn-primary" data-action="cp-save-repo" data-path="${esc(pPath)}">Сохранить</button><button type="button" class="btn btn-sm" data-action="cp-cancel-repo">Отмена</button>` : `<button type="button" class="btn btn-sm" data-action="cp-edit-repo" data-path="${esc(pPath)}" data-slug="${esc(slug)}">${dfIcon('edit', { size: 12 })} ${slug ? 'Изменить repo' : 'Привязать GitHub'}</button>`}</div></div>`;
     }).join('')
     : '<div class="section-sub">Проекты ещё не обнаружены.</div>';
 
-  const dryHtml = dry ? `<div class="sub-box df-stack-sm"><strong class="df-inline-ico">${dfIcon(dry.ok ? 'check-circle' : 'alert-triangle')} ${dry.ok ? 'Предпросмотр готов (Dry-Run OK)' : esc(dry.error || 'Ошибка Dry-Run')}</strong>${dry.targetPath ? `<div class="section-sub mono">${esc(dry.targetPath)}</div>` : ''}<div class="df-row-gap df-wrap">${dry.designArchetype ? `<span class="pill pill-info">DNA: ${esc(dry.designArchetype)}</span>` : ''}${dry.githubRepo?.slug ? `<span class="pill pill-ok">GitHub: ${esc(dry.githubRepo.slug)}</span>` : '<span class="pill">Без GitHub</span>'}${dry.leadModelId ? `<span class="pill mono">ИИ: ${esc(dry.leadProviderId || '')} / ${esc(dry.leadModelId)}</span>` : ''}${dry.hasBrief ? '<span class="pill pill-ok">spec/BRIEF.md</span>' : ''}</div>${(dry.warnings || []).length ? `<div class="section-sub df-text-warn">${dry.warnings.map((w) => esc(w)).join(' · ')}</div>` : ''}</div>` : '';
+  const stepperHtml = `<nav class="df-wiz-stepper" role="tablist" aria-label="Шаги мастера создания проекта">${WIZARD_STEPS.map((st) => {
+    const isActive = viewMode === 'wizard' && st.index === activeStep;
+    const isDone = st.index < activeStep;
+    return `<button type="button" role="tab" aria-selected="${isActive}" ${isActive ? 'aria-current="step"' : ''} class="df-wiz-step ${isActive ? 'is-active' : (isDone ? 'is-done' : '')}" data-action="cp-set-step" data-step="${st.index}"><span class="df-wiz-step-num">${isDone ? dfIcon('check', { size: 12 }) : esc(st.index)}</span><span class="df-wiz-step-meta"><strong>${esc(st.title)}</strong><span class="section-sub">${esc(st.desc)}</span></span></button>`;
+  }).join('')}</nav>`;
 
-  return `<div class="df-min-page" data-create-project="workspace"><div class="df-min-head"><div><h2 class="df-h2">Создать проект</h2><div class="section-sub">Единый мастер: папка, GitHub-репозиторий, стек, DF Design Studio, ведущий ИИ, бриф и план.</div></div><button type="button" class="btn btn-sm" data-action="set-view-mode" data-mode="advanced" data-target-tab="projects-factory">Projects Factory ${dfIcon('arrow-right', { size: 12 })}</button></div>
+  const stepCtx = { cp, folderMode, parentDir, existingDir, displayTitle, name, suggestedSlug, validName, target, ghRaw, ghParsed, initGit, presets, selPreset, selProfiles, tier, risk, nda, productType, wizardMode, fleet, selProv, selModel, selArch, kbOk, rec, interview, preflight, readiness, tree, dry };
+  const hide = (idx) => viewMode === 'wizard' && activeStep !== idx;
+  const navBar = viewMode === 'wizard'
+    ? `<div class="df-wiz-nav"><button type="button" class="btn btn-sm" data-action="cp-step-prev" ${activeStep <= 1 ? 'disabled' : ''}>Назад</button><span class="section-sub mono">Шаг ${esc(activeStep)} из 6 · ${esc(WIZARD_STEPS[activeStep - 1]?.title || '')}</span><button type="button" class="btn btn-sm btn-primary" data-action="cp-step-next" ${activeStep >= 6 ? 'disabled' : ''}>Далее ${dfIcon('arrow-right', { size: 12 })}</button></div>`
+    : '';
 
-<div class="panel"><div class="panel-head"><div class="panel-title">1. Папка, имя и GitHub-репозиторий</div></div><div class="panel-body df-stack-md"><div class="df-grid-2"><div class="field"><label for="cp-parent-input">Родительская папка</label><div class="df-row-gap"><input class="input mono df-flex-input" id="cp-parent-input" value="${esc(parentDir)}" placeholder="I:\\...\\Projects"/><button type="button" class="btn btn-sm" data-action="cp-pick-parent">Обзор…</button></div></div><div class="field"><label for="cp-name-input">Имя папки проекта (2–49: латиница, цифры, - _)</label><input class="input mono" id="cp-name-input" value="${esc(name)}" placeholder="my-new-app" aria-invalid="${!validName}"/>${!validName ? '<div class="section-sub df-text-danger">Допустимы латиница, цифры, - и _ (от 2 символов).</div>' : ''}${target && validName ? `<div class="section-sub mono">Путь: <b>${esc(target)}</b></div>` : ''}</div></div><div class="field"><label for="cp-github-repo">GitHub-репозиторий проекта (owner/repo, HTTPS или SSH)</label><input class="input mono" id="cp-github-repo" value="${esc(ghRaw)}" placeholder="g0ldenc0de2027/my-new-app" aria-invalid="${!ghParsed.ok}"/>${!ghParsed.ok ? '<div class="section-sub df-text-danger">Укажите корректный GitHub-репозиторий: owner/repo или https://github.com/owner/repo</div>' : (ghParsed.slug ? `<div class="section-sub mono df-text-ok">origin → ${esc(ghParsed.url)}</div>` : '<div class="section-sub">У каждого проекта свой репозиторий — можно задать сейчас или позже в списке ниже.</div>')}<label class="df-checkbox-row"><input type="checkbox" id="cp-init-git" ${initGit ? 'checked' : ''}/><span>Инициализировать Git и привязать remote origin автоматически</span></label></div><div class="df-preset-grid">${presets.map((pr) => `<button type="button" class="df-preset-card ${selPreset === pr.id ? 'is-selected' : ''}" data-action="cp-select-preset" data-preset="${esc(pr.id)}"><strong class="df-inline-ico">${dfIcon(pr.icon)} ${esc(pr.title)}</strong><span class="section-sub">${esc(pr.desc)}</span></button>`).join('')}</div></div></div>
+  return `<div class="df-min-page" data-create-project="workspace"><div class="df-min-head"><div><h2 class="df-h2">Мастер создания проекта</h2><div class="section-sub">6 шагов: папка и Preflight, интервью, стек и NDA, 3 концепта Design Studio DNA, ТЗ/ADR/задачи и светофор готовности.</div></div><div class="df-row-gap df-wrap"><div class="df-mode-switch" role="group" aria-label="Вид мастера"><button type="button" class="df-mode-opt ${viewMode === 'wizard' ? 'is-active' : ''}" data-action="cp-set-view-mode" data-wiz-view="wizard">6 шагов</button><button type="button" class="df-mode-opt ${viewMode === 'all' ? 'is-active' : ''}" data-action="cp-set-view-mode" data-wiz-view="all">Все поля</button></div><button type="button" class="btn btn-sm" data-action="cp-draft-save" title="Сохранить черновик">Сохранить черновик</button><button type="button" class="btn btn-sm" data-action="cp-draft-load" title="Загрузить черновик">Загрузить</button><button type="button" class="btn btn-sm" data-action="cp-draft-clear" title="Очистить черновик">${dfIcon('trash', { size: 12 })}</button><button type="button" class="btn btn-sm" data-action="set-view-mode" data-mode="advanced" data-target-tab="projects-factory">Projects Factory ${dfIcon('arrow-right', { size: 12 })}</button></div></div>${renderWizardSuccessCard(cp.lastCreated)}${stepperHtml}${renderStepFolder({ ...stepCtx, hidden: hide(1) })}${renderStepInterview({ ...stepCtx, hidden: hide(2) })}${renderStepStack({ ...stepCtx, hidden: hide(3) })}${renderStepDesign({ ...stepCtx, hidden: hide(4) })}${renderStepBlueprint({ ...stepCtx, hidden: hide(5) })}${renderStepLaunch({ ...stepCtx, hidden: hide(6) })}${navBar}<div class="panel"><div class="panel-head"><div class="panel-title">Привязанные GitHub-репозитории проектов (${projects.length})</div></div><div class="panel-body">${repoRows}</div></div></div>`;
+}
 
-<div class="panel"><div class="panel-head"><div class="panel-title">2. Стек, надёжность и дизайн-система</div></div><div class="panel-body df-stack-md"><div class="df-row-gap df-wrap">${PROFILES.map((pr) => `<button type="button" class="btn btn-sm ${selProfiles.includes(pr) ? 'btn-primary' : ''}" data-action="cp-toggle-profile" data-profile="${pr}">${pr}</button>`).join('')}</div><div class="df-grid-4"><div class="field"><label for="cp-tier">Tier надёжности</label><select class="select" id="cp-tier">${['C1', 'C2', 'C3'].map((t) => `<option value="${t}" ${tier === t ? 'selected' : ''}>${t}</option>`).join('')}</select></div><div class="field"><label for="cp-risk">Risk Profile</label><select class="select" id="cp-risk">${['Lite', 'Full'].map((r) => `<option value="${r}" ${risk === r ? 'selected' : ''}>${r}</option>`).join('')}</select></div><div class="field"><label for="cp-nda">NDA</label><select class="select" id="cp-nda">${['private-cloud-ai-ok', 'strict-local-only', 'public'].map((n) => `<option value="${n}" ${nda === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div><div class="field"><label for="cp-design-archetype">Архетип Design Studio</label><select class="select" id="cp-design-archetype">${ARCHETYPES.map(([id, lbl]) => `<option value="${id}" ${selArch === id ? 'selected' : ''}>${lbl}</option>`).join('')}</select></div></div></div></div>
-
-<div class="panel"><div class="panel-head"><div class="panel-title">3. База знаний, ведущий ИИ и стартовый бриф</div><button type="button" class="btn btn-sm ${kbOk ? 'btn-ok' : 'btn-warn'}" data-action="shared-kb-open-gate">${dfIcon('database', { size: 12 })} ${kbOk ? 'БЗ подключена' : 'Подключить БЗ'}</button></div><div class="panel-body df-stack-md"><div class="df-grid-2"><div class="field"><label for="cp-lead-provider">Ведущий ИИ на старт</label><select class="select" id="cp-lead-provider">${fleet.map((f) => `<option value="${esc(f.id)}" ${f.id === selProv.id ? 'selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div><div class="field"><label for="cp-lead-model">Стартовая модель</label><div class="df-row-gap"><select class="select df-flex-input" id="cp-lead-model">${selProv.models.map((m) => `<option value="${esc(m.id)}" ${m.id === selModel ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select><button type="button" class="btn btn-sm" data-action="probe-fleet" title="Обновить список моделей" aria-label="Обновить список моделей">${dfIcon('refresh', { size: 12 })}</button></div></div></div><div class="field"><label for="cp-brief">Краткий бриф / стартовое ТЗ (сохранится в spec/BRIEF.md)</label><textarea class="input" id="cp-brief" rows="3" placeholder="Опишите цель проекта, ключевой функционал и критерии приёмки...">${esc(cp.brief || '')}</textarea></div></div></div>
-
-<details class="sub-box"><summary class="df-details-summary">4. План сроков, бюджет ИИ и клиентский контур (опционально)</summary><div class="df-stack-md"><div class="df-grid-4"><div class="field"><label for="cp-start-date">Старт</label><input class="input" type="date" id="cp-start-date" value="${esc(cp.startDate || '')}"/></div><div class="field"><label for="cp-tasks">Задач (план)</label><input class="input mono" type="number" min="1" id="cp-tasks" value="${esc(cp.plannedTasks || '')}" placeholder="авто"/></div><div class="field"><label for="cp-hours">Часов (план)</label><input class="input mono" type="number" min="1" step="0.5" id="cp-hours" value="${esc(cp.plannedHours || '')}" placeholder="авто"/></div><div class="field"><label for="cp-rate">Ставка (₽/ч)</label><input class="input mono" type="number" min="0" id="cp-rate" value="${esc(cp.rateRub ?? '1500')}"/></div></div><div class="df-grid-2"><div class="field"><label for="cp-ai-budget">Бюджет ИИ ($)</label><input class="input mono" type="number" min="0" step="10" id="cp-ai-budget" value="${esc(cp.plannedAiUsd || '')}" placeholder="авто"/></div><div class="field"><label for="cp-risk-buf">Резерв риска (%)</label><input class="input mono" type="number" min="0" max="100" id="cp-risk-buf" value="${esc(cp.riskBufferPct || '')}" placeholder="авто"/></div></div><label class="df-checkbox-row"><input type="checkbox" id="cp-client-contour" ${cp.clientContour ? 'checked' : ''}/><span>Включить клиентский контур (SOW, оферта, акт приёмки, Change Order)</span></label></div></details>
-
-${dryHtml}
-
-<div class="panel"><div class="panel-body df-between df-wrap"><span class="section-sub">Создаст папку, <code>.df-design-dna.json</code>, <code>.df-project-meta.json</code>${ghParsed.slug ? ', привяжет GitHub <code>origin</code>' : ''}.</span><div class="df-row-gap df-wrap"><button type="button" class="btn btn-sm" data-action="open-spec-studio">${dfIcon('file-code', { size: 12 })} Собрать ТЗ в Spec Studio</button><button type="button" class="btn btn-sm" data-action="cp-submit" data-dry-run="1">Предпросмотр (Dry-Run)</button><button type="button" class="btn btn-sm btn-primary" data-action="cp-submit" data-dry-run="0">Создать и открыть проект</button></div></div></div>
-
-<div class="panel"><div class="panel-head"><div class="panel-title">Привязанные GitHub-репозитории проектов (${projects.length})</div></div><div class="panel-body">${repoRows}</div></div></div>`;
+function buildDraftPayload(state) {
+  const cp = state.cp || {};
+  return {
+    activeStep: cp.activeStep || 1,
+    wizardViewMode: cp.wizardViewMode || 'wizard',
+    wizardMode: cp.wizardMode || 'standard',
+    folderMode: cp.folderMode || 'create_in_parent',
+    parentDir: cp.parentDir || '',
+    existingFolderPath: cp.existingFolderPath || '',
+    adoptExisting: Boolean(cp.adoptExisting),
+    displayTitle: cp.displayTitle || '',
+    name: cp.name || '',
+    preset: cp.preset || 'webapp',
+    productType: cp.productType || 'webapp',
+    profiles: Array.isArray(cp.profiles) ? cp.profiles : [],
+    tier: cp.tier || 'C2',
+    riskProfile: cp.riskProfile || 'Standard',
+    ndaLevel: cp.ndaLevel || 'private-cloud-ai-ok',
+    designArchetype: cp.designArchetype || 'industrial-precision',
+    identityMode: cp.identityMode || 'bespoke',
+    githubRepo: cp.githubRepo || '',
+    initGitRemote: cp.initGitRemote !== false,
+    leadProviderId: cp.leadProviderId || '',
+    leadModelId: cp.leadModelId || '',
+    brief: cp.brief || '',
+    refDocsRaw: cp.refDocsRaw || '',
+    answers: cp.answers || {},
+    startDate: cp.startDate || '',
+    plannedTasks: cp.plannedTasks || '',
+    plannedHours: cp.plannedHours || '',
+    rateRub: cp.rateRub ?? '1500',
+    plannedAiUsd: cp.plannedAiUsd || '',
+    riskBufferPct: cp.riskBufferPct || '',
+    clientContour: Boolean(cp.clientContour),
+  };
 }
 
 export async function handleCreateProjectAction(action, btn, deps = {}) {
   const { state, transport, refreshDashboard, render, addToast } = deps;
   state.cp = state.cp || {};
+  if (action === 'cp-set-view-mode') {
+    snapshotCreateForm(state);
+    state.cp.wizardViewMode = btn.dataset.wizView === 'all' ? 'all' : 'wizard';
+    render?.();
+    return true;
+  }
+  if (action === 'cp-set-step') {
+    snapshotCreateForm(state);
+    state.cp.activeStep = Math.max(1, Math.min(6, Number(btn.dataset.step) || 1));
+    state.cp.wizardViewMode = 'wizard';
+    render?.();
+    return true;
+  }
+  if (action === 'cp-step-prev') {
+    snapshotCreateForm(state);
+    state.cp.activeStep = Math.max(1, (Number(state.cp.activeStep) || 1) - 1);
+    render?.();
+    return true;
+  }
+  if (action === 'cp-step-next') {
+    snapshotCreateForm(state);
+    state.cp.activeStep = Math.min(6, (Number(state.cp.activeStep) || 1) + 1);
+    render?.();
+    return true;
+  }
+  if (action === 'cp-set-folder-mode') {
+    snapshotCreateForm(state);
+    state.cp.folderMode = btn.dataset.folderMode === 'use_existing_folder' ? 'use_existing_folder' : 'create_in_parent';
+    state.cp.preflight = null;
+    state.cp.dryRunPreview = null;
+    render?.();
+    return true;
+  }
   if (action === 'cp-pick-parent') {
     snapshotCreateForm(state);
     const res = await transport.callTool('app_workspace_action', { action: 'pick_folder', folderPath: state.cp.parentDir || '' });
-    if (res?.ok && !res.canceled && res.path) { state.cp.parentDir = res.path; render?.(); }
+    if (res?.ok && !res.canceled && res.path) { state.cp.parentDir = res.path; state.cp.preflight = null; render?.(); }
     else if (res?.reason) addToast?.(res.reason, 'err');
+    return true;
+  }
+  if (action === 'cp-pick-existing') {
+    snapshotCreateForm(state);
+    const res = await transport.callTool('app_workspace_action', { action: 'pick_folder', folderPath: state.cp.existingFolderPath || state.cp.parentDir || '' });
+    if (res?.ok && !res.canceled && res.path) {
+      state.cp.existingFolderPath = res.path;
+      const base = String(res.path).split(/[\\/]/).filter(Boolean).pop() || '';
+      if (!state.cp.displayTitle && base) state.cp.displayTitle = base;
+      if (!state.cp.name && base) state.cp.name = slugifyProjectName(base);
+      state.cp.preflight = null;
+      render?.();
+    } else if (res?.reason) addToast?.(res.reason, 'err');
+    return true;
+  }
+  if (action === 'cp-apply-slug') {
+    snapshotCreateForm(state);
+    state.cp.name = String(btn.dataset.slug || slugifyProjectName(state.cp.displayTitle || state.cp.name));
+    state.cp.preflight = null;
+    render?.();
+    return true;
+  }
+  if (action === 'cp-run-preflight') {
+    snapshotCreateForm(state);
+    const res = await transport.callTool('app_workspace_action', {
+      action: 'wizard_preflight',
+      folderMode: state.cp.folderMode || 'create_in_parent',
+      parentDir: state.cp.parentDir || '',
+      existingFolderPath: state.cp.existingFolderPath || '',
+      adoptExisting: Boolean(state.cp.adoptExisting),
+      name: state.cp.name || '',
+      displayTitle: state.cp.displayTitle || '',
+      githubRepo: state.cp.githubRepo || '',
+      profiles: Array.isArray(state.cp.profiles) ? state.cp.profiles : [],
+    });
+    state.cp.preflight = res;
+    render?.();
+    addToast?.(res?.ok ? 'Preflight пройден' : 'Preflight нашёл блокеры', res?.ok ? 'ok' : 'warn');
+    return true;
+  }
+  if (action === 'cp-run-recommend' || action === 'cp-regen-blueprint') {
+    snapshotCreateForm(state);
+    state.cp.loadingRecommend = true;
+    render?.();
+    try {
+      const res = await transport.callTool('app_workspace_action', {
+        action: 'wizard_recommend',
+        brief: state.cp.brief || '',
+        productType: state.cp.productType || state.cp.preset || 'webapp',
+        wizardMode: state.cp.wizardMode || 'standard',
+        answers: state.cp.answers || {},
+        ndaLevel: state.cp.ndaLevel || 'private-cloud-ai-ok',
+        name: state.cp.name || '',
+        displayTitle: state.cp.displayTitle || '',
+        identityMode: state.cp.identityMode || 'bespoke',
+        referenceDocs: parseListInput(state.cp.refDocsRaw),
+        clientContour: Boolean(state.cp.clientContour),
+      });
+      if (res?.ok) {
+        state.cp.recommend = res;
+        if (action === 'cp-regen-blueprint' || !state.cp.specDraft) {
+          state.cp.specDraft = res.specMarkdown || '';
+        }
+        if (res.recommendation?.designArchetype && !state.cp.designArchetype) {
+          state.cp.designArchetype = res.recommendation.designArchetype;
+        }
+        addToast?.(`Подобран стек (${(res.recommendation?.profiles || []).join(', ')}) и 3 DNA-концепта`, 'ok');
+      } else {
+        addToast?.(res?.error || 'Не удалось выполнить подбор', 'err');
+      }
+    } finally {
+      state.cp.loadingRecommend = false;
+      render?.();
+    }
+    return true;
+  }
+  if (action === 'cp-answer-q') {
+    snapshotCreateForm(state);
+    state.cp.answers = { ...(state.cp.answers || {}), [String(btn.dataset.questionId || '')]: String(btn.dataset.answer || '') };
+    render?.();
+    return true;
+  }
+  if (action === 'cp-apply-auto-answers') {
+    snapshotCreateForm(state);
+    const qs = state.cp.recommend?.interview?.questions
+      || buildWizardInterview({ brief: state.cp.brief || '', productType: state.cp.productType || 'webapp', wizardMode: state.cp.wizardMode || 'standard', answers: state.cp.answers || {} }).questions;
+    const next = { ...(state.cp.answers || {}) };
+    for (const q of qs) {
+      if (!next[q.id] && q.recommendedOption) next[q.id] = q.recommendedOption;
+    }
+    state.cp.answers = next;
+    render?.();
+    addToast?.('Подставлены рекомендованные ответы', 'ok');
+    return true;
+  }
+  if (action === 'cp-apply-recommended-stack') {
+    snapshotCreateForm(state);
+    const r = state.cp.recommend?.recommendation;
+    if (r) {
+      if (Array.isArray(r.profiles)) state.cp.profiles = [...r.profiles];
+      if (r.tier) state.cp.tier = r.tier;
+      if (r.riskProfile) state.cp.riskProfile = r.riskProfile;
+      if (r.designArchetype) state.cp.designArchetype = r.designArchetype;
+      if (r.clientContourSuggested) state.cp.clientContour = true;
+      state.cp.dryRunPreview = null;
+      addToast?.('Рекомендованный стек применён', 'ok');
+    }
+    render?.();
+    return true;
+  }
+  if (action === 'cp-select-dna-concept') {
+    snapshotCreateForm(state);
+    state.cp.designArchetype = String(btn.dataset.archetype || 'industrial-precision');
+    state.cp.selectedConceptIdx = Number(btn.dataset.conceptIdx) || 0;
+    render?.();
+    return true;
+  }
+  if (action === 'cp-draft-save') {
+    snapshotCreateForm(state);
+    const res = await transport.callTool('app_workspace_action', { action: 'wizard_draft_save', draft: buildDraftPayload(state) });
+    addToast?.(res?.ok ? 'Черновик мастера сохранён' : 'Не удалось сохранить черновик', res?.ok ? 'ok' : 'err');
+    return true;
+  }
+  if (action === 'cp-draft-load') {
+    const res = await transport.callTool('app_workspace_action', { action: 'wizard_draft_load' });
+    if (res?.ok && res.draft) {
+      state.cp = { ...state.cp, ...res.draft, preflight: null, dryRunPreview: null };
+      render?.();
+      addToast?.('Черновик восстановлен', 'ok');
+    } else {
+      addToast?.('Сохранённого черновика нет', 'warn');
+    }
+    return true;
+  }
+  if (action === 'cp-draft-clear') {
+    await transport.callTool('app_workspace_action', { action: 'wizard_draft_clear' });
+    state.cp = { activeStep: 1, wizardViewMode: state.cp.wizardViewMode || 'wizard' };
+    render?.();
+    addToast?.('Черновик очищен');
+    return true;
+  }
+  if (action === 'cp-reset-success') {
+    state.cp.lastCreated = null;
+    state.cp.activeStep = 1;
+    render?.();
     return true;
   }
   if (action === 'cp-select-preset') {
@@ -247,22 +509,48 @@ export async function handleCreateProjectAction(action, btn, deps = {}) {
   if (action === 'cp-submit') {
     snapshotCreateForm(state);
     const dryRun = btn.dataset.dryRun === '1';
+    const folderMode = state.cp.folderMode === 'use_existing_folder' ? 'use_existing_folder' : 'create_in_parent';
     const parentDir = String(state.cp.parentDir || '').trim();
+    const existingFolderPath = String(state.cp.existingFolderPath || '').trim();
     const name = String(state.cp.name || '').trim();
     const ghParsed = parseClientGithubRepo(state.cp.githubRepo || '');
-    if (!parentDir) { addToast?.('Укажите родительскую папку', 'err'); return true; }
-    if (!NAME_RE.test(name)) { addToast?.('Имя: 2–49 символов (латиница, цифры, - _)', 'err'); render?.(); return true; }
+    const isEmpty = state.cp.preset === 'empty' || (Array.isArray(state.cp.profiles) && state.cp.profiles.length === 0);
+    if (folderMode === 'use_existing_folder' && !existingFolderPath) { addToast?.('Выберите существующую папку проекта', 'err'); return true; }
+    if (folderMode !== 'use_existing_folder' && !parentDir) { addToast?.('Укажите родительскую папку', 'err'); return true; }
+    if (!isEmpty && !CANONICAL_SLUG_RE.test(name)) { addToast?.(`Slug: строчный ASCII (например: ${slugifyProjectName(name || state.cp.displayTitle)})`, 'err'); render?.(); return true; }
+    if (isEmpty && !/^[a-z0-9][a-z0-9_-]{1,48}$/i.test(name)) { addToast?.('Имя: 2–49 символов (латиница, цифры, - _)', 'err'); render?.(); return true; }
     if (!ghParsed.ok) { addToast?.('Некорректный GitHub-репозиторий (owner/repo или URL)', 'err'); render?.(); return true; }
+
     const numOpt = (v) => (v !== '' && v !== undefined && Number.isFinite(Number(v)) ? Number(v) : undefined);
+    const rec = state.cp.recommend || null;
+    const conceptIdx = Number(state.cp.selectedConceptIdx) || 0;
+    const designConcept = Array.isArray(rec?.designConcepts) ? (rec.designConcepts[conceptIdx] || rec.designConcepts[0] || null) : null;
+    const wizardSpecPack = (rec || state.cp.specDraft) ? {
+      wizardMode: state.cp.wizardMode || 'standard',
+      specMarkdown: state.cp.specDraft || rec?.specMarkdown || '',
+      acceptanceFeature: rec?.acceptanceFeature || '',
+      adrMarkdown: rec?.adrMarkdown || '',
+      answers: state.cp.answers || {},
+      designConcept,
+      uiSpec: rec?.uiSpec || null,
+    } : undefined;
+
     const payload = {
       action: 'create_project',
+      folderMode,
       parentDir,
+      existingFolderPath,
+      adoptExisting: Boolean(state.cp.adoptExisting),
       name,
+      displayTitle: String(state.cp.displayTitle || name).trim(),
       preset: state.cp.preset || 'webapp',
+      productType: state.cp.productType || state.cp.preset || 'webapp',
+      wizardMode: state.cp.wizardMode || 'standard',
+      identityMode: state.cp.identityMode || 'bespoke',
       designArchetype: state.cp.designArchetype || 'industrial-precision',
       profiles: Array.isArray(state.cp.profiles) ? state.cp.profiles : undefined,
       tier: state.cp.tier || 'C2',
-      riskProfile: state.cp.riskProfile || 'Lite',
+      riskProfile: state.cp.riskProfile || 'Standard',
       ndaLevel: state.cp.ndaLevel || 'private-cloud-ai-ok',
       clientContour: Boolean(state.cp.clientContour),
       githubRepo: String(state.cp.githubRepo || '').trim(),
@@ -270,6 +558,8 @@ export async function handleCreateProjectAction(action, btn, deps = {}) {
       leadProviderId: state.cp.leadProviderId || '',
       leadModelId: state.cp.leadModelId || '',
       brief: state.cp.brief || '',
+      referenceDocs: parseListInput(state.cp.refDocsRaw),
+      ...(wizardSpecPack ? { wizardSpecPack } : {}),
       ...(state.cp.startDate ? { startDate: state.cp.startDate } : {}),
       ...(numOpt(state.cp.plannedTasks) ? { plannedTasks: Math.round(numOpt(state.cp.plannedTasks)) } : {}),
       ...(numOpt(state.cp.plannedHours) ? { plannedHours: numOpt(state.cp.plannedHours) } : {}),
@@ -284,25 +574,28 @@ export async function handleCreateProjectAction(action, btn, deps = {}) {
       addToast?.(res?.ok ? `Dry-Run OK: ${res.targetPath}` : (res?.error || 'Ошибка Dry-Run'), res?.ok ? 'ok' : 'err');
       return true;
     }
+    const targetLabel = folderMode === 'use_existing_folder' ? existingFolderPath : joinPath(parentDir, name);
     state.confirmModal = {
-      title: `Создать проект «${name}»?`,
-      message: `Папка ${joinPath(parentDir, name)}${ghParsed.slug ? ` · GitHub: ${ghParsed.slug}` : ''} · DNA: ${payload.designArchetype}.`,
+      title: `Создать проект «${state.cp.displayTitle || name}»?`,
+      message: `Папка ${targetLabel}${ghParsed.slug ? ` · GitHub: ${ghParsed.slug}` : ''} · DNA: ${payload.designArchetype}.`,
       onConfirm: async () => {
         const res = await transport.callTool('app_workspace_action', { ...payload, dryRun: false, confirmAction: true });
-        if (!res?.ok) { addToast?.(res?.error || 'Ошибка создания', 'err'); return; }
+        if (!res?.ok) { addToast?.(res?.guidance || res?.error || 'Ошибка создания', 'err'); return; }
+        state.cp.lastCreated = res;
         state.cp.dryRunPreview = null;
         state.cp.name = '';
+        state.cp.displayTitle = '';
         state.cp.githubRepo = '';
         state.cp.brief = '';
+        state.cp.specDraft = undefined;
         clearPendingCommercialHandoff();
-        state.createProjectMode = false;
-        state.minimalTab = 'projects';
         await refreshDashboard?.(true);
         const warns = Array.isArray(res?.warnings) ? res.warnings : [];
         addToast?.(
           warns.length ? `«${name}» создан с предупр.: ${warns.join('; ').slice(0, 100)}` : `Создан «${name}»${ghParsed.slug ? ` (${ghParsed.slug})` : ''}`,
           warns.length ? 'warn' : 'ok',
         );
+        render?.();
       },
     };
     render?.();

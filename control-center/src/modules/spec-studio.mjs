@@ -232,6 +232,16 @@ function parseBoosterJsonItems(text, boosterId, fallbackSource) {
   })];
 }
 
+function resolveDisplayProjectName(projectDir) {
+  const base = path.basename(projectDir);
+  const parent = path.dirname(projectDir);
+  if (path.basename(parent) === '.worktrees') {
+    const repoName = path.basename(path.dirname(parent));
+    if (repoName) return `${repoName} (${base})`;
+  }
+  return base;
+}
+
 async function buildSnapshot(projectDir, ctx) {
   if (!projectDir) {
     return {
@@ -250,7 +260,7 @@ async function buildSnapshot(projectDir, ctx) {
       worktree: { checked: false, inGitRepo: false, mismatch: false, warning: '' },
     };
   }
-  const projectName = path.basename(projectDir);
+  const projectName = resolveDisplayProjectName(projectDir);
   const storedCfg = await readJsonSafe(resolveProjectRelFile(projectDir, '.df-spec-studio.json'), {}) || {};
   const config = normalizeSpecConfig(storedCfg);
   const briefText = await readTextSafe(resolveProjectRelFile(projectDir, 'spec/BRIEF.md'));
@@ -706,7 +716,7 @@ export function createSpecStudioModule() {
             const reconDoc = await readJsonSafe(resolveProjectRelFile(projectDir, 'intake/recon.v1.json'), { items: [] });
             const riskEval = evaluateRiskProfile(brief, { manualProfile: cfg.manualProfile, naRecords: storedCfg.naRecords || [] });
             const draft = renderSpecMarkdownDraft({
-              projectName: path.basename(projectDir),
+              projectName: resolveDisplayProjectName(projectDir),
               briefText: brief,
               profile: riskEval.effectiveProfile,
               riskEval,

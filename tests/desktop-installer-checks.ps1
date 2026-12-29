@@ -199,9 +199,33 @@ console.log('DESKTOP_RUNTIME_CHECKS=PASS');
     if ($iexpressAvail) {
         $manA = Invoke-DesktopBuild $outA -BuildExe
         Assert-That (@($manA.artifacts | Where-Object { $_.type -ceq 'windows_exe_setup' }).Count -eq 1) 'BuildExe generates self-contained Windows .exe setup with SHA-256 manifest'
+        $outCyr = Join-Path $tmpRoot 'Релиз-тест'
+        $manCyr = Invoke-DesktopBuild $outCyr -BuildExe
+        Assert-That (@($manCyr.artifacts | Where-Object { $_.type -ceq 'windows_exe_setup' }).Count -eq 1) 'BuildExe exits 0 on Cyrillic OutDir without ACL failure in temp cleanup'
+        $cyrExe = Join-Path $outCyr 'df-studio-desktop-1.0.0-test-setup.exe'
+        $cyrInst = Join-Path $tmpRoot 'cyr-live-inst'
+        $cyrData = Join-Path $tmpRoot 'cyr-live-data'
+        $cyrProc = Start-Process -FilePath $cyrExe -ArgumentList @('-InstallDir', ('"' + $cyrInst + '"'), '-DataRoot', ('"' + $cyrData + '"')) -PassThru
+        if (-not $cyrProc.WaitForExit(30000)) {
+            if (-not $cyrProc.HasExited) { $cyrProc.Kill($true) }
+            throw 'FAIL: setup.exe hung when executed from Cyrillic directory'
+        }
+        Assert-That ($cyrProc.ExitCode -eq 0 -and (Test-Path -LiteralPath (Join-Path $cyrInst 'desktop-config.json')) -and (Test-Path -LiteralPath (Join-Path $cyrInst 'src/main.mjs')) -and (Test-Path -LiteralPath (Join-Path $cyrInst 'df-studio-desktop.cmd'))) 'setup.exe executes cleanly directly from a Cyrillic path and installs payload'
+
+        # Regression: setup.exe strips accidental literal outer quotes around CLI args
+        $qInst = Join-Path $tmpRoot 'quoted-inst'
+        $qData = Join-Path $tmpRoot 'quoted-data'
+        $qProc = Start-Process -FilePath $cyrExe -ArgumentList @('-InstallDir', ('""' + $qInst + '""'), '-DataRoot', ('""' + $qData + '""')) -PassThru
+        if (-not $qProc.WaitForExit(30000)) {
+            if (-not $qProc.HasExited) { $qProc.Kill($true) }
+            throw 'FAIL: setup.exe hung with extra outer quotes'
+        }
+        Assert-That ($qProc.ExitCode -eq 0 -and (Test-Path -LiteralPath (Join-Path $qInst 'desktop-config.json'))) 'setup.exe handles literal outer quotes around -InstallDir and -DataRoot'
     } else {
         $manA = Invoke-DesktopBuild $outA
     }
+    $builderSrc = [IO.File]::ReadAllText($buildScript)
+    Assert-That ($builderSrc.Contains('System.Windows.Forms.Form') -and $builderSrc.Contains('if ($args.Count -gt 0)') -and $builderSrc.Contains('Desktop launch URL:')) 'Installer includes interactive WinForms wizard (double-click) and auto-open launch URL launcher'
     $manB = Invoke-DesktopBuild $outB
     Assert-That ($manA.artifacts[0].sha256 -ceq $manB.artifacts[0].sha256 -and (Test-Path -LiteralPath (Join-Path $outA 'SHA256SUMS.txt'))) 'Desktop build produces deterministic reproducible ZIP SHA-256 across builds'
 
@@ -372,6 +396,9 @@ exit `$LASTEXITCODE
     if (Test-Path -LiteralPath (Join-Path $unzipDir 'ui/app.html') -PathType Leaf) {
         $expectedProgramFiles.Add('ui/app.html')
     }
+    if (Test-Path -LiteralPath (Join-Path $unzipDir 'ui/token-watch.html') -PathType Leaf) {
+        $expectedProgramFiles.Add('ui/token-watch.html')
+    }
     $allProgramHashesMatch = ($saved.programSha256.Count -eq $expectedProgramFiles.Count)
     if ($allProgramHashesMatch) {
         foreach ($rel in $expectedProgramFiles) {
@@ -459,6 +486,34 @@ exit `$LASTEXITCODE
     try {
         & npm run check | Out-Null
         Assert-That ($LASTEXITCODE -eq 0) 'I04: npm run check exits 0 inside unpacked Desktop package'
+        $bundleBootData = Join-Path $tmpRoot 'bundle-boot-data'
+        $bundleBootJs = @"
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+const mod = await import(pathToFileURL(process.env.DF_BUNDLE_MAIN).href);
+const srv = mod.createDesktopServer({ dataRoot: process.env.DF_BUNDLE_DATA });
+await srv.listen();
+try {
+  const base = 'http://' + srv.host + ':' + srv.port;
+  const headers = { Authorization: 'Bearer ' + srv.token, 'Content-Type': 'application/json' };
+  const h = await (await fetch(base + '/api/health', { headers })).json();
+  assert.equal(h.ok, true);
+  const d = await (await fetch(base + '/api/ui/tool', { method: 'POST', headers, body: JSON.stringify({ name: 'app_get_dashboard', arguments: {} }) })).json();
+  assert.equal(d.ok, true);
+  assert.ok(Array.isArray(d.structuredContent?.hostCapabilities?.kbActions));
+  console.log('BUNDLED_DESKTOP_BOOT=PASS');
+} finally { await srv.close(); }
+"@
+        $prevBM = $env:DF_BUNDLE_MAIN; $prevBD = $env:DF_BUNDLE_DATA
+        try {
+            $env:DF_BUNDLE_MAIN = Join-Path $unzipDir 'src/main.mjs'
+            $env:DF_BUNDLE_DATA = $bundleBootData
+            $bundleOut = $bundleBootJs | & node --input-type=module - 2>&1
+        } finally {
+            if ($null -eq $prevBM) { Remove-Item Env:DF_BUNDLE_MAIN -ErrorAction SilentlyContinue } else { $env:DF_BUNDLE_MAIN = $prevBM }
+            if ($null -eq $prevBD) { Remove-Item Env:DF_BUNDLE_DATA -ErrorAction SilentlyContinue } else { $env:DF_BUNDLE_DATA = $prevBD }
+        }
+        Assert-That ($LASTEXITCODE -eq 0 -and ($bundleOut -join "`n") -match 'BUNDLED_DESKTOP_BOOT=PASS') 'Bundled src/main.mjs boots standalone outside repo and serves /api/health + app_get_dashboard'
     } finally {
         Pop-Location
     }

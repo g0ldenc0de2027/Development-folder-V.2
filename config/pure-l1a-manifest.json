@@ -25,6 +25,7 @@
     "control-center/src/core/policy-kernel.mjs",
     "control-center/src/core/local-session-security.mjs",
     "control-center/src/core/self-hosted-runner-policy.mjs",
-    "control-center/src/core/alp-lut-release-passport.mjs"
+    "control-center/src/core/alp-lut-release-passport.mjs",
+    "control-center/src/core/project-wizard-logic.mjs"
   ]
 }

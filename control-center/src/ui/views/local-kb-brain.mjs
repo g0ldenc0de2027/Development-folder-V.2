@@ -74,6 +74,19 @@ export function bindLocalKbBrainListeners({ state, render }) {
     const nx = document.getElementById('kb-local-filter');
     if (nx) { nx.focus(); if (typeof s === 'number') try { nx.setSelectionRange(s, s); } catch {} }
   });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter' || ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+    const id = ev.target?.id;
+    if (id === 'kb-query-input') {
+      ev.preventDefault();
+      document.querySelector('[data-action="kb-cmd"][data-cmd="recall"]')?.click();
+    } else if (id === 'kb-local-filter') {
+      ev.preventDefault();
+      state.kbLocalFilter = String(ev.target.value || '');
+      render();
+      document.getElementById('kb-local-filter')?.focus();
+    }
+  });
 }
 
 export async function handleLocalKbBrainAction(action, btn, { transport, state, addToast, refreshDashboard, render }) {

@@ -165,8 +165,8 @@ registerView({
               <strong>Spec Lint & Converge</strong>
               <div class="section-sub">Проверка полноты требований, критериев приёмки и трассируемости тестов.</div>
               <div class="inline-actions u-mt-auto">
-                <button class="btn btn-sm btn-primary" data-action="eng-check" data-check="spec_lint">▶ Spec Lint</button>
-                <button class="btn btn-sm" data-action="eng-check" data-check="spec_converge">▶ Spec Converge</button>
+                <button class="btn btn-sm btn-primary" data-action="eng-check" data-check="spec_lint">${dfIcon('play', { size: 12 })} Spec Lint</button>
+                <button class="btn btn-sm" data-action="eng-check" data-check="spec_converge">${dfIcon('play', { size: 12 })} Spec Converge</button>
               </div>
             </div>
 
@@ -175,7 +175,7 @@ registerView({
               <div class="section-sub">Проверка пиннинга версий, lock-файлов, карантина пакетов и генерация PURL SBOM.</div>
               <label class="inline-actions section-sub u-mt-2"><input type="checkbox" id="spec-trivy-chk" ${state.specScanVulns ? 'checked' : ''} /> CVE (Trivy offline)</label>
               <div class="inline-actions u-mt-auto">
-                <button class="btn btn-sm btn-primary" data-action="eng-check" data-check="deps_audit">▶ Deps Audit</button>
+                <button class="btn btn-sm btn-primary" data-action="eng-check" data-check="deps_audit">${dfIcon('play', { size: 12 })} Deps Audit</button>
                 <button class="btn btn-sm" data-action="eng-check" data-check="deps_sbom">${dfIcon('file-code')} Собрать SBOM</button>
               </div>
             </div>
@@ -185,7 +185,7 @@ registerView({
               <div class="section-sub">Проверка чистоты ворктри V2 или запуск всех 31 регрессионных наборов в фоне.</div>
               <div class="inline-actions u-mt-auto">
                 <button class="btn btn-sm" data-action="eng-check" data-check="task_audit">${dfIcon('search')} Task Audit</button>
-                <button class="btn btn-sm btn-ok" data-action="eng-check" data-check="run_quality_gate">⚡ Full Quality Gate (Фон)</button>
+                <button class="btn btn-sm btn-ok" data-action="eng-check" data-check="run_quality_gate">${dfIcon('sparkles', { size: 12 })} Full Quality Gate (Фон)</button>
               </div>
             </div>
           </div>
@@ -210,12 +210,12 @@ registerView({
 
     return `
       ${renderSharedKbLocationCard(sh, state.dashboard?.hostCapabilities)}
-      ${renderSharedKbInboxCard(sh)}
+      ${renderSharedKbInboxCard(sh, state.dashboard?.hostCapabilities)}
       <div class="kpi-grid">
         <div class="kpi-card">
           <div class="kpi-label">Локальная KB2 (V2)</div>
           <div class="kpi-value">${fmtNum(loc.acceptedCount)} <span class="section-sub">accepted</span></div>
-          <div class="kpi-sub">Черновиков: ${fmtNum(loc.draftCount)} · Schema v${esc(loc.schemaVersion || 1)}</div>
+          <div class="kpi-sub">${loc.configured === false ? 'Не привязана: укажите v2Root в workspace-roots.json' : `Черновиков: ${fmtNum(loc.draftCount)} · Schema v${esc(loc.schemaVersion || 1)}`}</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Общая Knowledge_Base</div>
@@ -229,7 +229,7 @@ registerView({
           <div class="panel-title">Поиск и операции Базы Знаний (df kb recall / reflect / radar / brief / index)</div>
           ${(() => {
             const kbCaps = Array.isArray(state.dashboard?.hostCapabilities?.kbActions) ? new Set(state.dashboard.hostCapabilities.kbActions) : null;
-            const dis = (cmd) => (kbCaps && !kbCaps.has(cmd) ? ' disabled title="Недоступно в режиме Desktop"' : '');
+            const dis = (cmd) => (kbCaps && !kbCaps.has(cmd) ? ' disabled title="Укажите v2Root в workspace-roots.json или режим только чтения"' : '');
             return `<div class="inline-actions">
             <button class="btn btn-sm" data-action="kb-cmd" data-cmd="radar"${dis('radar')}>${dfIcon('clock')} Радар свежести</button>
             <button class="btn btn-sm" data-action="kb-cmd" data-cmd="brief"${dis('brief')}>${dfIcon('clipboard-check')} Контекстный бриф</button>
@@ -242,9 +242,9 @@ registerView({
           ${(() => {
             const kbCaps = Array.isArray(state.dashboard?.hostCapabilities?.kbActions) ? new Set(state.dashboard.hostCapabilities.kbActions) : null;
             const canPromote = sharedConnected && (!kbCaps || kbCaps.has('promote'));
-            const promoteTitle = (!kbCaps || kbCaps.has('promote')) ? '' : ' title="Недоступно в режиме Desktop"';
+            const promoteTitle = (!kbCaps || kbCaps.has('promote')) ? '' : ' title="Укажите v2Root в workspace-roots.json или режим только чтения"';
             const canRecall = !kbCaps || kbCaps.has('recall');
-            const recallTitle = canRecall ? '' : ' title="Недоступно в режиме Desktop"';
+            const recallTitle = canRecall ? '' : ' title="Поиск недоступен"';
             return `<div class="inline-actions">
             <input class="input u-flex-240" id="kb-query-input" placeholder="Поисковый запрос по правилам, архитектуре, опыту..." value="${esc(state.kbQuery || '')}" />
             <label class="inline-actions section-sub"><input type="checkbox" id="kb-inc-shared" ${sharedConnected && (state.kbIncShared ?? true) ? 'checked' : ''} ${sharedConnected ? '' : 'disabled'} /> + Общая БЗ</label>
@@ -340,7 +340,7 @@ registerView({
                     <td class="mono section-sub">${esc(String(a.modifiedUtc || '').slice(0, 19).replace('T', ' '))}</td>
                     <td>${a.hasSha256Sidecar ? '<span class="pill pill-ok">.sha256.json</span>' : '<span class="pill pill-danger">нет</span>'}</td>
                     <td>${a.hasSignatureSidecar ? '<span class="pill pill-ok">.sig.json</span>' : '<span class="pill">не подписан</span>'}</td>
-                    <td><button class="btn btn-sm" data-action="verify-archive" data-archive="${esc(a.name)}" data-target-id="v2:main">✓ Проверить целостность</button></td>
+                    <td><button class="btn btn-sm" data-action="verify-archive" data-archive="${esc(a.name)}" data-target-id="v2:main">${dfIcon('check', { size: 12 })} Проверить целостность</button></td>
                   </tr>`).join('') : '<tr><td colspan="6" class="section-sub">Архивы резервных копий не найдены</td></tr>'}
               </tbody>
             </table>
@@ -483,7 +483,7 @@ registerView({
                     <input class="input" data-ext-param="${esc(p.name)}" type="${p.type === 'number' ? 'number' : 'text'}" value="${esc(p.default ?? '')}" />
                   </div>`).join('')}
                 <div class="inline-actions u-end-self">
-                  <button class="btn btn-sm btn-primary" data-action="run-extension" data-ext="${esc(ext.id)}">▶ Выполнить</button>
+                  <button class="btn btn-sm btn-primary" data-action="run-extension" data-ext="${esc(ext.id)}">${dfIcon('play', { size: 12 })} Выполнить</button>
                 </div>
               </div>`).join('')}
           </div>

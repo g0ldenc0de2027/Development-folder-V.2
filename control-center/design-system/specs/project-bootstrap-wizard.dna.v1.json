@@ -1,0 +1,57 @@
+{
+  "schema_id": "design.dna.v1",
+  "project_id": "df-project-wizard",
+  "archetype": "industrial-precision",
+  "direction_lock": true,
+  "axes": {
+    "domain_mood": [
+      "forensic",
+      "calm",
+      "tactile-precision"
+    ],
+    "grid": {
+      "system": "master-detail-subgrid",
+      "columns_desktop": 12,
+      "max_nav_depth": 3
+    },
+    "density": "compact",
+    "typography": {
+      "display_family": "Space Grotesk Variable",
+      "ui_family": "IBM Plex Sans",
+      "mono_family": "Cascadia Code",
+      "tabular_nums": true,
+      "scale_ratio": 1.15
+    },
+    "color": {
+      "space": "oklch",
+      "neutral_hue": 250,
+      "neutral_chroma": 0.009,
+      "accent_hue": 250,
+      "themes": [
+        "light",
+        "dark",
+        "high-contrast"
+      ]
+    },
+    "surfaces": {
+      "elevation_model": "tonal-plus-hairline",
+      "glass_chrome": "none",
+      "max_card_nesting_depth": 2
+    },
+    "iconography": {
+      "library": "df-stroke-24",
+      "stroke_width_px": 1.75,
+      "allow_emoji_in_ui": false
+    },
+    "motion": {
+      "view_transitions": true,
+      "starting_style": true,
+      "anchor_positioning": true,
+      "reduced_motion_fallback": true
+    }
+  },
+  "portfolio_fingerprint": {
+    "vector_hash": "ea4d0924bfc7e693865bf78677483991044c6da6d81f1430cbb8053c4e82a5a7",
+    "max_similarity": 0
+  }
+}

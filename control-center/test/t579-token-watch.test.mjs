@@ -363,3 +363,54 @@ test('T-579: Design DNA & UISpec pass 7-pass DF Design Engine validation with 0 
   assert.equal(res.blockerCount, 0);
   assert.equal(res.warnCount, 0);
 });
+
+test('Token Watch & Desktop transport: desktop command palette entry, openWorkspaceFile, and coordinator handoff listener', async () => {
+  const { createDesktopHttpTransport } = await import('../src/ui/transport.mjs');
+  const { buildCommandPaletteItems } = await import('../src/ui/command-palette.mjs');
+
+  const seenCalls = [];
+  const transport = createDesktopHttpTransport({
+    baseUrl: 'http://127.0.0.1:43210',
+    fetchImpl: async (url, opts) => {
+      seenCalls.push({ url, opts });
+      return {
+        ok: true,
+        status: 200,
+        async text() { return JSON.stringify({ ok: true, opened: true }); },
+      };
+    },
+  });
+
+  const info = transport.getHostInfo();
+  assert.equal(info.capabilities.openWorkspaceFile, true);
+  assert.equal(info.capabilities.message, true);
+
+  const opened = await transport.openWorkspaceFile('I:\\repo\\report.md');
+  assert.equal(opened, true);
+  assert.match(seenCalls[0].url, /\/api\/desktop\/open-file$/);
+  assert.equal(JSON.parse(seenCalls[0].opts.body).path, 'I:\\repo\\report.md');
+
+  const received = [];
+  assert.equal(await transport.sendCoordinatorMessage('No listener yet'), false);
+  transport.onCoordinatorMessage((msg) => received.push(msg));
+  assert.equal(await transport.sendCoordinatorMessage('Check ticket T-1'), true);
+  assert.deepEqual(received, ['Check ticket T-1']);
+
+  const itemsFull = buildCommandPaletteItems({
+    hostMode: 'desktop',
+    hostCapabilities: { fullControlCenter: true, hasTokenWatch: true, allowedTools: [] },
+    groups: [],
+    modules: [],
+    summaries: {},
+  });
+  assert.equal(itemsFull.some((i) => i.kind === 'open-token-watch'), true);
+
+  const itemsNoTw = buildCommandPaletteItems({
+    hostMode: 'desktop',
+    hostCapabilities: { fullControlCenter: true, hasTokenWatch: false, allowedTools: [] },
+    groups: [],
+    modules: [],
+    summaries: {},
+  });
+  assert.equal(itemsNoTw.some((i) => i.kind === 'open-token-watch'), false);
+});

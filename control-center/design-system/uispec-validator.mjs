@@ -6,7 +6,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_REGISTRY = JSON.parse(fs.readFileSync(path.join(HERE, 'registry.json'), 'utf8'));
+let cachedDefaultRegistry = null;
+function getDefaultRegistry() {
+  if (!cachedDefaultRegistry) {
+    const regPath = path.join(HERE, 'registry.json');
+    cachedDefaultRegistry = fs.existsSync(regPath)
+      ? JSON.parse(fs.readFileSync(regPath, 'utf8'))
+      : { components: [] };
+  }
+  return cachedDefaultRegistry;
+}
 
 const REQUIRED_DATA_STATES = ['default', 'loading', 'empty', 'error'];
 const ALLOWED_DECLARED_STATES = new Set([
@@ -24,9 +33,10 @@ function finding(pass, pathStr, severity, observation, impact, action) {
   return { pass, evidence: pathStr, severity, observation, impact, action };
 }
 
-export function validateUiSpec(uiSpec, { dna = null, registry = DEFAULT_REGISTRY } = {}) {
+export function validateUiSpec(uiSpec, { dna = null, registry = null } = {}) {
   const issues = [];
-  const regMap = new Map((registry?.components || []).map((c) => [c.id, c]));
+  const effectiveRegistry = registry || getDefaultRegistry();
+  const regMap = new Map((effectiveRegistry?.components || []).map((c) => [c.id, c]));
 
   // Pass 1: Schema & structural shape (exact parity with contracts/design.uispec.v1.schema.json)
   if (!uiSpec || typeof uiSpec !== 'object' || Array.isArray(uiSpec) || uiSpec.schema_id !== 'design.uispec.v1') {

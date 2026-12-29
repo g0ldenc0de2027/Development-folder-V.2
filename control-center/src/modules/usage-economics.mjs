@@ -407,7 +407,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
     const scoreboard = ctx.scoreboard || (await ctx.store.readScoreboard());
     const v2Root = ctx.roots?.v2Root || ctx.store?.roots?.v2Root || '';
     const [adapters, arbiterLedger, cachedFreshness, localEngineStats, pricingCatalog] = await Promise.all([
-      discoverAllAdapters({ store: ctx.store, controlConfig }),
+      discoverAllAdapters({ store: ctx.store, controlConfig, forceRefresh: Boolean(force) }),
       readArbiterLedgerSnapshot(v2Root),
       readCachedCliFreshness(ctx.store),
       readCacheEngineStats(ctx.store),
@@ -417,6 +417,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
       store: ctx.store,
       adapters,
       controlConfig,
+      forceRefresh: Boolean(force),
     });
     const fleetAnalytics = buildFleetAnalytics({
       adapters,
@@ -608,7 +609,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
           const action = String(args?.action || 'status');
           const cas = new LocalCasCache({ store: ctx.store });
           if (action === 'status') {
-            const snap = await buildSnapshot(ctx, true);
+            const snap = await buildSnapshot(ctx, Boolean(args?.forceRefresh));
             return { ok: true, cacheAnalytics: snap.cacheAnalytics };
           }
           if (action === 'lint_prefix') {
@@ -1000,7 +1001,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
     ],
 
     async getSummary(ctx) {
-      const snap = await buildSnapshot(ctx, ctx?.options?.forceRefresh !== false);
+      const snap = await buildSnapshot(ctx, ctx?.options?.forceRefresh === true);
       const alerts = [];
 
       const cfg = ctx?.controlConfig || (await ctx.store?.readControlConfig?.()) || {};

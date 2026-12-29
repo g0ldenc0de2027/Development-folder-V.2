@@ -9,6 +9,8 @@ const execFileAsync = promisify(execFile);
 
 export const SHARED_VAULT_ROLE = 'unified-kb-obsidian';
 export const SHARED_VAULT_MANIFEST = '.kb-vault.json';
+export const SHARED_KB_ALLOWED_STATUSES = Object.freeze(['accepted', 'reviewed']);
+export const SHARED_KB_ALLOWED_CLASSIFICATIONS = Object.freeze(['portfolio-general', 'public', 'internal']);
 const MAX_RECENT_SHARED_KBS = 8;
 
 const CLOUD_SYNC_SEGMENTS = ['onedrive', 'dropbox', 'google drive', 'googledrive', 'icloud', 'yandexdisk', 'yandex.disk'];
