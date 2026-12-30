@@ -322,3 +322,125 @@ export function createAntigravityTransport() {
     ? createDesktopHttpTransport()
     : createIdeExtAppsTransport();
 }
+
+/**
+ * Browser-safe epoch + BigInt revision transport cursor (zero node:* imports).
+ * Tracks dual outage timestamps (`since` / `graceFrom`), validates complete frames before
+ * mutating state, clears outage on explicit recovery, and invalidates probes on lifecycle
+ * transitions so stale or out-of-order replies are rejected after reconnect/resync (DF-UI-25, AP-102).
+ */
+export function createEpochTransportCursor(initialNowMs = 0) {
+  const initTs = Number.isFinite(Number(initialNowMs)) ? Number(initialNowMs) : 0;
+  let epoch = '';
+  let revision = -1n;
+  let mode = 'disconnected';
+  let outage = { since: initTs, graceFrom: initTs };
+  let lastProbeSeq = 0;
+  let pendingProbeSeq = null;
+
+  const parseRevision = (raw) => {
+    if (typeof raw === 'string') {
+      if (!/^\d{1,39}$/.test(raw)) return null;
+      return BigInt(raw);
+    }
+    if (typeof raw === 'number') {
+      if (!Number.isSafeInteger(raw) || raw < 0) return null;
+      return BigInt(raw);
+    }
+    if (typeof raw === 'bigint') return raw >= 0n ? raw : null;
+    return null;
+  };
+  const copyOutage = () => (outage ? { since: outage.since, graceFrom: outage.graceFrom } : null);
+  const currentRev = () => (revision < 0n ? null : revision.toString());
+  const invalidateProbes = () => { pendingProbeSeq = null; };
+
+  return {
+    applyServerFrame({ type = 'ready', epoch: nextEpoch = '', revision: nextRevision = undefined, nowMs = initTs } = {}) {
+      const ts = Number.isFinite(Number(nowMs)) ? Number(nowMs) : initTs;
+      const frameEpoch = typeof nextEpoch === 'string'
+        ? nextEpoch
+        : (typeof nextEpoch === 'number' && Number.isSafeInteger(nextEpoch) && nextEpoch >= 0 ? String(nextEpoch) : '');
+      if (!frameEpoch) {
+        return { accepted: false, action: 'ignored_invalid_epoch', mode, epoch, revision: currentRev(), outage: copyOutage() };
+      }
+
+      if (type === 'resync') {
+        epoch = frameEpoch;
+        revision = -1n;
+        mode = 'resync';
+        invalidateProbes();
+        if (outage) {
+          outage = { since: outage.since, graceFrom: ts };
+        }
+        return { accepted: true, action: 'resync_required', mode, epoch, revision: currentRev(), outage: copyOutage() };
+      }
+
+      if (type === 'ready') {
+        let parsedRev = null;
+        if (nextRevision !== undefined) {
+          parsedRev = parseRevision(nextRevision);
+          if (parsedRev === null) {
+            return { accepted: false, action: 'ignored_invalid_revision', mode, epoch, revision: currentRev(), outage: copyOutage() };
+          }
+        }
+        const epochChanged = frameEpoch !== epoch;
+        if (!epochChanged && parsedRev !== null && parsedRev <= revision) {
+          return { accepted: false, action: 'ignored_stale', mode, epoch, revision: currentRev(), outage: copyOutage() };
+        }
+        if (epochChanged) {
+          epoch = frameEpoch;
+          revision = -1n;
+          invalidateProbes();
+        }
+        if (parsedRev !== null) {
+          revision = parsedRev;
+        }
+        mode = 'ready';
+        if (outage) {
+          outage = { since: outage.since, graceFrom: ts };
+        }
+        return {
+          accepted: true,
+          action: epochChanged ? 'epoch_reset' : 'ready',
+          mode,
+          epoch,
+          revision: currentRev(),
+          outage: copyOutage(),
+        };
+      }
+      return { accepted: false, action: 'ignored', mode, epoch, revision: currentRev(), outage: copyOutage() };
+    },
+    markDisconnected(nowMs = initTs) {
+      const ts = Number.isFinite(Number(nowMs)) ? Number(nowMs) : initTs;
+      mode = 'disconnected';
+      outage = outage ?? { since: ts, graceFrom: ts };
+      invalidateProbes();
+      return { mode, outage: copyOutage() };
+    },
+    markReconnected(nowMs = initTs, { clearOutage = false } = {}) {
+      const ts = Number.isFinite(Number(nowMs)) ? Number(nowMs) : initTs;
+      mode = 'ready';
+      invalidateProbes();
+      outage = clearOutage ? null : (outage ? { since: outage.since, graceFrom: ts } : null);
+      return { mode, outage: copyOutage() };
+    },
+    nextProbeSeq() {
+      lastProbeSeq += 1;
+      pendingProbeSeq = lastProbeSeq;
+      return lastProbeSeq;
+    },
+    shouldAcceptProbeReply(seq) {
+      return Number.isInteger(seq) && seq > 0 && pendingProbeSeq !== null && seq === pendingProbeSeq;
+    },
+    getState() {
+      return {
+        epoch,
+        revision: currentRev(),
+        mode,
+        outage: copyOutage(),
+        lastProbeSeq,
+        pendingProbeSeq,
+      };
+    },
+  };
+}
