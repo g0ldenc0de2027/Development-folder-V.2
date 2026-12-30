@@ -217,6 +217,10 @@ export class ModuleRegistry {
     return this.toolToHandler.has(name);
   }
 
+  getToolAuthPolicy(name) {
+    return this.toolToHandler.get(name)?.authPolicy || null;
+  }
+
   getAuthCoverageReport() {
     const unclassifiedTools = [];
     let manifestCovered = 0;

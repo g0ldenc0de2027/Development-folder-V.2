@@ -865,3 +865,4 @@ try {
 & (Join-Path $PSScriptRoot 'df-workflow-checks.ps1') -V2Root $repoRoot
 & (Join-Path $PSScriptRoot 'df-desk-checks.ps1') -V2Root $repoRoot
 & (Join-Path $PSScriptRoot 't576-legacy-mining-wave2-checks.ps1') -RepoRoot $repoRoot
+& (Join-Path $PSScriptRoot 't595-cli-mcp-signing-checks.ps1')

@@ -15,6 +15,7 @@ import { buildTokenWatchSummaryLine, collectTokenWatchSnapshot, readTokenWatchCo
 import { redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
 import { attachProcessTeardown, startLivenessWatchdog, startPpidWatchdog } from '../core/mcp-hygiene.mjs';
 import { validateToolArgs } from '../modules/registry.mjs';
+import { resolveToolAuthClass } from '../core/tool-auth-policy.mjs';
 import { createRetainedEvidenceStore, paginateToolsCatalog } from '../core/mcp-economy.mjs';
 import { createControlCenterContext } from './engine-factory.mjs';
 
@@ -274,12 +275,38 @@ export function createControlCenterMcpServer(ctx) {
 
   server.setRequestHandler(ListToolsRequestSchema, async (request) => {
     touchLiveness();
+    const READ_ONLY_ANNOTATIONS = Object.freeze({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    const DESTRUCTIVE_TOOL_RE = /(?:delete|remove|stop|clear|drain|upgrade|rebuild|emergency)/i;
+    const OPEN_WORLD_TOOL_RE = /(?:refresh_prs|pr_action|probe_fleet|mimo_desktop|github|external|fetch|radar)/i;
+    const buildAnnotations = (toolName) => {
+      const policy = typeof ctx.registry.getToolAuthPolicy === 'function'
+        ? ctx.registry.getToolAuthPolicy(toolName)
+        : null;
+      const { authClass } = resolveToolAuthClass(toolName, {}, policy);
+      const isReadOnly = authClass === 'public-read' || authClass === 'authenticated-read';
+      const isOpenWorld = OPEN_WORLD_TOOL_RE.test(toolName);
+      if (isReadOnly) return { ...READ_ONLY_ANNOTATIONS, openWorldHint: isOpenWorld };
+      const isDestructive = authClass === 'confirmed-write' || DESTRUCTIVE_TOOL_RE.test(toolName);
+      return {
+        readOnlyHint: false,
+        destructiveHint: isDestructive,
+        idempotentHint: false,
+        openWorldHint: isOpenWorld,
+      };
+    };
+
     const modelTools = [
       {
         name: 'open_control_center',
         title: 'DF Control Center',
         description: 'Opens the unified Development Folder V.2 & Multi-AI Fleet Control Center UI.',
         inputSchema: OPEN_CONTROL_CENTER_INPUT,
+        annotations: { ...READ_ONLY_ANNOTATIONS },
         _meta: {
           ui: {
             resourceUri: UI_RESOURCE_URI,
@@ -307,6 +334,7 @@ export function createControlCenterMcpServer(ctx) {
             },
           },
         },
+        annotations: { ...READ_ONLY_ANNOTATIONS },
         _meta: {
           ui: {
             resourceUri: TOKEN_WATCH_RESOURCE_URI,
@@ -336,6 +364,7 @@ export function createControlCenterMcpServer(ctx) {
             },
           },
         },
+        annotations: { ...READ_ONLY_ANNOTATIONS, openWorldHint: true },
       },
       {
         name: 'app_get_dashboard',
@@ -348,6 +377,7 @@ export function createControlCenterMcpServer(ctx) {
             useCache: { type: 'boolean', description: 'Reuse a matching snapshot for up to 10 seconds. Defaults to a fresh request.' },
           },
         },
+        annotations: { ...READ_ONLY_ANNOTATIONS },
         _meta: {
           ui: {
             visibility: ['app'],
@@ -361,6 +391,7 @@ export function createControlCenterMcpServer(ctx) {
       title: t.title,
       description: t.description,
       inputSchema: t.inputSchema,
+      annotations: buildAnnotations(t.name),
       _meta: {
         ui: {
           visibility: t.visibility || ['app'],

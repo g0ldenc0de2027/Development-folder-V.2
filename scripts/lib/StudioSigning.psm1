@@ -196,7 +196,8 @@ function New-DfArtifactSignature {
         [Parameter(Mandatory)][string]$ArtifactPath,
         [Parameter(Mandatory)][string]$PrivateKeyPath,
         [string]$OutPath,
-        [string]$Signer = 'operator'
+        [string]$Signer = 'operator',
+        [switch]$Force
     )
 
     if ([string]::IsNullOrWhiteSpace($Signer)) { $Signer = 'operator' }
@@ -211,6 +212,14 @@ function New-DfArtifactSignature {
     } else {
         "$artPath.sig.json"
     }
+    $artFull = [IO.Path]::GetFullPath($artPath)
+    $keyFull = [IO.Path]::GetFullPath($keyPath)
+    $outFull = [IO.Path]::GetFullPath($sigOut)
+    if ($outFull.Equals($artFull, [StringComparison]::OrdinalIgnoreCase) -or
+        $outFull.Equals($keyFull, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'SIGNING_OUTPATH_COLLISION'
+    }
+    Assert-DfNotReparsePoint $outFull
 
     $bytesLen = ([IO.FileInfo]::new($artPath)).Length
     $sha256 = Get-SigningFileSha256Hex -FilePath $artPath
@@ -226,6 +235,9 @@ function New-DfArtifactSignature {
             throw 'SIGNING_INVALID_PRIVATE_KEY'
         }
         Assert-DfSigningP256Key -Ecdsa $ec -ErrorCode 'SIGNING_UNSUPPORTED_CURVE'
+        if (-not $Force -and [IO.File]::Exists($outFull)) {
+            throw 'SIGNING_OUTPATH_EXISTS'
+        }
         $pubPem = ($ec.ExportSubjectPublicKeyInfoPem() -replace "`r`n", "`n").TrimEnd("`n") + "`n"
         $spkiBytes = $ec.ExportSubjectPublicKeyInfo()
         $fingerprint = Get-SigningSha256Hex -Bytes $spkiBytes
@@ -255,7 +267,21 @@ function New-DfArtifactSignature {
         if (-not [string]::IsNullOrWhiteSpace($sigParent) -and -not [IO.Directory]::Exists($sigParent)) {
             [void][IO.Directory]::CreateDirectory($sigParent)
         }
-        [IO.File]::WriteAllBytes($sigOut, $script:SigningUtf8.GetBytes($envJson))
+        $tmpSigPath = "$outFull." + [guid]::NewGuid().ToString('N') + '.tmp'
+        try {
+            $stream = [IO.File]::Open($tmpSigPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            try {
+                $outBytes = $script:SigningUtf8.GetBytes($envJson)
+                $stream.Write($outBytes, 0, $outBytes.Length)
+                $stream.Flush($true)
+            } finally {
+                $stream.Dispose()
+            }
+            Assert-DfNotReparsePoint $outFull
+            [IO.File]::Move($tmpSigPath, $outFull, $Force.IsPresent)
+        } finally {
+            if ([IO.File]::Exists($tmpSigPath)) { try { [IO.File]::Delete($tmpSigPath) } catch {} }
+        }
 
         return [pscustomobject][ordered]@{
             status               = 'signed'
