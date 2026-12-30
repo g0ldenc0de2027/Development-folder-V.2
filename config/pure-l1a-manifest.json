@@ -41,6 +41,7 @@
     "control-center/src/core/wave-b-sandbox-governance.mjs",
     "control-center/src/core/wave-b-evals-transcript.mjs",
     "control-center/src/core/wave-c-progressive-memory.mjs",
-    "control-center/src/core/wave-c-cockpit-durable.mjs"
+    "control-center/src/core/wave-c-cockpit-durable.mjs",
+    "control-center/src/core/wave-d-supply-chain-audit.mjs"
   ]
 }

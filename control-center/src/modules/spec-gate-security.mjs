@@ -42,6 +42,11 @@ import {
   evaluateCalmColourBudget,
   lintPurposeAwareTokens,
 } from '../core/design-studio-craft.mjs';
+import {
+  DEFAULT_CALL_ANALYSIS_MATURITY,
+  aggregateSupplyChainAudit,
+  resolveCallAnalysisMaturityStates,
+} from '../core/wave-d-supply-chain-audit.mjs';
 import { computeProjectStateKey, matchSubagentPatternSafe } from '../core/win-safe-io.mjs';
 import {
   buildAnchoredMandatoryDenyEntries,
@@ -650,4 +655,21 @@ export function evaluateWaveBGovernanceCheck(input = {}) {
     transcriptReady: typeof createPooledTranscriptLedger === 'function',
     limiterReady: createResizableConcurrencyLimiter({ initialLimit: 1 }).getState(),
   };
+}
+
+export function buildWaveDSupplyChainDiagnostics(input = {}) {
+  const maturity = resolveCallAnalysisMaturityStates({
+    enabled: input.enabled || [],
+    disabled: input.disabled || [],
+    maturityMap: input.maturityMap || DEFAULT_CALL_ANALYSIS_MATURITY,
+  });
+  const audit = aggregateSupplyChainAudit({
+    packages: input.packages || [],
+    vulns: input.vulns || [],
+    licenseAllowlist: input.licenseAllowlist || [],
+    waivers: input.waivers || [],
+    callAnalysisStates: maturity.states,
+    apiError: input.apiError ?? null,
+  });
+  return { maturity, audit };
 }

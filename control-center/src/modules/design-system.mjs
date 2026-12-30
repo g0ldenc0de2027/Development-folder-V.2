@@ -50,6 +50,12 @@ import {
   compileVideoShotPlan,
 } from '../../design-system/video-shotcraft-logic.mjs';
 import {
+  DTCG_COLOR_SPACES,
+  createImmutableVisualDiffSnapshot,
+  lintDtcgCompositeColorTokens,
+  validateVisualDiffStructuredReport,
+} from '../core/design-studio-craft.mjs';
+import {
   buildVideoDispatchPlan,
 } from '../../design-system/video-shotcraft-runner.mjs';
 
@@ -637,5 +643,20 @@ export function createDesignSystemModule() {
         },
       };
     },
+  };
+}
+
+export function buildWaveDDesignVisualDiagnostics(input = {}) {
+  return {
+    colorSpaceCount: DTCG_COLOR_SPACES.length,
+    dtcgLint: lintDtcgCompositeColorTokens(input.tokens || [], input.lintOptions || {}),
+    diffReport: validateVisualDiffStructuredReport(input.diff || { entries: [] }),
+    diffSnapshot: createImmutableVisualDiffSnapshot({
+      diff: input.diff || { entries: [] },
+      ignoreConfig: input.ignoreConfig || {},
+      artifactDigest: input.artifactDigest || '',
+      artifactContent: input.artifactContent ?? null,
+      digestVerifiedByCaller: input.digestVerifiedByCaller === true,
+    }),
   };
 }
