@@ -13,6 +13,17 @@ import {
   buildAlpLutClientEnvelope,
   evaluateReleasePassport,
 } from '../core/alp-lut-release-passport.mjs';
+import {
+  computeDelimiterAwareStructuralDiff,
+  getLanguageSyntaxConfig,
+} from '../core/structural-ast-diff.mjs';
+
+export function checkPrReleaseReadiness({ lhs = '', rhs = '', lang = 'js', exactSecurityMode = false, ignoreTrailingTokens = false } = {}) {
+  return {
+    syntaxConfig: getLanguageSyntaxConfig(lang),
+    structuralDiff: computeDelimiterAwareStructuralDiff(lhs, rhs, { lang, exactSecurityMode, ignoreTrailingTokens }),
+  };
+}
 
 const execFileAsync = promisify(execFile);
 

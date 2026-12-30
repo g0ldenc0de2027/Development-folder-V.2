@@ -15,6 +15,12 @@ import { readAutoCalibrateSummary } from '../core/auto-calibrate-telemetry.mjs';
 import { readTokenCraftGuardConfig, readTokenCraftSummary, writeTokenCraftGuardConfig } from '../core/token-craft-telemetry.mjs';
 import { readUsageReceiptsDir } from '../core/usage-receipts.mjs';
 import {
+  computeSecretSafeTaskFingerprint,
+  deriveLengthFramedCacheKey,
+  evaluateMultiSignalRoute,
+  injectPromptCacheBreakpoints,
+} from '../core/wave-a-economy-cache.mjs';
+import {
   collectTokenWatchSnapshot,
   readTokenWatchConfig,
   resetTokenWatchConfig,
@@ -1243,5 +1249,23 @@ export function estimateProjectEffort({
       p80: tier('p80', 1.45),
       p95: tier('p95', 2.15),
     },
+  };
+}
+
+export function buildWaveAEconomyDiagnostics(input = {}) {
+  return {
+    cacheKeySample: deriveLengthFramedCacheKey('wave-a', [String(input.projectId || 'default')]),
+    promptCachePlan: injectPromptCacheBreakpoints({
+      config: input.promptCacheConfig || null,
+      messages: input.messages || [],
+      supportsCaching: Boolean(input.supportsCaching),
+    }),
+    routingPreview: evaluateMultiSignalRoute({
+      signals: input.signals || {},
+      decisions: input.decisions || [],
+      trace: true,
+      guardOverloaded: Boolean(input.guardOverloaded),
+    }),
+    taskFingerprint: computeSecretSafeTaskFingerprint(input.task || {}),
   };
 }
