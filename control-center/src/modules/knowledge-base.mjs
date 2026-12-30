@@ -35,6 +35,13 @@ import {
   runSharedKbRebind,
   triageSharedKbInboxItem,
 } from '../core/shared-kb-inbox.mjs';
+import {
+  buildCompactSearchProjection,
+  planAndApplyOwnerRepair,
+  reduceHybridSearchPaginationState,
+  runProgressiveMemorySearch,
+  validateStrictObservationEvent,
+} from '../core/wave-c-progressive-memory.mjs';
 
 async function countFilesInDir(dirPath, extFilter = '') {
   if (!dirPath) return 0;
@@ -1007,5 +1014,24 @@ export function createKnowledgeBaseModule() {
         },
       };
     },
+  };
+}
+
+export function buildWaveCMemoryDiagnostics(input = {}) {
+  return {
+    progressiveSearch: runProgressiveMemorySearch(input.search || {}),
+    compactProjection: buildCompactSearchProjection(
+      input.results || [],
+      input.relationsMap || {},
+      input.projectionOptions || {},
+    ),
+    ownerRepair: planAndApplyOwnerRepair(input.repair || {}),
+    observationValidation: input.event !== undefined
+      ? validateStrictObservationEvent(input.event, input.eventOptions || {})
+      : null,
+    paginationState: reduceHybridSearchPaginationState(
+      input.paginationState || {},
+      input.paginationEvent || {},
+    ),
   };
 }

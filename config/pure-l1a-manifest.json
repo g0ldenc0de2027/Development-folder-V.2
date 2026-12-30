@@ -39,6 +39,8 @@
     "control-center/src/core/wave-a-economy-cache.mjs",
     "control-center/src/core/structural-ast-diff.mjs",
     "control-center/src/core/wave-b-sandbox-governance.mjs",
-    "control-center/src/core/wave-b-evals-transcript.mjs"
+    "control-center/src/core/wave-b-evals-transcript.mjs",
+    "control-center/src/core/wave-c-progressive-memory.mjs",
+    "control-center/src/core/wave-c-cockpit-durable.mjs"
   ]
 }

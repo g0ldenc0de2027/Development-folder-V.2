@@ -10,6 +10,17 @@ import { buildPreTaskRecallBlock } from '../core/audit-immunity-logic.mjs';
 import { openImprovementJournalStore } from '../core/improvement-journal-store.mjs';
 import { readTaskCardStatus } from '../core/task-card-status.mjs';
 import { checkWriteSetConflicts } from '../core/worktree-guard.mjs';
+import {
+  classifyAgentSeed,
+  collectBranchSummaryEntries,
+  createEpochStatusStreamState,
+  createSessionRuntimeLifecycle,
+  deriveDeterministicChildWorkflowId,
+  evaluateExecdStreamOutcome,
+  evaluateReplaySafeEnqueue,
+  projectWorkflowListMetadata,
+  serializeSafeEnvAssignment,
+} from '../core/wave-c-cockpit-durable.mjs';
 
 const execFileAsync = promisify(execFile);
 const MAX_ARTIFACT_BYTES = 120 * 1024;
@@ -830,5 +841,19 @@ export function createQueueWorkbenchesModule() {
         },
       };
     },
+  };
+}
+
+export function buildWaveCCockpitDiagnostics(input = {}) {
+  return {
+    branchSummary: collectBranchSummaryEntries(input.branch || {}),
+    runtimeState: createSessionRuntimeLifecycle(input.runtime || null).getState(),
+    streamState: createEpochStatusStreamState(Number(input.nowMs) || 0).getState(),
+    agentSeed: classifyAgentSeed(input.panes || [], input.instanceId || ''),
+    childIdSample: deriveDeterministicChildWorkflowId(input.child || {}),
+    enqueueCheck: evaluateReplaySafeEnqueue(input.enqueue || {}),
+    workflowList: projectWorkflowListMetadata(input.workflows || [], { loadIo: input.loadIo === true }),
+    streamOutcome: evaluateExecdStreamOutcome(input.streamEvents || []),
+    envCheck: input.envKey ? serializeSafeEnvAssignment(input.envKey, input.envValue) : null,
   };
 }
