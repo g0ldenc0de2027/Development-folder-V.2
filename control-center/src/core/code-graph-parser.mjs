@@ -262,11 +262,69 @@ function extractDynamicBoundaries(origLines, cleanLines) {
   return out;
 }
 
+const PD_TEXT_MAX = 512;
+const PD_PROPS_MAX = 1536;
+
+/**
+ * Shared diagram-to-graph edge extractor for sequential and parallel indexers (DF-MEM-15).
+ * Emits bounded Diagram/DiagramElement nodes plus DEFINES and DIAGRAM_ARROW edges from Mermaid fences.
+ */
+export function extractDiagramGraphEdges(sourceText, relPath = '') {
+  const src = String(sourceText || '').replace(/\r\n/g, '\n');
+  const lines = src.split('\n');
+  const diagrams = [];
+  const elements = [];
+  const arrows = [];
+  const seenElements = new Set();
+  let inMermaid = false;
+  let curDiagramId = '';
+
+  const clip = (s) => String(s || '').trim().slice(0, PD_TEXT_MAX);
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines.at(i);
+    const trimmed = raw.trim();
+    if (!inMermaid && /^```mermaid\b/i.test(trimmed)) {
+      inMermaid = true;
+      curDiagramId = `${relPath}::diagram:${i + 1}`;
+      diagrams.push({ id: curDiagramId, label: 'Diagram', line: i + 1 });
+      continue;
+    }
+    if (inMermaid && /^```/.test(trimmed)) {
+      inMermaid = false;
+      curDiagramId = '';
+      continue;
+    }
+    if (!inMermaid || !curDiagramId) continue;
+
+    const m = trimmed.match(/^([A-Za-z0-9_]+)(?:\[[^\]]*\])?\s*(-->|-\.->|==>|<-->)\s*(?:\|([^|]*)\|)?\s*([A-Za-z0-9_]+)(?:\[[^\]]*\])?/);
+    if (!m) continue;
+    const fromId = `${curDiagramId}::${m[1]}`;
+    const style = clip(m[2]);
+    const label = clip(m[3] || '');
+    const toId = `${curDiagramId}::${m[4]}`;
+    if (!seenElements.has(fromId)) {
+      seenElements.add(fromId);
+      elements.push({ id: fromId, parentId: curDiagramId, label: 'DiagramElement', name: clip(m[1]), edgeKind: 'DEFINES', line: i + 1 });
+    }
+    if (!seenElements.has(toId)) {
+      seenElements.add(toId);
+      elements.push({ id: toId, parentId: curDiagramId, label: 'DiagramElement', name: clip(m[4]), edgeKind: 'DEFINES', line: i + 1 });
+    }
+    const props = JSON.stringify({ ...(label ? { label } : {}), style, line: i + 1 });
+    if (props.length <= PD_PROPS_MAX) {
+      arrows.push({ fromId, toId, edgeKind: 'DIAGRAM_ARROW', style, label, line: i + 1 });
+    }
+  }
+  return { diagrams, elements, arrows };
+}
+
 export function extractFileGraph(relPath, sourceText) {
   const lang = detectLanguage(relPath);
   const src = String(sourceText || '').replace(/\r\n/g, '\n');
+  const diag = /\.md$/i.test(String(relPath || '')) ? extractDiagramGraphEdges(src, relPath) : { diagrams: [], elements: [], arrows: [] };
   if (!lang || !src.trim()) {
-    return { lang, symbols: [], imports: [], calls: [], dynamicBoundaries: [] };
+    return { lang, symbols: [], imports: [], calls: [], dynamicBoundaries: [], ...diag };
   }
   const origLines = src.split('\n');
   const cleanSrc = stripCommentsAndStringsPreserveOffsets(src, lang);
@@ -275,7 +333,7 @@ export function extractFileGraph(relPath, sourceText) {
   const imports = extractImports(origLines, lang);
   const calls = extractCalls(cleanLines, symbols, lang);
   const dynamicBoundaries = extractDynamicBoundaries(origLines, cleanLines);
-  return { lang, symbols, imports, calls, dynamicBoundaries };
+  return { lang, symbols, imports, calls, dynamicBoundaries, ...diag };
 }
 
 export function renderNumberedSnippet(sourceText, startLine = 1, endLine = 40, { maxLines = 80 } = {}) {

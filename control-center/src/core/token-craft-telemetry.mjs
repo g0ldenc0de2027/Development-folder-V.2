@@ -295,7 +295,13 @@ export function readTokenCraftSummary({
   }
 
   if (opened.state !== 'ready' || !opened.db) {
-    return emptyTokenCraftSummary(opened.state === 'unreadable' ? 'unreadable' : 'missing', { guardConfigPath });
+    const base = emptyTokenCraftSummary(opened.state === 'unreadable' ? 'unreadable' : 'missing', { guardConfigPath });
+    return {
+      ...base,
+      fallbackHint: opened.state === 'unreadable'
+        ? 'Token Craft SQLite store unreadable; check permissions or TOKEN_CRAFT_DB.'
+        : 'Token Craft SQLite store not initialized (set TOKEN_CRAFT_DB or run token-craft proxy to populate ccr.sqlite).',
+    };
   }
 
   try {

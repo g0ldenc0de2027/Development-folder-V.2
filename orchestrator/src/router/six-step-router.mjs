@@ -108,3 +108,64 @@ export function routeTaskAcrossFleet(candidates = [], task = {}) {
   }
   return { selected: ranked[0] ?? null, ranked, rejected, vector };
 }
+
+/**
+ * Single-pass pre-computed multi-signal routing with explainable boolean decision traces (DF-TOK-15, AP-096).
+ * Emits retryable 429 backpressure when the guard runtime is overloaded instead of failing open.
+ */
+export function evaluateMultiSignalRoutingDecision({
+  signals = {},
+  decisions = [],
+  strategy = 'priority',
+  trace = false,
+  guardOverloaded = false,
+} = {}) {
+  if (guardOverloaded === true) {
+    return { ok: false, statusCode: 429, retryable: true, reasonCode: 'GUARD_RUNTIME_OVERLOADED', selected: null, decisionTraces: [] };
+  }
+  const list = Array.isArray(decisions) ? decisions : [];
+  if (list.length === 0) {
+    return { ok: false, statusCode: 400, retryable: false, reasonCode: 'NO_DECISIONS_CONFIGURED', selected: null, decisionTraces: [] };
+  }
+  const norm = (arr) => new Set((Array.isArray(arr) ? arr : []).map((v) => String(v || '').trim().toLowerCase()).filter(Boolean));
+  const buckets = {
+    domain: norm(signals.domains),
+    keyword: norm(signals.keywords),
+    complexity: norm(signals.complexity),
+    modality: norm(signals.modalities),
+    safety: norm(signals.safety),
+  };
+  const matched = [];
+  const decisionTraces = [];
+  for (const dec of list) {
+    const rules = Array.isArray(dec?.rules) ? dec.rules : [];
+    const op = String(dec?.operator || 'AND').toUpperCase();
+    const priority = Number.isFinite(Number(dec?.priority)) ? Number(dec.priority) : 0;
+    let hits = 0;
+    let all = rules.length > 0;
+    const checks = [];
+    for (const r of rules) {
+      const t = String(r?.type || '').toLowerCase();
+      const v = String(r?.value || '').trim().toLowerCase();
+      const hit = Boolean(Object.prototype.hasOwnProperty.call(buckets, t) && v && buckets[t].has(v));
+      if (hit) hits += 1;
+      else all = false;
+      if (trace) checks.push({ type: t, value: v, matched: hit });
+    }
+    const ok = op === 'OR' ? hits > 0 : all;
+    const confidence = rules.length > 0 ? Number((hits / rules.length).toFixed(4)) : 0;
+    if (ok) matched.push({ name: String(dec?.name || 'unnamed'), modelTier: String(dec?.modelTier || 'default'), priority, confidence, matchedRules: hits });
+    if (trace) decisionTraces.push({ name: String(dec?.name || 'unnamed'), operator: op, priority, matched: ok, confidence, rules: checks });
+  }
+  matched.sort((a, b) => (strategy === 'confidence'
+    ? (b.confidence - a.confidence || b.priority - a.priority)
+    : (b.priority - a.priority || b.confidence - a.confidence)));
+  return {
+    ok: true,
+    statusCode: 200,
+    retryable: false,
+    reasonCode: matched.length > 0 ? 'DECISION_MATCHED' : 'NO_MATCH_FALLBACK',
+    selected: matched.at(0) || null,
+    decisionTraces: trace ? decisionTraces : [],
+  };
+}

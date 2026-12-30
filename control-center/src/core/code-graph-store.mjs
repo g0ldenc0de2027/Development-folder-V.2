@@ -5,9 +5,31 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   SUPPORTED_CODE_EXTS,
   detectLanguage,
+  extractDiagramGraphEdges,
   extractFileGraph,
   renderNumberedSnippet,
 } from './code-graph-parser.mjs';
+
+/**
+ * Exclusive publication-fence claim separating DB publication from supervisor kill (DF-OBS-31).
+ * Exactly one claimant wins via O_CREAT|O_EXCL ('wx').
+ */
+export function claimPublicationFence(fencePath, ownerTag = 'worker') {
+  const target = path.resolve(String(fencePath || ''));
+  try {
+    const fd = fsSync.openSync(target, 'wx', 0o600);
+    fsSync.writeFileSync(fd, JSON.stringify({ owner: String(ownerTag), pid: process.pid, at: new Date().toISOString() }), 'utf8');
+    fsSync.closeSync(fd);
+    return { claimed: true, fencePath: target, reason: null };
+  } catch (err) {
+    if (err && err.code === 'EEXIST') {
+      return { claimed: false, fencePath: target, reason: 'ALREADY_CLAIMED' };
+    }
+    return { claimed: false, fencePath: target, reason: err?.code || 'FENCE_ERROR' };
+  }
+}
+
+export { extractDiagramGraphEdges };
 import { createWalValve } from './sqlite-wal-valve.mjs';
 import { inspectGitWorktreeState } from './worktree-guard.mjs';
 
