@@ -55,11 +55,11 @@ function openReadOnlySqliteWithFallback(dbPath) {
   if (!dbPath) return { state: 'missing' };
   let st;
   try {
-    st = fs.statSync(dbPath);
+    st = fs.lstatSync(dbPath);
   } catch (error) {
     return { state: error?.code === 'ENOENT' ? 'missing' : 'unreadable' };
   }
-  if (!st.isFile()) return { state: 'unreadable' };
+  if (st.isSymbolicLink() || !st.isFile()) return { state: 'unreadable' };
 
   let plainDb = null;
   try {
@@ -127,29 +127,43 @@ export function readAutoCalibrateSummary({ dbPath = '', topLimit = 6 } = {}) {
       if (opened.state === 'unreadable') lastErrorState = 'unreadable';
       continue;
     }
+    const candHasInst = tableExists(opened.db, 'instincts');
+    const candHasBreak = tableExists(opened.db, 'attempt_breakers');
+    if (!candHasInst || !candHasBreak) {
+      anyDbOpened = true;
+      storageModes.push(`${cand.tag}:${opened.mode}`);
+      if (candHasInst) hasInstinctsTable = true;
+      if (candHasBreak) hasBreakersTable = true;
+      const missing = [];
+      if (!candHasInst) missing.push('instincts');
+      if (!candHasBreak) missing.push('attempt_breakers');
+      schemaErrors.push(`${cand.tag}:incomplete_schema:${missing.join(',')}`);
+      try { opened.db.close(); } catch { /* ignore */ }
+      continue;
+    }
     anyDbOpened = true;
     storageModes.push(`${cand.tag}:${opened.mode}`);
 
     try {
       const { db } = opened;
-      if (tableExists(db, 'instincts')) {
-        hasInstinctsTable = true;
-        const instCols = new Set(db.prepare('PRAGMA table_info(instincts)').all().map((c) => c.name));
-        if (!instCols.has('id') || !instCols.has('stage')) {
-          schemaErrors.push(`${cand.tag}:instincts:missing_columns`);
-        } else {
-          for (const r of db.prepare('SELECT * FROM instincts').all()) {
-            const id = String(r.id || '');
-            if (id && !byId.has(id)) byId.set(id, r);
-          }
+      hasInstinctsTable = true;
+      const instCols = new Set(db.prepare('PRAGMA table_info(instincts)').all().map((c) => c.name));
+      if (!instCols.has('id') || !instCols.has('stage')) {
+        schemaErrors.push(`${cand.tag}:instincts:missing_columns`);
+      } else {
+        for (const r of db.prepare('SELECT * FROM instincts').all()) {
+          const id = String(r.id || '');
+          if (id && !byId.has(id)) byId.set(id, r);
         }
       }
-      if (tableExists(db, 'attempt_breakers')) {
-        hasBreakersTable = true;
-        for (const b of db.prepare('SELECT scope, fingerprint, status FROM attempt_breakers').all()) {
-          const k = `${b.scope}|${b.fingerprint}`;
-          if (!breakersMap.has(k)) breakersMap.set(k, b);
-        }
+      hasBreakersTable = true;
+      for (const b of db.prepare('SELECT scope, fingerprint, status FROM attempt_breakers').all()) {
+        const k = `${b.scope}|${b.fingerprint}`;
+        if (!breakersMap.has(k)) breakersMap.set(k, b);
+      }
+      // Prefer a healthy authoritative primary database over temp fallback.
+      if (cand.tag === 'primary' && schemaErrors.filter((e) => e.startsWith('primary:')).length === 0) {
+        break;
       }
     } catch (err) {
       schemaErrors.push(`${cand.tag}:query_failed:${String(err?.message || 'error').slice(0, 80)}`);

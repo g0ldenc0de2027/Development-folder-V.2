@@ -199,11 +199,11 @@ function openReadOnlySqliteWithFallback(dbPath) {
   if (!dbPath) return { state: 'missing' };
   let st;
   try {
-    st = fs.statSync(dbPath);
+    st = fs.lstatSync(dbPath);
   } catch (error) {
     return { state: error?.code === 'ENOENT' ? 'missing' : 'unreadable' };
   }
-  if (!st.isFile()) return { state: 'unreadable' };
+  if (st.isSymbolicLink() || !st.isFile()) return { state: 'unreadable' };
 
   let plainDb = null;
   try {
@@ -289,18 +289,34 @@ export function readTokenCraftSummary({
   }
 
   let opened = { state: 'missing' };
+  let firstUnreadable = null;
   for (const candidate of candidates) {
-    opened = openReadOnlySqliteWithFallback(candidate);
-    if (opened.state === 'ready' || explicitProvided) break;
+    const attempt = openReadOnlySqliteWithFallback(candidate);
+    if (attempt.state === 'ready') {
+      opened = attempt;
+      break;
+    }
+    if (attempt.state === 'unreadable' && !firstUnreadable) {
+      firstUnreadable = attempt;
+    }
+    opened = attempt;
+    if (explicitProvided) break;
+  }
+  if (opened.state !== 'ready' && firstUnreadable) {
+    opened = firstUnreadable;
   }
 
   if (opened.state !== 'ready' || !opened.db) {
-    const base = emptyTokenCraftSummary(opened.state === 'unreadable' ? 'unreadable' : 'missing', { guardConfigPath });
+    const primaryDirExists = fs.existsSync(path.dirname(targetPath));
+    const state = opened.state === 'unreadable' ? 'unreadable' : (!explicitProvided && !primaryDirExists ? 'not_installed' : 'missing');
+    const base = emptyTokenCraftSummary(state, { guardConfigPath });
     return {
       ...base,
-      fallbackHint: opened.state === 'unreadable'
+      fallbackHint: state === 'unreadable'
         ? 'Token Craft SQLite store unreadable; check permissions or TOKEN_CRAFT_DB.'
-        : 'Token Craft SQLite store not initialized (set TOKEN_CRAFT_DB or run token-craft proxy to populate ccr.sqlite).',
+        : state === 'not_installed'
+          ? 'Token Craft producer not installed locally; set TOKEN_CRAFT_DB or configure local usage receipts.'
+          : 'Token Craft SQLite store not initialized (set TOKEN_CRAFT_DB or run token-craft proxy to populate ccr.sqlite).',
     };
   }
 

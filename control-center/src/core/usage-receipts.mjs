@@ -268,24 +268,48 @@ export function readUsageReceiptsDir(dataDir = '') {
         totalCostUsd: 0,
       };
     }
-    const entries = fs.readdirSync(usageDir, { withFileTypes: true })
+    const allEntries = fs.readdirSync(usageDir, { withFileTypes: true })
       .filter((e) => e.isFile() && /^[a-f0-9]{64}\.json$/.test(e.name))
-      .slice(0, MAX_RECEIPTS_READ);
+      .map((e) => {
+        const full = path.join(usageDir, e.name);
+        try {
+          const st = fs.lstatSync(full);
+          return { name: e.name, full, st, mtimeMs: st.mtimeMs };
+        } catch {
+          return { name: e.name, full, st: null, mtimeMs: 0 };
+        }
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const totalFiles = allEntries.length;
+    const truncated = totalFiles > MAX_RECEIPTS_READ;
+    const entries = allEntries.slice(0, MAX_RECEIPTS_READ);
     const receipts = [];
+    let rejectedCount = 0;
+    const rejectedReasons = {};
+    const recordReject = (reason) => {
+      rejectedCount += 1;
+      rejectedReasons[reason] = (rejectedReasons[reason] || 0) + 1;
+    };
     for (const e of entries) {
-      const full = path.join(usageDir, e.name);
       try {
-        const st = fs.lstatSync(full);
-        if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_RECEIPT_FILE_BYTES) continue;
-        const parsed = JSON.parse(fs.readFileSync(full, 'utf8').replace(/^\uFEFF/, ''));
+        if (!e.st) { recordReject('stat_failed'); continue; }
+        if (e.st.isSymbolicLink()) { recordReject('symlink_blocked'); continue; }
+        if (!e.st.isFile()) { recordReject('not_regular_file'); continue; }
+        if (e.st.size > MAX_RECEIPT_FILE_BYTES) { recordReject('oversized'); continue; }
+        const parsed = JSON.parse(fs.readFileSync(e.full, 'utf8').replace(/^\uFEFF/, ''));
         receipts.push(parsed);
       } catch {
-        // Ignore corrupt single receipt file fail-open.
+        recordReject('corrupt_json');
       }
     }
     const summary = reconcileUsageReceipts(receipts);
     return {
       available: true,
+      partial: truncated || rejectedCount > 0,
+      truncated,
+      totalFiles,
+      rejectedCount,
+      rejectedReasons,
       receiptCount: summary.receiptCount,
       uniqueIdCount: summary.uniqueIdCount,
       dedupedCount: summary.dedupedCount,
