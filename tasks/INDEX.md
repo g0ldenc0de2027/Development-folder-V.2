@@ -506,3 +506,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-590 | done | T-590 — Wave A: Economy Cache, Multi-Signal Router, Code Graph Fence, Structural Diff & Secret-Safe Task Hasher | [T-590-wave-a-economy-codegraph-diff-ci.md](T-590-wave-a-economy-codegraph-diff-ci.md) |
 | T-591 | done | T-591 — Wave B: MCP Governance, Sandbox Egress Policy, ReDoS Guard & Eval Transcript Ledger | [T-591-wave-b-governance-sandbox-evals.md](T-591-wave-b-governance-sandbox-evals.md) |
 | T-592 | done | T-592 — Wave C: Progressive Memory, Branching Cockpit Lifecycle & Durable Workflow Primitives | [T-592-wave-c-memory-cockpit-durable.md](T-592-wave-c-memory-cockpit-durable.md) |
+| T-593 | done | T-593 — Wave D: DTCG Color Lint, Visual Diff Snapshot & Supply-Chain Audit Policy | [T-593-wave-d-design-visual-supplychain.md](T-593-wave-d-design-visual-supplychain.md) |

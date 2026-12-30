@@ -12,21 +12,29 @@ import { fileURLToPath } from 'node:url';
 import { applySafeCodemods, fixFiles } from './codemods.mjs';
 import { SLOP_RULES, computeIndependentRubric, extractLintContext } from './rules-slop.mjs';
 import {
+  DTCG_COLOR_SPACES,
   checkPrivacyCleanReflow320,
   compareSemanticElements,
+  createImmutableVisualDiffSnapshot,
   evaluateCalmColourBudget,
+  lintDtcgCompositeColorTokens,
   lintPurposeAwareTokens,
+  validateVisualDiffStructuredReport,
 } from '../src/core/design-studio-craft.mjs';
 
 export {
+  DTCG_COLOR_SPACES,
   SLOP_RULES,
   applySafeCodemods,
   checkPrivacyCleanReflow320,
   compareSemanticElements,
   computeIndependentRubric,
+  createImmutableVisualDiffSnapshot,
   evaluateCalmColourBudget,
   fixFiles,
+  lintDtcgCompositeColorTokens,
   lintPurposeAwareTokens,
+  validateVisualDiffStructuredReport,
 };
 
 const GENERATED_TOKEN_FILE_RE =
