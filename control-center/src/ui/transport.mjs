@@ -47,9 +47,13 @@ export function createDesktopHttpTransport({ baseUrl = '', fetchImpl = globalThi
   const listeners = { input: [], result: [], theme: [], coordinatorMessage: [] };
 
   const requestJson = async (urlPath, options = {}) => {
+    const signal = options.signal || (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(20_000)
+      : undefined);
     const res = await fetchImpl(`${normalizedBase}${urlPath}`, {
       credentials: 'same-origin',
       ...options,
+      ...(signal ? { signal } : {}),
       headers: {
         ...(csrfToken ? { 'X-DF-CSRF': csrfToken } : {}),
         ...(options.headers || {}),

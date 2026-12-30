@@ -560,6 +560,10 @@ export function createPrReleaseGateModule() {
           runners: null,
         },
       };
+      const reposList = Array.isArray(data.repos) ? data.repos : [];
+      data.structuralDiffSummary = data.totalOpen > 0
+        ? { available: true, mode: 'awaiting_pr_diff', openPrs: data.totalOpen, sample: checkPrReleaseReadiness({ lhs: reposList.map((r) => `${r.repoLabel}:${r.ok}`).join('\n'), rhs: reposList.map((r) => `${r.repoLabel}:${r.ok}`).join('\n') }) }
+        : { available: false, reason: 'NO_PR_DIFF_INPUTS', checker: 'checkPrReleaseReadiness' };
       return {
         descriptor: {
           id: 'pr-release-gate',

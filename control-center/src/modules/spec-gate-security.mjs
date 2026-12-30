@@ -606,6 +606,10 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
           message: String(lastCheck.stderr || lastCheck.gateStatus || 'Проверьте вкладку ТЗ, Гейты и Deps.'),
         });
       }
+      const waveBGovernance = evaluateWaveBGovernanceCheck({
+        cwd: ctx.roots?.v2Root || '.',
+      });
+      const waveDSupplyChain = buildWaveDSupplyChainDiagnostics({});
       return {
         descriptor: {
           id: 'spec-gate-security',
@@ -622,6 +626,8 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
           targets,
           lastCheck,
           evidenceReadModel,
+          waveBGovernance,
+          waveDSupplyChain,
           dfStudioMcp: {
             totalCount: DF_STUDIO_MCP_TOOLS.length,
             categories: DF_STUDIO_MCP_CATEGORIES,
@@ -636,6 +642,15 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
 }
 
 export function evaluateWaveBGovernanceCheck(input = {}) {
+  let transcriptReady = false;
+  let transcriptCounts = null;
+  const ledger = createPooledTranscriptLedger();
+  try {
+    transcriptCounts = ledger.counts();
+    transcriptReady = transcriptCounts !== null && typeof transcriptCounts.events === 'number';
+  } finally {
+    ledger.close();
+  }
   return {
     mandatoryDenies: buildAnchoredMandatoryDenyEntries(input.cwd || '.', { allowGitConfig: input.allowGitConfig === true }),
     egressProxy: validateEgressProxyConfig(input.proxy || {}),
@@ -652,7 +667,11 @@ export function evaluateWaveBGovernanceCheck(input = {}) {
     scanCoverage: evaluateGuardScanCoverage(input.scan || {}),
     otlpState: createRefcountedOtlpLifecycle().getState(),
     traceSample: input.traceId && input.spanId ? formatW3cTraceparent(input.traceId, input.spanId, true) : null,
-    transcriptReady: typeof createPooledTranscriptLedger === 'function',
+    transcriptSelfTest: {
+      ok: transcriptReady,
+      mode: 'ephemeral_self_test',
+      counts: transcriptCounts,
+    },
     limiterReady: createResizableConcurrencyLimiter({ initialLimit: 1 }).getState(),
   };
 }

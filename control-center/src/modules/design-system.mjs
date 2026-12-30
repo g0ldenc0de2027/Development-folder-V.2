@@ -640,6 +640,7 @@ export function createDesignSystemModule() {
           tokenListingCount: listing?.count || 0,
           tokensSample: (listing?.tokens || []).filter((t) => t.layer !== 'primitive'),
           doesNotDo: DOES_NOT_DO,
+          waveDVisual: buildWaveDDesignVisualDiagnostics({}),
         },
       };
     },

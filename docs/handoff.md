@@ -84,3 +84,14 @@
 ## T-452 · Local CI · READY для пилота · влито в main (PR `#398–#407`)
 
 20.12.2026 владелец согласовал перенос и испытания [локальной инфраструктуры](local-ci.md); допуск ограничен профилем RadarScout Pro. Задачи `T-452..T-459` влиты в `main` (PR `#398–#407`); выпуск остаётся отдельным решением. Текущие живые счётчики реестра: `41 MCP`, `40 KB`, `22 CLI`, `9 профилей`.
+
+## Антирегрессионный иммунитет (уроки A3 2026-12-30)
+
+1. **Семантический shelfware и фейковый `typeof === 'function'` readiness**: каждый модуль волн A–D обязан вызываться из живого `getSummary()` / handler'а (`control-center/test/t596-wave-wiring-ui-desktop.test.mjs`).
+2. **Дублирующий `SECRET_PATTERNS` только по заголовку PEM (`AP-004`) и неаутентифицированный локальный прокси (`AP-003`)**: полный multiline + JSON-escaped PEM redaction и `x-df-proxy-auth` (`timingSafeEqual`) (`DF-SEC-45` в `t594-security-core-fixes.test.mjs` и `t594-arbiter-p0-remediation.test.mjs`).
+3. **Обходы read-only команд (`rg --pre/--config`, `git --no-index`, `grep -f*`, Windows `\`/`\\`) и утечки host-env**: единая allowlist-проверка + `cleanChildEnv()` (`t594-security-core-fixes.test.mjs`).
+4. **Неучтённые `*.test.mjs` и тихий `PASS` при `-SkipRegressionSuites`**: Unlisted-Test Gate требует регистрации всех тестов в `package.json`; локальный `-SkipRegressionSuites` выводит `SKIPPED` + `QUALITY-GATE=PASS-PARTIAL` (`t594-security-core-fixes.test.mjs`, `t595-cli-mcp-signing-checks.ps1`).
+5. **PowerShell `[IO.Path]::GetFullPath` vs `$PWD`, stale `$LASTEXITCODE`, коллизии `-OutPath` и несовпадение CLI→Node argv**: явный `GetUnresolvedProviderPathFromPSPath`, сброс `$global:LASTEXITCODE = 0`, `SIGNING_OUTPATH_COLLISION` + `-Force` и точные флаги `LocalCi` (`t595-cli-mcp-signing-checks.ps1`).
+6. **Отсутствие MCP `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`)**: все 41 инструмент `DfMcp.psm1` и все инструменты `control-center` MCP обязаны нести boolean `annotations` (`t595-cli-mcp-signing-checks.ps1`).
+7. **Windows SQLite `rmSync` `EPERM` и жёсткие 5s таймауты `git log`**: `try/finally { db?.close() }`, `maxRetries`, таймаут `>= 15000ms` (`auto-calibrate.test.mjs`, `audit-combine-wave3.test.mjs`).
+8. **Синтетические секреты в тестах и дрейф установленного плагина**: никогда не коммитить и не стейджить сырые литералы ключей/токенов в тестах (конструировать динамически), чтобы не загрязнять `.git/objects` (`scan-git-objects.ps1`).

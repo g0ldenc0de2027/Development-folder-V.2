@@ -806,6 +806,9 @@ test('T-552: Desktop serves read-only improvement-journal and commercial-ideas, 
   assert.equal(dash.hostCapabilities.hasCommercialIdeas, true);
   assert.equal(dash.summaries['improvement-journal'].stats.total, 2);
   assert.equal(dash.summaries['todo-planner'].commercialIdeas.stats.go, 1);
+  assert.equal(dash.summaries['commercial-ideas'].stats.go, 1);
+  assert.equal(dash.summaries['commercial-ideas'].readOnly, true);
+  assert.equal(dash.groups.find((g) => g.id === 'system')?.icon, '⚙');
 
   const jGet = await postTool('app_improvement_journal_action', { action: 'get', id: 'IMP-0001' });
   assert.equal(jGet.status, 200);
@@ -1556,6 +1559,7 @@ test('Deep polish regressions: lite readers >100 rows, mergeProjects same basena
   cDb.close();
   const cRes = readDesktopCommercialIdeasFromDisk(tmp, { detailId: 'IDEA-0001', validateSafeLocalFile: safeFile });
   assert.equal(cRes.available, true);
+  assert.equal(cRes.truncated, true);
   assert.equal(cRes.items.length, 100);
   assert.equal(cRes.stats.total, 105);
   assert.equal(cRes.stats.go, 2);

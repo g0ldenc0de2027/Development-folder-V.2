@@ -111,6 +111,15 @@ export function buildCommandPaletteItems(dashboard, rawQuery = '') {
   if (dashboard?.hostCapabilities?.hasWorkspacePicker === true) {
     desktopAllowedKinds.add('open-workspace-modal');
   }
+  if (dashboard?.hostCapabilities?.hasTokenWatch === true) {
+    desktopAllowedKinds.add('open-token-watch');
+  }
+  if (dashboard?.hostCapabilities?.hasImprovementJournal === true) {
+    desktopAllowedKinds.add('open-improvement-journal');
+  }
+  if (dashboard?.hostCapabilities?.hasCommercialIdeas === true) {
+    desktopAllowedKinds.add('open-commercial-ideas');
+  }
   const desktopAllowedTools = new Set(
     Array.isArray(dashboard?.hostCapabilities?.allowedTools)
       ? dashboard.hostCapabilities.allowedTools
@@ -134,15 +143,16 @@ export function renderCommandPaletteModal(state) {
     : all
   ).slice(0, 18);
 
-  const selectedIdx = Math.max(0, Math.min(filtered.length - 1, Number(state.cmdSelectedIdx) || 0));
+  const selectedIdx = filtered.length > 0 ? Math.max(0, Math.min(filtered.length - 1, Number(state.cmdSelectedIdx) || 0)) : -1;
+  const activeDescendantAttr = selectedIdx >= 0 ? `aria-activedescendant="cmdk-opt-${selectedIdx}"` : '';
 
   return `
     <div class="backdrop top" data-action="close-modal">
       <div class="cmdk-box" role="dialog" aria-modal="true" aria-label="Командная палитра">
-        <input class="cmdk-input" id="cmdk-search-input" aria-label="Поиск команд или + новая задача" placeholder="Поиск или «+ Задача завтра 15:00 !1 #тег»..." value="${esc(state.cmdQuery || '')}" autofocus />
-        <div class="cmdk-list">
+        <input class="cmdk-input" id="cmdk-search-input" role="combobox" aria-expanded="true" aria-controls="cmdk-listbox" aria-autocomplete="list" ${activeDescendantAttr} aria-label="Поиск команд или + новая задача" placeholder="Поиск или «+ Задача завтра 15:00 !1 #тег»..." value="${esc(state.cmdQuery || '')}" autofocus />
+        <div class="cmdk-list" id="cmdk-listbox" role="listbox" aria-label="Команды">
           ${filtered.length > 0 ? filtered.map((it, idx) => `
-            <button class="cmdk-item ${idx === selectedIdx ? 'selected' : ''}" data-action="exec-cmdk"
+            <button id="cmdk-opt-${idx}" role="option" tabindex="-1" aria-selected="${idx === selectedIdx ? 'true' : 'false'}" class="cmdk-item ${idx === selectedIdx ? 'selected' : ''}" data-action="exec-cmdk"
               data-kind="${esc(it.kind)}" data-tab="${esc(it.tab || '')}" data-tool="${esc(it.tool || '')}"
               data-ticket="${esc(it.ticketId || '')}" data-ext="${esc(it.extensionId || '')}"
               data-todo-id="${esc(it.taskId || '')}" data-raw-input="${esc(it.rawInput || '')}">
