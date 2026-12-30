@@ -43,6 +43,27 @@ import {
   lintPurposeAwareTokens,
 } from '../core/design-studio-craft.mjs';
 import { computeProjectStateKey, matchSubagentPatternSafe } from '../core/win-safe-io.mjs';
+import {
+  buildAnchoredMandatoryDenyEntries,
+  buildPerToolPluginPolicy,
+  buildValidatedSandboxLabelSelector,
+  evaluateRegexPolicyCondition,
+  normalizeAcpMcpServerConfig,
+  planBindingCacheInvalidation,
+  resolveAuthorizedTeams,
+  sanitizeAgentCardForRouting,
+  validateChunkedMcpSkillRequest,
+  validateEgressProxyConfig,
+  verifyAgentTrustGuardrail,
+} from '../core/wave-b-sandbox-governance.mjs';
+import {
+  createPooledTranscriptLedger,
+  createRefcountedOtlpLifecycle,
+  createResizableConcurrencyLimiter,
+  evaluateGuardScanCoverage,
+  formatW3cTraceparent,
+  resolveBoundedVariables,
+} from '../core/wave-b-evals-transcript.mjs';
 
 const execFileAsync = promisify(execFile);
 const MCP_MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
@@ -606,5 +627,27 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
         },
       };
     },
+  };
+}
+
+export function evaluateWaveBGovernanceCheck(input = {}) {
+  return {
+    mandatoryDenies: buildAnchoredMandatoryDenyEntries(input.cwd || '.', { allowGitConfig: input.allowGitConfig === true }),
+    egressProxy: validateEgressProxyConfig(input.proxy || {}),
+    regexPolicy: input.pattern ? evaluateRegexPolicyCondition(input.pattern, input.subject || '') : { matched: false, decision: 'NO_MATCH' },
+    trustGuard: verifyAgentTrustGuardrail(input.trust || {}),
+    teamScope: resolveAuthorizedTeams(input.auth || {}),
+    bindingPolicy: input.binding ? buildPerToolPluginPolicy(input.binding) : null,
+    invalidationPlan: planBindingCacheInvalidation(input.bindings || [], { committed: input.committed === true }),
+    skillRequest: input.skillReq ? validateChunkedMcpSkillRequest(input.skillReq) : null,
+    acpMcp: input.acpServer ? normalizeAcpMcpServerConfig(input.acpServer) : null,
+    routedCards: input.cards ? sanitizeAgentCardForRouting(input.cards, input.allowedAgentIds || []) : null,
+    sandboxSelector: input.sandboxMeta ? buildValidatedSandboxLabelSelector(input.sandboxMeta, input.sandboxId || '') : null,
+    boundedVars: input.vars ? resolveBoundedVariables(input.vars) : null,
+    scanCoverage: evaluateGuardScanCoverage(input.scan || {}),
+    otlpState: createRefcountedOtlpLifecycle().getState(),
+    traceSample: input.traceId && input.spanId ? formatW3cTraceparent(input.traceId, input.spanId, true) : null,
+    transcriptReady: typeof createPooledTranscriptLedger === 'function',
+    limiterReady: createResizableConcurrencyLimiter({ initialLimit: 1 }).getState(),
   };
 }

@@ -37,6 +37,8 @@
     "control-center/src/core/design-studio-craft.mjs",
     "control-center/src/core/widget-state-machine.mjs",
     "control-center/src/core/wave-a-economy-cache.mjs",
-    "control-center/src/core/structural-ast-diff.mjs"
+    "control-center/src/core/structural-ast-diff.mjs",
+    "control-center/src/core/wave-b-sandbox-governance.mjs",
+    "control-center/src/core/wave-b-evals-transcript.mjs"
   ]
 }

@@ -46,6 +46,7 @@ export class McpHub {
     this.transportFn = transportFn;
     this.allowInsecureHttp = Boolean(allowInsecureHttp);
     this.quarantinedServers = new Set();
+    this.toolPluginBindings = new Map();
   }
 
   #getServerMap(serverId) {
@@ -89,11 +90,24 @@ export class McpHub {
     return !this.quarantinedServers.has(String(serverId || ''));
   }
 
-  async callTool({ serverId, endpointUrl = '', tool, args = {}, timeoutMs = 8000 } = {}) {
+  async callTool({ serverId, endpointUrl = '', tool, args = {}, teamId = '', pluginEvaluator = null, timeoutMs = 8000 } = {}) {
     if (!this.isServerRoutable(serverId)) {
       throw new ArbiterError('ERR_MCP_SERVER_QUARANTINED', 403, `MCP server "${serverId}" is quarantined (RED NOT_ROUTABLE).`);
     }
     this.verifyToolIntegrity(serverId, tool);
+    const activeBindings = this.getEffectivePluginBindings(teamId, tool?.name);
+    for (const binding of activeBindings) {
+      if (binding.filters.length > 0 && typeof pluginEvaluator !== 'function') {
+        if (binding.onError === 'fail_closed') {
+          throw new ArbiterError('ERR_MCP_PLUGIN_EVALUATOR_REQUIRED', 403, `Binding "${binding.pluginId}" requires evaluator (fail_closed).`);
+        }
+      } else if (typeof pluginEvaluator === 'function') {
+        const verdict = await pluginEvaluator({ binding, toolName: tool?.name, args });
+        if (!verdict || verdict.allow !== true) {
+          throw new ArbiterError('ERR_MCP_PLUGIN_BLOCKED', 403, `Tool call blocked by plugin binding "${binding.pluginId}".`);
+        }
+      }
+    }
 
     let result;
     if (typeof this.transportFn === 'function') {
@@ -129,4 +143,67 @@ export class McpHub {
     }
     return { status: 'completed', result };
   }
+
+  /**
+   * Registers a per-(team, tool, plugin) policy binding with strict fail-closed onError default (DF-AGT-45, DF-SEC-69).
+   */
+  bindToolPluginPolicy({ teamId = '', toolName = '', pluginId = '', onError = 'fail_closed', sanitizers = [], filters = [] } = {}) {
+    if (!teamId || !toolName || !pluginId) {
+      throw new ArbiterError('ERR_MCP_BINDING_INVALID', 400, 'teamId, toolName, and pluginId are required.');
+    }
+    const mode = onError === 'fail_open_audit' ? 'fail_open_audit' : 'fail_closed';
+    const binding = {
+      teamId: String(teamId),
+      toolName: String(toolName),
+      pluginId: String(pluginId),
+      onError: mode,
+      sanitizers: Array.isArray(sanitizers) ? [...sanitizers] : [],
+      filters: Array.isArray(filters) ? [...filters] : [],
+    };
+    const key = `${binding.teamId}::${binding.toolName}::${binding.pluginId}`;
+    this.toolPluginBindings.set(key, binding);
+    return binding;
+  }
+
+  getEffectivePluginBindings(teamId = '', toolName = '') {
+    const out = [];
+    for (const b of this.toolPluginBindings.values()) {
+      if (teamId && b.teamId !== String(teamId)) continue;
+      if (b.toolName === '*' || b.toolName === String(toolName || '')) out.push(b);
+    }
+    return out;
+  }
+
+  /**
+   * Splits wildcard team invalidations from per-tool reloads; requires committed DB state first (DF-AGT-45).
+   */
+  invalidateCommittedBindings({ committed = false, bindings = [] } = {}) {
+    if (committed !== true) {
+      throw new ArbiterError('ERR_COMMIT_REQUIRED_BEFORE_INVALIDATE', 409, 'Binding changes must be committed before invalidating caches.');
+    }
+    const wildcardTeams = new Set();
+    const contextIds = new Set();
+    for (const b of Array.isArray(bindings) ? bindings : []) {
+      if (!b?.teamId) continue;
+      if (b.toolName === '*') wildcardTeams.add(String(b.teamId));
+      else if (b.toolName) contextIds.add(`${b.teamId}::${b.toolName}`);
+    }
+    return { wildcardTeams: [...wildcardTeams].sort(), contextIds: [...contextIds].sort() };
+  }
+}
+
+/**
+ * Normalizes ACP-to-MCP server descriptors and refuses nested ACP proxies (DF-AGT-51).
+ */
+export function normalizeAcpMcpServer(server = {}) {
+  const kind = String(server?.type || '').toLowerCase();
+  if (kind === 'acp') {
+    throw new ArbiterError('ERR_ACP_PROXIED_MCP_UNSUPPORTED', 400, 'ACP-proxied MCP servers are not supported.');
+  }
+  if (!['stdio', 'http', 'sse'].includes(kind)) {
+    throw new ArbiterError('ERR_UNSUPPORTED_MCP_TRANSPORT', 400, `Unsupported MCP transport "${kind}".`);
+  }
+  const name = String(server?.name || '').trim();
+  if (!name) throw new ArbiterError('ERR_MCP_SERVER_NAME_REQUIRED', 400, 'MCP server name is required.');
+  return { name, transport: kind, command: server.command || null, url: server.url || null };
 }
