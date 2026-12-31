@@ -28,7 +28,7 @@ function isPidAlive(pid) {
   }
 }
 
-export function findFreeLoopbackPort(preferredPort = 8765) {
+function findFreeLoopbackPort(preferredPort = 8765) {
   const tryListen = (port) => new Promise((resolve) => {
     const srv = net.createServer();
     srv.unref();

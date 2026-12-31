@@ -22,11 +22,11 @@ export const HOT_TOOL_NAMES = Object.freeze(new Set([
   'app_token_watch_action',
 ]));
 
-export const DEFAULT_PROGRESSIVE_PAGE_SIZE = 16;
-export const DEFAULT_EVIDENCE_INLINE_THRESHOLD_BYTES = 24 * 1024;
-export const DEFAULT_EVIDENCE_MAX_ENTRIES = 32;
-export const DEFAULT_EVIDENCE_TTL_MS = 15 * 60 * 1000;
-export const DEFAULT_EVIDENCE_SLICE_LIMIT = 8192;
+const DEFAULT_PROGRESSIVE_PAGE_SIZE = 16;
+const DEFAULT_EVIDENCE_INLINE_THRESHOLD_BYTES = 24 * 1024;
+const DEFAULT_EVIDENCE_MAX_ENTRIES = 32;
+const DEFAULT_EVIDENCE_TTL_MS = 15 * 60 * 1000;
+const DEFAULT_EVIDENCE_SLICE_LIMIT = 8192;
 
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
@@ -111,7 +111,7 @@ export function digestCanonicalCatalog(tools = []) {
   return createHash('sha256').update(stableJson(canonical)).digest('hex');
 }
 
-export function encodeCatalogCursor({ offset, digest }) {
+function encodeCatalogCursor({ offset, digest }) {
   const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
   const safeDigest = String(digest || '').trim().toLowerCase();
   if (!/^[a-f0-9]{64}$/.test(safeDigest)) {

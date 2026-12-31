@@ -2,7 +2,7 @@ import path from 'node:path';
 import { computeProviderHealth } from './adapters.mjs';
 import { readJsonSafe, writeJsonAtomic } from './config-store.mjs';
 
-export const DEFAULT_FREE_MODELS_TTL_MS = 30 * 60 * 1000;
+const DEFAULT_FREE_MODELS_TTL_MS = 30 * 60 * 1000;
 const CACHE_FILENAME = 'free-models-cache.json';
 const FREE_MODEL_RE = /(?:^|[\s(:_/-])free(?:$|[\s):_/-])|free\s*now|\b0\.00x\b|\b0x\b|бесплат/i;
 

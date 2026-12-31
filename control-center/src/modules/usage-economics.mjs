@@ -9,6 +9,7 @@ import {
   recordLocalCacheSaving,
 } from '../core/cache-engine.mjs';
 import { readCachedCliFreshness } from '../core/cli-freshness.mjs';
+import { getPersistentLlmCircuitBreaker } from '../core/llm-circuit-breaker-store.mjs';
 import { collectFleetContextXray, collectLiveContextXray } from '../core/context-xray.mjs';
 import { collectAllTelemetry, resolvePricingRate } from '../core/telemetry-collector.mjs';
 import { readAutoCalibrateSummary } from '../core/auto-calibrate-telemetry.mjs';
@@ -1135,6 +1136,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
       }
 
       snap.usageReceipts = readUsageReceiptsDir(ctx?.roots?.dataDir || '');
+      snap.circuitBreakerSnapshot = getPersistentLlmCircuitBreaker().getSnapshot(Date.now());
       snap.waveAEconomy = buildWaveAEconomyDiagnostics({
         projectId: ctx?.projectId || 'v2:main',
         supportsCaching: true,

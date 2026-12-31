@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertNoRawScriptOrHandler } from './lib/dom-contract.mjs';
+import { buildEsmExportGraph } from './lib/esm-export-graph.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(HERE, '..');
@@ -215,23 +216,6 @@ function stripImportAndTypeofLines(src) {
       .replace(/typeof\s+[A-Za-z0-9_$.]+\s*[!=]==?\s*['"]function['"]/g, 'false')
       .replace(/['"]function['"]\s*[!=]==?\s*typeof\s+[A-Za-z0-9_$.]+/g, 'false'),
   );
-}
-
-function extractExportedSymbols(src) {
-  const raw = stripComments(src);
-  const syms = new Set();
-  for (const m of raw.matchAll(/^export\s+(?:async\s+)?function\s+([A-Za-z0-9_]+)/gm)) syms.add(m[1]);
-  for (const m of raw.matchAll(/^export\s+(?:const|let|var|class)\s+([A-Za-z0-9_]+)/gm)) syms.add(m[1]);
-  for (const m of raw.matchAll(/^export\s*\{([^}]+)\}/gm)) {
-    for (const part of m[1].split(',')) {
-      const clean = part.trim().replace(/^type\s+/, '');
-      if (!clean) continue;
-      const asParts = clean.split(/\s+as\s+/);
-      const name = (asParts[1] || asParts[0]).trim();
-      if (name && name !== 'default') syms.add(name);
-    }
-  }
-  return [...syms];
 }
 
 function resolveImportGraph(entryFiles) {
@@ -519,43 +503,44 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
     strippedSemanticMap.set(f, stripImportAndTypeofLines(fs.readFileSync(f, 'utf8')));
   }
   const ccCoreDir = path.join(ccRoot, 'src', 'core');
+  const coreReachableFiles = ccAll.filter((f) => ccReach.has(f) && f.startsWith(ccCoreDir + path.sep));
+  const testFilesForGraph = [
+    ...walkFiles(path.join(ccRoot, 'test'), ['.mjs']),
+    ...walkFiles(path.join(repoRoot, 'desktop', 'test'), ['.mjs']),
+    ...walkFiles(path.join(repoRoot, 'orchestrator', 'test'), ['.mjs']),
+  ];
+  const exportGraph = buildEsmExportGraph({
+    repoRoot,
+    targetFiles: coreReachableFiles,
+    prodFiles: semanticFiles,
+    testFiles: testFilesForGraph,
+  });
   let semanticUnwired = 0;
-  let coreExportTotal = 0;
-  let coreExportUsed = 0;
-  for (const cf of ccAll) {
-    if (!ccReach.has(cf)) continue;
-    if (!cf.startsWith(ccCoreDir + path.sep)) continue;
-    const syms = extractExportedSymbols(fs.readFileSync(cf, 'utf8'));
+  for (const cf of coreReachableFiles) {
+    const syms = exportGraph.targetExportsByFile.get(path.resolve(cf)) || [];
     if (syms.length === 0) continue;
-    let anyCalled = false;
-    for (const sym of syms) {
-      coreExportTotal += 1;
-      const re = new RegExp(`\\b${escapeRegex(sym)}\\b`);
-      let symCalled = false;
-      for (const [otherFile, txt] of strippedSemanticMap) {
-        if (otherFile === cf) continue;
-        if (re.test(txt)) {
-          symCalled = true;
-          anyCalled = true;
-          break;
-        }
-      }
-      if (symCalled) coreExportUsed += 1;
-    }
-    if (!anyCalled) {
+    const relCf = relPosix(repoRoot, cf);
+    const hasLiveOrTestedSym = syms.some((sym) => (
+      exportGraph.prodUsed.some((x) => x.file === relCf && x.symbol === sym)
+      || exportGraph.testOnlyInternal.some((x) => x.file === relCf && x.symbol === sym)
+      || exportGraph.testOnlyUnreferenced.some((x) => x.file === relCf && x.symbol === sym)
+    ));
+    if (!hasLiveOrTestedSym) {
       semanticUnwired += 1;
       items.push({
-        id: `semantic-unwired:${relPosix(repoRoot, cf)}`,
+        id: `semantic-unwired:${relCf}`,
         subsystem: 'control-center',
         kind: 'semantic_wiring',
         status: 'unwired',
       });
     }
   }
-  const unusedExportsCount = Math.max(0, coreExportTotal - coreExportUsed);
-  const coreExportCoveragePct = coreExportTotal > 0
-    ? Math.round((coreExportUsed / coreExportTotal) * 1000) / 10
-    : 100;
+  const unusedExportsCount = exportGraph.trulyDead.length;
+  const trulyDeadExportsCount = exportGraph.trulyDead.length;
+  const testOnlyUnreferencedExportsCount = exportGraph.testOnlyUnreferenced.length;
+  const testOnlyInternalExportsCount = exportGraph.testOnlyInternal.length;
+  const prodImportCoveragePct = exportGraph.prodImportCoveragePct;
+  const coreExportCoveragePct = exportGraph.coreExportCoveragePct;
   // Expand dead-import checks across orchestrator/src and desktop/src as well.
   const extraDeadImportDirs = [
     { files: orchAll.filter((f) => orchReach.has(f)), subsystem: 'orchestrator' },
@@ -642,6 +627,22 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
     } else if (allowedList.length > ceiling) {
       regressions.push({ id: `baseline-ceiling-exceeded:${allowedList.length}>${ceiling}`, subsystem: 'baseline', kind: 'baseline_policy', status: 'unwired' });
     }
+    if (Number.isInteger(baseline?.maxAllowedTrulyDeadExports) && trulyDeadExportsCount > baseline.maxAllowedTrulyDeadExports) {
+      regressions.push({
+        id: `truly-dead-exports-exceeded:${trulyDeadExportsCount}>${baseline.maxAllowedTrulyDeadExports}`,
+        subsystem: 'control-center',
+        kind: 'semantic_wiring',
+        status: 'unwired',
+      });
+    }
+    if (Number.isInteger(baseline?.maxAllowedTestOnlyUnreferencedExports) && testOnlyUnreferencedExportsCount > baseline.maxAllowedTestOnlyUnreferencedExports) {
+      regressions.push({
+        id: `test-only-unreferenced-exports-exceeded:${testOnlyUnreferencedExportsCount}>${baseline.maxAllowedTestOnlyUnreferencedExports}`,
+        subsystem: 'control-center',
+        kind: 'semantic_wiring',
+        status: 'unwired',
+      });
+    }
   }
   for (const id of forbiddenBaselineEntries) {
     regressions.push({ id: `baseline-forbidden:${id}`, subsystem: 'control-center', kind: 'baseline_policy', status: 'unwired' });
@@ -675,6 +676,10 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
       unwiredTools,
       semanticUnwired,
       unusedExportsCount,
+      trulyDeadExportsCount,
+      testOnlyUnreferencedExportsCount,
+      testOnlyInternalExportsCount,
+      prodImportCoveragePct,
       coreExportCoveragePct,
       installerShipsSrc,
     },
@@ -682,6 +687,8 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
     regressions,
     sleeping,
     ratchetSuggestions,
+    unusedExports: exportGraph.trulyDead.slice(0, 100),
+    testOnlyUnreferencedExports: exportGraph.testOnlyUnreferenced.slice(0, 100),
   };
 }
 

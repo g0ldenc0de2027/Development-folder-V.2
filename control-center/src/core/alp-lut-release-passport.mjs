@@ -4,11 +4,11 @@
  */
 import crypto from 'node:crypto';
 
-export const ALP_LUT_SCHEMA_ID = 'df.alp_lut.client.v1';
-export const RELEASE_PASSPORT_SCHEMA_ID = 'df.release_passport.v1';
+const ALP_LUT_SCHEMA_ID = 'df.alp_lut.client.v1';
+const RELEASE_PASSPORT_SCHEMA_ID = 'df.release_passport.v1';
 
-export const ALP_LUT_CHANNELS = Object.freeze(['stable', 'beta', 'canary']);
-export const ALP_LUT_LICENSE_TYPES = Object.freeze([
+const ALP_LUT_CHANNELS = Object.freeze(['stable', 'beta', 'canary']);
+const ALP_LUT_LICENSE_TYPES = Object.freeze([
   'demo',
   'trial',
   'personal',
@@ -24,10 +24,10 @@ export const ALP_LUT_LICENSE_TYPES = Object.freeze([
 ]);
 export const ALP_LUT_CRYPTO_PROFILES = Object.freeze(['HPKE-P256-OCI002', 'Ed25519', 'ES256']);
 export const ALP_LUT_FORBIDDEN_CRYPTO_PROFILES = Object.freeze(['X25519']);
-export const ALP_LUT_UPDATE_UX_POLICIES = Object.freeze(['silent', 'consent', 'forced']);
-export const ALP_LUT_DUMP_POLICIES = Object.freeze(['default-on', 'opt-in', 'required', 'off']);
-export const ALP_LUT_ORDER_HUB_ADAPTERS = Object.freeze(['manual', 'site', 'stripe', '1c', 'webhook', 'csv']);
-export const ALP_LUT_ISSUE_HUB_BRIDGES = Object.freeze(['github', 'alp-lgf', 'gitlab', 'jira', 'azure-devops', 'email', 'webhook']);
+const ALP_LUT_UPDATE_UX_POLICIES = Object.freeze(['silent', 'consent', 'forced']);
+const ALP_LUT_DUMP_POLICIES = Object.freeze(['default-on', 'opt-in', 'required', 'off']);
+const ALP_LUT_ORDER_HUB_ADAPTERS = Object.freeze(['manual', 'site', 'stripe', '1c', 'webhook', 'csv']);
+const ALP_LUT_ISSUE_HUB_BRIDGES = Object.freeze(['github', 'alp-lgf', 'gitlab', 'jira', 'azure-devops', 'email', 'webhook']);
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const COMMIT_SHA_RE = /^[0-9a-fA-F]{7,64}$/;

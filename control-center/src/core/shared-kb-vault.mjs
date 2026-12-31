@@ -7,7 +7,7 @@ import { scanSharedKbInboxSync } from './shared-kb-inbox.mjs';
 
 const execFileAsync = promisify(execFile);
 
-export const SHARED_VAULT_ROLE = 'unified-kb-obsidian';
+const SHARED_VAULT_ROLE = 'unified-kb-obsidian';
 export const SHARED_VAULT_MANIFEST = '.kb-vault.json';
 export const SHARED_KB_ALLOWED_STATUSES = Object.freeze(['accepted', 'reviewed']);
 export const SHARED_KB_ALLOWED_CLASSIFICATIONS = Object.freeze(['portfolio-general', 'public', 'internal']);
@@ -65,7 +65,7 @@ async function writeJsonAtomic(filePath, data) {
   throw lastErr;
 }
 
-export async function getWindowsVolumeIdentity(fullPath) {
+async function getWindowsVolumeIdentity(fullPath) {
   if (process.platform !== 'win32') return { volumeLabel: '', volumeSerial: '' };
   const parsedRoot = path.parse(fullPath).root;
   const drive = /^[A-Za-z]:\\/.test(parsedRoot) ? parsedRoot.slice(0, 2) : '';

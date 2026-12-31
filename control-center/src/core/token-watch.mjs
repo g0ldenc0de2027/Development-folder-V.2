@@ -87,7 +87,7 @@ export function normalizeTokenWatchConfig(raw = {}) {
   };
 }
 
-export function resolveTokenWatchConfigPath({ dataDir = '', explicitPath = '' } = {}) {
+function resolveTokenWatchConfigPath({ dataDir = '', explicitPath = '' } = {}) {
   const clean = String(explicitPath || '').trim();
   if (clean) return path.resolve(clean);
   const base = String(dataDir || '').trim()
@@ -212,7 +212,7 @@ export function formatModelDisplayName(rawModel = '') {
   return s.slice(0, 48);
 }
 
-export function classifyModelFamily(rawModel = '') {
+function classifyModelFamily(rawModel = '') {
   const low = String(rawModel || '').toLowerCase();
   const isXHigh = low.includes('xhigh');
   if (low.includes('neon')) return { family: 'neon', isXHigh };
@@ -384,7 +384,7 @@ function parseGlogLocalMs(mmdd, hh, mm, ss, fracStr, refNowMs) {
   return Number.isFinite(time) ? time : null;
 }
 
-export async function readLanguageServerTailStats({
+async function readLanguageServerTailStats({
   lsLogPath = defaultLsLogPath(),
   windowStartMs,
   nowMs,

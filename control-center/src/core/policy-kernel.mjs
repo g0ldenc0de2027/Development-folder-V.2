@@ -19,7 +19,7 @@ export const EFFECT_CLASSES = Object.freeze([
   'E4_EXTERNAL_COMMITTING',
 ]);
 
-export const POLICY_EVIDENCE_CHECKS = Object.freeze([
+const POLICY_EVIDENCE_CHECKS = Object.freeze([
   'EMERGENCY_NORMAL',
   'ADAPTER_ALLOWED',
   'SESSION_RUNNING',
@@ -58,7 +58,7 @@ export const POLICY_REASON_CODES = Object.freeze([
   'APPROVAL_BINDING_MISMATCH',
 ]);
 
-export const DEFAULT_CONTROL_CENTER_POLICY = Object.freeze({
+const DEFAULT_CONTROL_CENTER_POLICY = Object.freeze({
   schemaVersion: '1.0.0',
   policyId: 'DF-CONTROL-CENTER-POLICY',
   policyVersion: '1.0.0',

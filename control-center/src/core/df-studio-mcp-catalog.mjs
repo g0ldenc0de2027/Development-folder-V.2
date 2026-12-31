@@ -91,7 +91,7 @@ export const DF_STUDIO_MCP_TOOLS = Object.freeze(
   RAW_TOOLS.map((t) => Object.freeze({ ...t, fields: Object.freeze(t.fields.map((f) => Object.freeze(f))) })),
 );
 
-export const DF_STUDIO_MCP_TOOL_MAP = Object.freeze(
+const DF_STUDIO_MCP_TOOL_MAP = Object.freeze(
   Object.fromEntries(DF_STUDIO_MCP_TOOLS.map((t) => [t.name, t])),
 );
 

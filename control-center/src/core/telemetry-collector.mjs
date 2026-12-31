@@ -9,10 +9,14 @@ import { createIdeTelemetryCollectors } from './telemetry-providers-ide.mjs';
 import { buildHourlySeries24, extractAdapterAccountName } from './multi-account-telemetry.mjs';
 import {
   addUsageToWindows,
+  buildRecentIanaDayKeys,
   createWindowedStats,
   estimateCacheSavingsUsd,
   estimateCostUsd,
   finalizeWindowed,
+  formatIanaDayKey,
+  getIanaDayStartMs,
+  resolveBucketTimezone,
   resolvePricingRate,
 } from './telemetry-pricing.mjs';
 
@@ -70,7 +74,7 @@ async function readJsonlLinesStreaming(filePath, onLine) {
   }
 }
 
-export async function listJsonlFilesSorted(rootDir, limit = MAX_SESSION_FILES) {
+async function listJsonlFilesSorted(rootDir, limit = MAX_SESSION_FILES) {
   const paths = [];
   async function walk(dir, depth) {
     if (depth > 5) return;
@@ -1058,8 +1062,8 @@ export async function collectAllTelemetry({
   cursorAppData = '',
   nowMs = Date.now(),
 } = {}) {
-  const d = new Date(nowMs);
-  const todayStartMs = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const bucketTimezone = resolveBucketTimezone(controlConfig?.timezone || '');
+  const todayStartMs = getIanaDayStartMs(nowMs, bucketTimezone);
   const pricingCatalog = store ? await store.readPricingCatalog() : { currency: 'USD', rates: {} };
   const customPricing = controlConfig?.customPricing || {};
   const wbHomeArg = codebuddyHome || ((codexHome || claudeHome) ? path.join(path.dirname(codexHome || claudeHome), '.codebuddy') : '');
@@ -1271,14 +1275,10 @@ export async function collectAllTelemetry({
     }
   }
 
-  // Build 14-day daily time series for SVG chart
+  // Build 14-day IANA-pinned daily time series (DST-safe) for SVG chart
   const dailyMap = new Map();
-  for (let offset = 13; offset >= 0; offset--) {
-    const dayDate = new Date(todayStartMs - offset * DAY_MS);
-    const yyyy = dayDate.getFullYear();
-    const mm = String(dayDate.getMonth() + 1).padStart(2, '0');
-    const dd = String(dayDate.getDate()).padStart(2, '0');
-    const key = `${yyyy}-${mm}-${dd}`;
+  for (const key of buildRecentIanaDayKeys(nowMs, 14, bucketTimezone)) {
+    const [, mm, dd] = key.split('-');
     dailyMap.set(key, {
       date: key,
       label: `${dd}.${mm}`,
@@ -1314,8 +1314,7 @@ export async function collectAllTelemetry({
       addUsageToWindows(byProvider[pid].windows, rec.tsMs, nowMs, todayStartMs, rec.usage, estCost, cacheSaved, isNewSession);
     }
 
-    const recDate = new Date(rec.tsMs);
-    const dayKey = `${recDate.getFullYear()}-${String(recDate.getMonth() + 1).padStart(2, '0')}-${String(recDate.getDate()).padStart(2, '0')}`;
+    const dayKey = formatIanaDayKey(rec.tsMs, bucketTimezone);
     const dayBucket = dailyMap.get(dayKey);
     if (dayBucket) {
       dayBucket.totalTokens += Number(rec.usage.totalTokens || 0);
@@ -1400,7 +1399,7 @@ export async function collectAllTelemetry({
       return `${a.providerId}:${a.modelId}`.localeCompare(`${b.providerId}:${b.modelId}`);
     });
 
-  const hourlySeries = buildHourlySeries24(allRecords, nowMs);
+  const hourlySeries = buildHourlySeries24(allRecords, nowMs, bucketTimezone);
   const recentSessionSamples = allRecords
     .filter((rec) => rec && Number.isFinite(rec.tsMs) && rec.tsMs >= nowMs - 7 * DAY_MS && rec.tsMs <= nowMs + 60_000)
     .sort((a, b) => b.tsMs - a.tsMs)
@@ -1421,6 +1420,7 @@ export async function collectAllTelemetry({
 
   return {
     collectedAtUtc: new Date(nowMs).toISOString(),
+    bucketTimezone,
     currency: pricingCatalog?.currency || 'USD',
     partial: Boolean(
       codexRaw.partial ||

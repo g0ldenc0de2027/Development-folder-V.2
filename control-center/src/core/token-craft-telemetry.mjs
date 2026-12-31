@@ -20,7 +20,7 @@ function emptyPeriod() {
   };
 }
 
-export const DEFAULT_TOKEN_CRAFT_GUARD_CONFIG = Object.freeze({
+const DEFAULT_TOKEN_CRAFT_GUARD_CONFIG = Object.freeze({
   mode: 'banner',
   warnThresholds: [120_000, 150_000],
   hardStopThreshold: 200_000,
@@ -41,7 +41,7 @@ function clampTcInt(v, min, max, fallback) {
   return Math.max(min, Math.min(max, Math.round(v)));
 }
 
-export function resolveTokenCraftGuardPath(explicitPath = '') {
+function resolveTokenCraftGuardPath(explicitPath = '') {
   const clean = String(explicitPath || '').trim();
   if (clean) return path.resolve(clean);
   if (process.platform === 'win32') {
@@ -52,7 +52,7 @@ export function resolveTokenCraftGuardPath(explicitPath = '') {
   return path.join(xdg, 'token-craft', 'guard-settings.json');
 }
 
-export function normalizeTokenCraftGuardConfig(raw = {}) {
+function normalizeTokenCraftGuardConfig(raw = {}) {
   const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const mode = TC_GUARD_MODES.includes(r.mode) ? r.mode : DEFAULT_TOKEN_CRAFT_GUARD_CONFIG.mode;
   const rawWarns = Array.isArray(r.warnThresholds)
@@ -157,7 +157,7 @@ export function writeTokenCraftGuardConfig(patch = {}, { configPath = '' } = {})
   }
 }
 
-export function emptyTokenCraftSummary(sourceState = 'missing', { guardConfigPath = '' } = {}) {
+function emptyTokenCraftSummary(sourceState = 'missing', { guardConfigPath = '' } = {}) {
   return {
     available: false,
     sourceState,
@@ -178,7 +178,7 @@ export function emptyTokenCraftSummary(sourceState = 'missing', { guardConfigPat
   };
 }
 
-export function resolveTokenCraftDbPath(explicitPath = '') {
+function resolveTokenCraftDbPath(explicitPath = '') {
   const cleanExplicit = String(explicitPath || '').trim();
   if (cleanExplicit) return path.resolve(cleanExplicit);
   const envPath = String(process.env.TOKEN_CRAFT_DB || '').trim();

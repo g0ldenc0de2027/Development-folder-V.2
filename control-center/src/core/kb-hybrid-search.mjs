@@ -4,7 +4,7 @@
  * Clean-room implementation for Wave 2 (T-587: DF-MEM-08, IMP-0222, IMP-0231, IMP-0206).
  */
 
-export const PROTECTED_EN_STEMS = Object.freeze(new Set([
+const PROTECTED_EN_STEMS = Object.freeze(new Set([
   'billing', 'booking', 'padding', 'routing', 'hosting', 'testing', 'logging',
   'caching', 'hashing', 'merging', 'parsing', 'tracing', 'polling', 'locking',
   'seeding', 'binding', 'building', 'shipping', 'training', 'settings',
@@ -12,7 +12,7 @@ export const PROTECTED_EN_STEMS = Object.freeze(new Set([
   'access', 'success', 'class', 'pass', 'bus', 'dns', 'tls', 'xss', 'css',
 ]));
 
-export const PROTECTED_PRODUCT_TERMS = Object.freeze([
+const PROTECTED_PRODUCT_TERMS = Object.freeze([
   'GitHub', 'TypeScript', 'JavaScript', 'PowerShell', 'OpenAI', 'DeepSeek',
   'WorkBuddy', 'AutoCalibrate', 'DFStudio', 'RadarScout', 'CrossMem',
   'SQLite', 'GraphQL', 'NextJS', 'FastAPI', 'PostgreSQL', 'OAuth', 'WebSocket',

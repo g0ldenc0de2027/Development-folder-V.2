@@ -19,7 +19,7 @@ function normalizeTerm(raw) {
 /**
  * Compute keyed HMAC-SHA256 hex digest.
  */
-export function computeKeyedHmac(key, value) {
+function computeKeyedHmac(key, value) {
   return crypto
     .createHmac('sha256', String(key || ''))
     .update(String(value || ''), 'utf8')

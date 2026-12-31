@@ -1,5 +1,7 @@
+import { formatIanaHourKey } from './telemetry-pricing.mjs';
+
 export const MAX_FLEET_ACCOUNTS = 64;
-export const DESKTOP_MONOLITH_THRESHOLD = 100_000_000;
+const DESKTOP_MONOLITH_THRESHOLD = 100_000_000;
 
 const SAFE_ID_RE = /^[a-z0-9_-]{1,64}$/;
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'tostring', 'valueof']);
@@ -36,7 +38,7 @@ function toSafeLimitPct(val) {
   return Math.round(clamped * 10) / 10;
 }
 
-export function toSafeDateIso(val) {
+function toSafeDateIso(val) {
   if (typeof val !== 'string') return null;
   const trimmed = val.trim();
   if (!trimmed) return null;
@@ -193,15 +195,15 @@ function makeLocalHourKey(dt) {
   return `${yyyy}-${mm}-${dd} ${hh}`;
 }
 
-export function buildHourlySeries24(records = [], nowMs = Date.now()) {
+export function buildHourlySeries24(records = [], nowMs = Date.now(), timeZone = '') {
   const refMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const buckets = [];
   const byKey = new Map();
 
   for (let offset = 23; offset >= 0; offset--) {
     const dt = new Date(refMs - offset * 3600_000);
-    const key = makeLocalHourKey(dt);
-    const label = `${String(dt.getHours()).padStart(2, '0')}:00`;
+    const key = timeZone ? formatIanaHourKey(dt.getTime(), timeZone) : makeLocalHourKey(dt);
+    const label = `${timeZone ? key.slice(11, 13) : String(dt.getHours()).padStart(2, '0')}:00`;
     const bucket = {
       key,
       label,
@@ -222,7 +224,7 @@ export function buildHourlySeries24(records = [], nowMs = Date.now()) {
     if (!rec || typeof rec !== 'object') continue;
     const tsMs = Number(rec.tsMs);
     if (!Number.isFinite(tsMs) || tsMs < earliestAllowedMs || tsMs > refMs + 60_000) continue;
-    const key = makeLocalHourKey(new Date(tsMs));
+    const key = timeZone ? formatIanaHourKey(tsMs, timeZone) : makeLocalHourKey(new Date(tsMs));
     const bucket = byKey.get(key);
     if (!bucket) continue;
     const u = rec.usage || {};

@@ -8,11 +8,12 @@ import { normalizeRadarThresholds } from './commercial-ideas-logic.mjs';
 import { normalizeStoredProjectPlan } from './project-lifecycle.mjs';
 import { normalizeRepoPath } from './redaction.mjs';
 import { normalizeFleetAccountsList, normalizeProviderMetaMap } from './multi-account-telemetry.mjs';
+import { createPricingService } from './pricing-service.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const PLUGIN_ROOT = path.resolve(THIS_DIR, '..', '..');
 
-export const DEFAULT_CTRL03_PATHS = Object.freeze([
+const DEFAULT_CTRL03_PATHS = Object.freeze([
   'rules/',
   'scripts/quality-gate.ps1',
   '.githooks/',
@@ -233,7 +234,7 @@ export function normalizeCustomExtension(raw) {
   };
 }
 
-export function createDefaultControlConfig() {
+function createDefaultControlConfig() {
   return {
     schemaVersion: 3,
     revision: 0,
@@ -582,7 +583,7 @@ export async function readJsonStrict(filePath, missingFallback = null) {
   }
 }
 
-export async function readJsonLinesTail(filePath, limit = 150) {
+async function readJsonLinesTail(filePath, limit = 150) {
   const maxLines = Math.max(1, Math.min(2000, Number(limit) || 150));
   const MAX_TAIL_BYTES = 64 * 1024;
   let fh = null;
@@ -615,7 +616,7 @@ export async function readJsonLinesTail(filePath, limit = 150) {
   }
 }
 
-export async function appendJsonLine(filePath, entry) {
+async function appendJsonLine(filePath, entry) {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   await fs.appendFile(filePath, `${JSON.stringify(entry)}\n`, 'utf8');
 }
@@ -790,6 +791,14 @@ export async function withFileLock(lockPath, fn, kind, timeoutMs = 4000) {
 export class ControlConfigStore {
   constructor({ roots }) {
     this.roots = roots;
+    this._pricingService = createPricingService({
+      catalogPath: this.roots?.pluginRoot
+        ? path.join(this.roots.pluginRoot, 'pricing-catalog.json')
+        : '',
+      cachePath: this.roots?.dataDir
+        ? path.join(this.roots.dataDir, 'pricing-catalog.cache.json')
+        : '',
+    });
   }
 
   get hubRoot() {
@@ -845,8 +854,14 @@ export class ControlConfigStore {
   }
 
   async readPricingCatalog() {
+    const state = this._pricingService.getCatalog();
+    if (state.hasCatalog) return state.catalog;
     const pricingPath = path.join(this.roots.pluginRoot, 'pricing-catalog.json');
     return (await readJsonSafe(pricingPath, { schemaVersion: 1, currency: 'USD', rates: {} }));
+  }
+
+  async refreshPricingCatalog(opts = {}) {
+    return this._pricingService.refresh(opts);
   }
 
   async readRepoExtensions() {

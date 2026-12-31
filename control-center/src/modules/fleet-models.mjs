@@ -3,6 +3,7 @@ import { clearTelemetryFileCache } from '../core/telemetry-collector.mjs';
 import { readArbiterLedgerSnapshot } from '../core/arbiter-bridge.mjs';
 import { checkAllCliFreshness, readCachedCliFreshness } from '../core/cli-freshness.mjs';
 import { buildFreeModelsSnapshot, readCachedFreeModelsRadar, scanAllFreeModels } from '../core/free-models-radar.mjs';
+import { getPersistentLlmCircuitBreaker } from '../core/llm-circuit-breaker-store.mjs';
 import { applyFleetMcpInstall, inspectFleetMcpClients } from '../core/mcp-client-installer.mjs';
 import { clampInt, normalizeCustomProvider, PRIMARY_PROVIDER_IDS } from '../core/config-store.mjs';
 import {
@@ -614,6 +615,7 @@ export function createFleetModelsModule() {
         autoCheckDue: cachedFreeRadar.autoCheckDue,
       });
 
+      const circuitBreaker = getPersistentLlmCircuitBreaker().getSnapshot(Date.now());
       const alerts = [];
       for (const p of allProviders) {
         if (p.config.enabled && p.health.light === 'RED') {
@@ -622,6 +624,16 @@ export function createFleetModelsModule() {
             code: `PROVIDER_${p.health.code}`,
             title: `${p.displayName}: 🔴 ${p.health.label}`,
             message: p.health.reason,
+          });
+        }
+      }
+      for (const [provId, cb] of Object.entries(circuitBreaker)) {
+        if (cb?.open) {
+          alerts.push({
+            severity: 'warn',
+            code: 'PROVIDER_CIRCUIT_OPEN',
+            title: `${provId}: Circuit breaker OPEN`,
+            message: `Cooldown active (${Math.ceil((cb.retryAfterMs || 0) / 1000)}s left, ${cb.lastKind || 'TRIPPED'}).`,
           });
         }
       }
@@ -664,6 +676,7 @@ export function createFleetModelsModule() {
             failedCount: cachedFreshness?.summary?.failedCount ?? 0,
           },
           freeModelsRadar,
+          circuitBreaker,
           policies: {
             queuePaused: cfg.queuePaused,
             crossVendorRequired: cfg.crossVendorRequired,

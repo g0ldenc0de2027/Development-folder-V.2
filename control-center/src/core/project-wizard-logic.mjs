@@ -20,7 +20,7 @@ export const WIZARD_MODES = Object.freeze([
 
 export const CANONICAL_SLUG_RE = /^[a-z][a-z0-9-]{1,48}$/;
 
-export const DF_PROFILES = Object.freeze([
+const DF_PROFILES = Object.freeze([
   'ts-web', 'py-api', 'go-service', 'flutter-app', 'docker-infra', 'rust-service', 'dotnet-api', 'py-data', 'db-stack',
 ]);
 
@@ -69,7 +69,7 @@ export function validateProjectSlug(raw) {
   return { ok: true, slug, suggestedSlug: slug, reason: '' };
 }
 
-export const WIZARD_QUESTION_BANK = Object.freeze([
+const WIZARD_QUESTION_BANK = Object.freeze([
   Object.freeze({
     id: 'q_audience',
     trap: 'B01',

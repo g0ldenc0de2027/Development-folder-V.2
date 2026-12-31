@@ -5,7 +5,7 @@
  * Wave 4 (T-589: IMP-0226).
  */
 
-export const WIDGET_STATES = Object.freeze([
+const WIDGET_STATES = Object.freeze([
   'idle', 'loading', 'ready', 'empty', 'stale', 'offline', 'error',
 ]);
 

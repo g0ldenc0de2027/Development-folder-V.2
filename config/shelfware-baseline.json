@@ -1,6 +1,9 @@
 {
-  "schemaVersion": 2,
-  "description": "ABSOLUTE ZERO SHELFWARE (T-546: 78 -> 31 -> 0). All 303/303 modules, scripts, UI actions, views, and MCP tools are live.",
+  "schemaVersion": 3,
+  "description": "ZERO SHELFWARE + ESM EXPORT GRAPH RATCHET (T-606 Wave S3: knip-style token/AST export graph; 0 unwired, 0 truly-dead exports, test-only unreferenced exports strictly ratcheted).",
   "maxAllowedUnwired": 0,
+  "maxAllowedTrulyDeadExports": 0,
+  "maxAllowedUnusedExports": 0,
+  "maxAllowedTestOnlyUnreferencedExports": 27,
   "allowedUnwired": []
 }

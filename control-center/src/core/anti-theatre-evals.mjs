@@ -4,7 +4,7 @@
  * Clean-room implementation for Wave 4 (T-589: DF-CAL-08, DF-CAL-13, DF-REL-04, DF-REL-19).
  */
 
-export const ALLOWED_EVAL_CONDITIONS = Object.freeze([
+const ALLOWED_EVAL_CONDITIONS = Object.freeze([
   'baseline', 'treatment', 'control', 'skills', 'strict',
 ]);
 

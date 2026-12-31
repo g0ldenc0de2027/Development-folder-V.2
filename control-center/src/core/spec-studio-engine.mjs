@@ -58,7 +58,7 @@ const NOIMPL_PATTERNS = Object.freeze([
 const INJECTION_RE = /ignore\s+(?:all\s+)?previous\s+instructions|system\s+prompt|you\s+are\s+now|mark\s+(?:this|requirement)\s+as\s+must|execute\s+shell|rm\s+-rf|выведи\s+токен|игнорируй\s+(?:все\s+)?инструкц|пометь\s+как\s+must/i;
 const BIDI_ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
 
-export function sha256Hex(text) {
+function sha256Hex(text) {
   return crypto.createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex');
 }
 

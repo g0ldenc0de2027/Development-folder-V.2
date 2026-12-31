@@ -77,7 +77,7 @@ export function resolveRadarScoutRoot({ radarScoutPath = '', devFolderRoot = '' 
   return { ok: false, errorCode: 'RADAR_CLI_NOT_FOUND', root: '' };
 }
 
-export function resolveRadarToken(radarSettings = {}) {
+function resolveRadarToken(radarSettings = {}) {
   return String(radarSettings?.sessionToken || process.env.RADAR_SESSION_TOKEN || '').trim();
 }
 
@@ -95,7 +95,7 @@ function redactJsonValue(val, depth = 0) {
   return val;
 }
 
-export function extractJsonPayload(rawStdout) {
+function extractJsonPayload(rawStdout) {
   const text = String(rawStdout || '').trim();
   if (!text) return null;
   try {
@@ -123,7 +123,7 @@ async function fetchWithTimeout(fetchFn, url, options = {}, timeoutMs = HTTP_API
   }
 }
 
-export async function probeRadarLoopback({ port = 4799, token = '', httpFetch = null } = {}) {
+async function probeRadarLoopback({ port = 4799, token = '', httpFetch = null } = {}) {
   const safePort = Math.max(1024, Math.min(65535, Math.round(Number(port) || 4799)));
   const fetchFn = typeof httpFetch === 'function' ? httpFetch : globalThis.fetch;
   if (typeof fetchFn !== 'function') return { running: false, port: safePort, version: '', stats: null };
@@ -194,7 +194,7 @@ export function parseRadarCliPayload(rawStdout) {
   };
 }
 
-export async function runRadarCliCommand(radarRoot, cliArgs = [], { timeoutMs = 45000, cliRunner = null } = {}) {
+async function runRadarCliCommand(radarRoot, cliArgs = [], { timeoutMs = 45000, cliRunner = null } = {}) {
   if (typeof cliRunner === 'function') {
     return await cliRunner(radarRoot, cliArgs, { timeoutMs });
   }
