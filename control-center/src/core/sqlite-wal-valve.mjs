@@ -94,7 +94,9 @@ export function createWalValve({
       lastCheckpointMode = 'TRUNCATE';
       const result = checkpoint('TRUNCATE');
       const afterBytes = inspectWalBytes();
-      sizeAtLastFullBackfill = afterBytes;
+      if (!result.checkpointBusy && !result.checkpointError) {
+        sizeAtLastFullBackfill = afterBytes;
+      }
       lastWalBytes = afterBytes;
       return { ...result, walBytes: afterBytes, deltaBytes, mode: 'TRUNCATE', backpressure: true, stats: getStats() };
     }
@@ -105,7 +107,9 @@ export function createWalValve({
       lastCheckpointMode = 'PASSIVE';
       const result = checkpoint('PASSIVE');
       const afterBytes = inspectWalBytes();
-      if (afterBulkBackfill) sizeAtLastFullBackfill = afterBytes;
+      if (afterBulkBackfill && !result.checkpointBusy && !result.checkpointError) {
+        sizeAtLastFullBackfill = afterBytes;
+      }
       lastWalBytes = afterBytes;
       return { ...result, walBytes: afterBytes, deltaBytes, mode: 'PASSIVE', backpressure: false, stats: getStats() };
     }
@@ -121,13 +125,42 @@ export function createWalValve({
   return { init, inspectWalBytes, maybeCheckpoint, getStats };
 }
 
+const walValveRegistry = new WeakMap();
+const txDepthByDb = new WeakMap();
+
 export function maybeCheckpointWal(db, dbPath, opts = {}) {
-  const valve = createWalValve({ db, dbPath, ...opts });
-  return valve.maybeCheckpoint(opts);
+  const effectiveSoft = Math.max(1024, Number(opts.softCapBytes) || 16 * 1024 * 1024);
+  const effectiveHard = Math.max(effectiveSoft, Number(opts.hardCapBytes) || effectiveSoft * 2);
+  const keySignature = `${dbPath || ''}|${effectiveSoft}|${effectiveHard}`;
+  let cached = db && typeof db === 'object' ? walValveRegistry.get(db) : null;
+  if (!cached || cached.signature !== keySignature) {
+    cached = { signature: keySignature, valve: createWalValve({ db, dbPath, ...opts }) };
+    if (db && typeof db === 'object') walValveRegistry.set(db, cached);
+  }
+  return cached.valve.maybeCheckpoint(opts);
 }
 
 export function withImmediateTransaction(db, mutate) {
+  const depth = txDepthByDb.get(db) || 0;
+  if (depth > 0) {
+    const sp = `sp_wal_valve_${depth}`;
+    db.exec(`SAVEPOINT ${sp};`);
+    txDepthByDb.set(db, depth + 1);
+    try {
+      const result = mutate();
+      db.exec(`RELEASE SAVEPOINT ${sp};`);
+      return result;
+    } catch (err) {
+      try { db.exec(`ROLLBACK TO SAVEPOINT ${sp};`); } catch { /* ignore */ }
+      try { db.exec(`RELEASE SAVEPOINT ${sp};`); } catch { /* ignore */ }
+      throw err;
+    } finally {
+      txDepthByDb.set(db, depth);
+    }
+  }
+
   db.exec('BEGIN IMMEDIATE');
+  txDepthByDb.set(db, 1);
   try {
     const result = mutate();
     db.exec('COMMIT');
@@ -137,5 +170,7 @@ export function withImmediateTransaction(db, mutate) {
       if (!/no transaction is active/i.test(rollbackError.message)) throw rollbackError;
     }
     throw err;
+  } finally {
+    txDepthByDb.delete(db);
   }
 }

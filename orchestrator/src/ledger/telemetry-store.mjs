@@ -105,11 +105,11 @@ export function upsertProviderHealth(db, {
       : 'DISABLED_BY_USER');
 
   return withImmediateTx(db, () => {
+    const eff = normalizeEffort(effortLevel, 'default');
     const existing = db
-      .prepare('SELECT * FROM model_telemetry_stats WHERE provider_id = ? AND model_id = ? AND channel = ?')
-      .get(providerId, modelId, channel);
+      .prepare('SELECT * FROM model_telemetry_stats WHERE provider_id = ? AND model_id = ? AND channel = ? AND effort_level = ?')
+      .get(providerId, modelId, channel, eff);
 
-    const eff = normalizeEffort(effortLevel, existing?.effort_level || 'default');
     const effCliVer = cliVersion ?? existing?.cli_version ?? null;
     const effCliLatest = cliLatestVersion ?? existing?.cli_latest_version ?? null;
     const effFreshness = cliFreshnessStatus ?? existing?.cli_freshness_status ?? 'NOT_CHECKED';
@@ -120,8 +120,7 @@ export function upsertProviderHealth(db, {
         provider_id, model_id, channel, effort_level, enabled, health_light, health_reason,
         cli_version, cli_latest_version, cli_freshness_status, cli_last_checked_utc, updated_at_utc
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(provider_id, model_id, channel) DO UPDATE SET
-        effort_level = excluded.effort_level,
+      ON CONFLICT(provider_id, model_id, channel, effort_level) DO UPDATE SET
         enabled = excluded.enabled,
         health_light = excluded.health_light,
         health_reason = excluded.health_reason,
@@ -136,8 +135,8 @@ export function upsertProviderHealth(db, {
     );
 
     return db
-      .prepare('SELECT * FROM model_telemetry_stats WHERE provider_id = ? AND model_id = ? AND channel = ?')
-      .get(providerId, modelId, channel);
+      .prepare('SELECT * FROM model_telemetry_stats WHERE provider_id = ? AND model_id = ? AND channel = ? AND effort_level = ?')
+      .get(providerId, modelId, channel, eff);
   });
 }
 
@@ -148,6 +147,7 @@ export function updateCliFreshness(db, {
   providerId,
   modelId = 'default',
   channel = 'CLI',
+  effortLevel = null,
   cliVersion = null,
   cliLatestVersion = null,
   freshnessStatus = null,
@@ -173,17 +173,18 @@ export function updateCliFreshness(db, {
   assertFreshnessStatus(derivedStatus);
 
   return withImmediateTx(db, () => {
+    const eff = normalizeEffort(effortLevel, 'default');
     const existing = db
-      .prepare('SELECT * FROM model_telemetry_stats WHERE provider_id = ? AND model_id = ? AND channel = ?')
-      .get(providerId, modelId, channel);
+      .prepare('SELECT * FROM model_telemetry_stats WHERE provider_id = ? AND model_id = ? AND channel = ? AND effort_level = ?')
+      .get(providerId, modelId, channel, eff);
 
     if (!existing) {
       db.prepare(`
         INSERT INTO model_telemetry_stats (
           provider_id, model_id, channel, effort_level, enabled, health_light, health_reason,
           cli_version, cli_latest_version, cli_freshness_status, cli_last_checked_utc, updated_at_utc
-        ) VALUES (?, ?, ?, 'default', 1, 'RED', 'NOT_PROBED', ?, ?, ?, ?, ?)
-      `).run(providerId, modelId, channel, cliVersion, cliLatestVersion, derivedStatus, checkedAtUtc, checkedAtUtc);
+        ) VALUES (?, ?, ?, ?, 1, 'RED', 'NOT_PROBED', ?, ?, ?, ?, ?)
+      `).run(providerId, modelId, channel, eff, cliVersion, cliLatestVersion, derivedStatus, checkedAtUtc, checkedAtUtc);
     } else {
       db.prepare(`
         UPDATE model_telemetry_stats
@@ -192,13 +193,13 @@ export function updateCliFreshness(db, {
             cli_freshness_status = ?,
             cli_last_checked_utc = ?,
             updated_at_utc = ?
-        WHERE provider_id = ? AND model_id = ? AND channel = ?
-      `).run(cliVersion, cliLatestVersion, derivedStatus, checkedAtUtc, checkedAtUtc, providerId, modelId, channel);
+        WHERE provider_id = ? AND model_id = ? AND channel = ? AND effort_level = ?
+      `).run(cliVersion, cliLatestVersion, derivedStatus, checkedAtUtc, checkedAtUtc, providerId, modelId, channel, eff);
     }
 
     return db
-      .prepare('SELECT * FROM model_telemetry_stats WHERE provider_id = ? AND model_id = ? AND channel = ?')
-      .get(providerId, modelId, channel);
+      .prepare('SELECT * FROM model_telemetry_stats WHERE provider_id = ? AND model_id = ? AND channel = ? AND effort_level = ?')
+      .get(providerId, modelId, channel, eff);
   });
 }
 
@@ -274,9 +275,10 @@ export function recordRunTelemetry(db, delta) {
   }
 
   return withImmediateTx(db, () => {
+    const nextEffort = normalizeEffort(effortLevel, 'default');
     const existing = db
-      .prepare('SELECT * FROM model_telemetry_stats WHERE provider_id = ? AND model_id = ? AND channel = ?')
-      .get(providerId, modelId, channel);
+      .prepare('SELECT * FROM model_telemetry_stats WHERE provider_id = ? AND model_id = ? AND channel = ? AND effort_level = ?')
+      .get(providerId, modelId, channel, nextEffort);
 
     const prevRuns = existing ? Number(existing.runs_total) : 0;
     const nextRuns = prevRuns + 1;
@@ -330,11 +332,13 @@ export function recordRunTelemetry(db, delta) {
     } else if (succeeded && !timeoutOrCrash && existing?.health_reason === 'RUN_TIMEOUT_OR_CRASH') {
       nextLight = 'GREEN';
       nextReason = healthReason ?? 'READY';
+    } else if (!existing) {
+      nextLight = 'RED';
+      nextReason = healthReason ?? (timeoutOrCrash ? 'RUN_TIMEOUT_OR_CRASH' : (succeeded ? 'NOT_PROBED' : 'UNPROBED_OR_FAILED'));
     } else {
-      nextLight = existing ? existing.health_light : 'GREEN';
-      nextReason = healthReason ?? (existing ? existing.health_reason : 'READY');
+      nextLight = existing.health_light;
+      nextReason = healthReason ?? existing.health_reason;
     }
-    const nextEffort = normalizeEffort(effortLevel, existing?.effort_level || 'default');
     const nextCliVer = cliVersion ?? existing?.cli_version ?? null;
     const nextCliLatest = cliLatestVersion ?? existing?.cli_latest_version ?? null;
     const nextFreshness = cliFreshnessStatus ?? existing?.cli_freshness_status ?? 'NOT_CHECKED';
@@ -360,8 +364,7 @@ export function recordRunTelemetry(db, delta) {
         cost_usd_total, cache_savings_total, avg_duration_sec, avg_tokens_per_sec,
         composite_score, waste_ratio_avg, domain_scores_json, last_run_utc, updated_at_utc
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(provider_id, model_id, channel) DO UPDATE SET
-        effort_level = excluded.effort_level,
+      ON CONFLICT(provider_id, model_id, channel, effort_level) DO UPDATE SET
         enabled = excluded.enabled,
         health_light = excluded.health_light,
         health_reason = excluded.health_reason,
@@ -399,20 +402,21 @@ export function recordRunTelemetry(db, delta) {
     );
 
     return db
-      .prepare('SELECT * FROM model_telemetry_stats WHERE provider_id = ? AND model_id = ? AND channel = ?')
-      .get(providerId, modelId, channel);
+      .prepare('SELECT * FROM model_telemetry_stats WHERE provider_id = ? AND model_id = ? AND channel = ? AND effort_level = ?')
+      .get(providerId, modelId, channel, nextEffort);
   });
 }
 
 /**
  * Queries per-model telemetry statistics with optional filters and aggregate summary.
  * @param {import('node:sqlite').DatabaseSync} db
- * @param {{ providerId?: string | null, modelId?: string | null, channel?: string | null, onlyEnabledGreen?: boolean }} [filters]
+ * @param {{ providerId?: string | null, modelId?: string | null, channel?: string | null, effortLevel?: string | null, onlyEnabledGreen?: boolean }} [filters]
  */
 export function getModelTelemetryStats(db, {
   providerId = null,
   modelId = null,
   channel = null,
+  effortLevel = null,
   onlyEnabledGreen = false
 } = {}) {
   const where = [];
@@ -429,6 +433,10 @@ export function getModelTelemetryStats(db, {
     assertChannel(channel);
     where.push('channel = ?');
     args.push(channel);
+  }
+  if (effortLevel) {
+    where.push('effort_level = ?');
+    args.push(normalizeEffort(effortLevel, 'default'));
   }
   if (onlyEnabledGreen) {
     where.push("enabled = 1 AND health_light = 'GREEN'");
@@ -524,11 +532,12 @@ export function importLegacyScoreboard(db, scoreboardPath, nowUtc = new Date().t
       const modelId = String(item.modelId || item.model_id || item.model || 'default').trim();
       const rawChannel = String(item.channel || 'CLI').toUpperCase();
       const channel = CHANNELS.includes(rawChannel) ? rawChannel : 'CLI';
+      const effortLevel = normalizeEffort(item.effortLevel ?? item.effort_level, 'default');
       if (!providerId) continue;
 
       const existing = db
-        .prepare('SELECT runs_total FROM model_telemetry_stats WHERE provider_id = ? AND model_id = ? AND channel = ?')
-        .get(providerId, modelId, channel);
+        .prepare('SELECT runs_total FROM model_telemetry_stats WHERE provider_id = ? AND model_id = ? AND channel = ? AND effort_level = ?')
+        .get(providerId, modelId, channel, effortLevel);
       if (existing && existing.runs_total > 0) {
         continue;
       }
@@ -556,12 +565,12 @@ export function importLegacyScoreboard(db, scoreboardPath, nowUtc = new Date().t
 
       db.prepare(`
         INSERT OR IGNORE INTO model_telemetry_stats (
-          provider_id, model_id, channel, enabled, health_light, health_reason,
+          provider_id, model_id, channel, effort_level, enabled, health_light, health_reason,
           runs_total, runs_succeeded, first_pass_count, tokens_in_total, tokens_out_total,
           cost_usd_total, composite_score, updated_at_utc
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
-        providerId, modelId, channel, enabled, light, light === 'GREEN' ? 'IMPORTED_LEGACY' : 'DISABLED_BY_USER',
+        providerId, modelId, channel, effortLevel, enabled, light, light === 'GREEN' ? 'IMPORTED_LEGACY' : 'DISABLED_BY_USER',
         runsTotal, runsSucceeded, firstPass, tokensIn, tokensOut, costUsd, composite, nowUtc
       );
       importedCount += 1;

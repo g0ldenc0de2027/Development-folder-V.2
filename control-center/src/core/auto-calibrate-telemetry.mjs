@@ -350,7 +350,8 @@ export function readAutoCalibrateSummary({ dbPath = '', topLimit = 6 } = {}) {
 
   return {
     available: true,
-    sourceState: 'ready',
+    sourceState: walMayBeStale ? 'degraded' : 'ready',
+    ...(walMayBeStale ? { degradedReason: 'WAL_IMMUTABLE_SNAPSHOT_MAY_BE_STALE' } : {}),
     schemaComplete: true,
     source: 'auto-calibrate',
     storageMode: storageModes.join('+') || 'readonly',

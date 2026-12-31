@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { SCHEMA_SQL, SCHEMA_VERSION } from './schema.mjs';
 
-const activeTxs = new WeakSet();
+const activeTxDepth = new WeakMap();
 
 const CLOUD_SYNC_SEGMENTS = Object.freeze([
   'onedrive',
@@ -127,7 +127,10 @@ function migrateLegacyLedgerIfNeeded(db) {
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'runs'")
     .get();
   const runsCols = db.prepare('PRAGMA table_info(runs)').all().map((c) => c.name);
-  const statsCols = db.prepare('PRAGMA table_info(model_telemetry_stats)').all().map((c) => c.name);
+  const statsColsInfo = db.prepare('PRAGMA table_info(model_telemetry_stats)').all();
+  const statsCols = statsColsInfo.map((c) => c.name);
+  const statsEffortPk = Number(statsColsInfo.find((c) => c.name === 'effort_level')?.pk || 0);
+  const statsNeedsPkRebuild = statsColsInfo.length > 0 && statsEffortPk === 0;
   const permitCols = db.prepare('PRAGMA table_info(permits)').all().map((c) => c.name);
   const permitNeedsWriteScopeDigest = permitCols.length > 0 && !permitCols.includes('write_scope_digest');
   const reviewCols = db.prepare('PRAGMA table_info(reviews)').all().map((c) => c.name);
@@ -149,7 +152,7 @@ function migrateLegacyLedgerIfNeeded(db) {
     ['cli_last_checked_utc', 'TEXT']
   ].filter(([col]) => !statsCols.includes(col));
 
-  if (!runsNeedsRebuild && statsMissingCols.length === 0 && !permitNeedsWriteScopeDigest && !reviewNeedsBaseSha && !reviewNeedsSpecEpoch && userVer >= SCHEMA_VERSION) {
+  if (!runsNeedsRebuild && statsMissingCols.length === 0 && !statsNeedsPkRebuild && !permitNeedsWriteScopeDigest && !reviewNeedsBaseSha && !reviewNeedsSpecEpoch && userVer >= SCHEMA_VERSION) {
     return;
   }
 
@@ -232,6 +235,68 @@ function migrateLegacyLedgerIfNeeded(db) {
       for (const [col, def] of statsMissingCols) {
         db.exec(`ALTER TABLE model_telemetry_stats ADD COLUMN ${col} ${def};`);
       }
+    });
+  }
+
+  if (statsNeedsPkRebuild) {
+    withImmediateTx(db, () => {
+      db.exec(`
+        CREATE TABLE model_telemetry_stats__v3_tmp (
+          provider_id          TEXT NOT NULL,
+          model_id             TEXT NOT NULL,
+          channel              TEXT NOT NULL CHECK (channel IN ('CLI','API','IDE_RELAY','LOCAL')),
+          effort_level         TEXT NOT NULL DEFAULT 'default',
+          enabled              INTEGER NOT NULL DEFAULT 1,
+          health_light         TEXT NOT NULL CHECK (health_light IN ('GREEN','RED')) DEFAULT 'RED',
+          health_reason        TEXT NOT NULL DEFAULT 'NOT_PROBED',
+          cli_version          TEXT,
+          cli_latest_version   TEXT,
+          cli_freshness_status TEXT NOT NULL DEFAULT 'NOT_CHECKED' CHECK (cli_freshness_status IN ('UP_TO_DATE','UPDATE_AVAILABLE','NOT_INSTALLED','CHECK_FAILED','NOT_CHECKED')),
+          cli_last_checked_utc TEXT,
+          runs_total           INTEGER NOT NULL DEFAULT 0,
+          runs_succeeded       INTEGER NOT NULL DEFAULT 0,
+          first_pass_count     INTEGER NOT NULL DEFAULT 0,
+          reworks_count        INTEGER NOT NULL DEFAULT 0,
+          scope_violations     INTEGER NOT NULL DEFAULT 0,
+          oracle_failures      INTEGER NOT NULL DEFAULT 0,
+          timeouts_or_crashes  INTEGER NOT NULL DEFAULT 0,
+          tokens_in_total      INTEGER NOT NULL DEFAULT 0,
+          tokens_cached_total  INTEGER NOT NULL DEFAULT 0,
+          tokens_out_total     INTEGER NOT NULL DEFAULT 0,
+          cost_usd_total       REAL NOT NULL DEFAULT 0,
+          cache_savings_total  REAL NOT NULL DEFAULT 0,
+          avg_duration_sec     REAL NOT NULL DEFAULT 0,
+          avg_tokens_per_sec   REAL NOT NULL DEFAULT 0,
+          composite_score      REAL NOT NULL DEFAULT 0,
+          waste_ratio_avg      REAL NOT NULL DEFAULT 0,
+          domain_scores_json   TEXT NOT NULL DEFAULT '{}',
+          last_run_utc         TEXT,
+          updated_at_utc       TEXT NOT NULL,
+          PRIMARY KEY (provider_id, model_id, channel, effort_level)
+        );
+        INSERT INTO model_telemetry_stats__v3_tmp (
+          provider_id, model_id, channel, effort_level, enabled, health_light, health_reason,
+          cli_version, cli_latest_version, cli_freshness_status, cli_last_checked_utc,
+          runs_total, runs_succeeded, first_pass_count, reworks_count,
+          scope_violations, oracle_failures, timeouts_or_crashes,
+          tokens_in_total, tokens_cached_total, tokens_out_total,
+          cost_usd_total, cache_savings_total, avg_duration_sec, avg_tokens_per_sec,
+          composite_score, waste_ratio_avg, domain_scores_json, last_run_utc, updated_at_utc
+        )
+        SELECT
+          provider_id, model_id, channel,
+          COALESCE(NULLIF(LOWER(TRIM(effort_level)), ''), 'default'),
+          enabled, health_light, health_reason,
+          cli_version, cli_latest_version, cli_freshness_status, cli_last_checked_utc,
+          runs_total, runs_succeeded, first_pass_count, reworks_count,
+          scope_violations, oracle_failures, timeouts_or_crashes,
+          tokens_in_total, tokens_cached_total, tokens_out_total,
+          cost_usd_total, cache_savings_total, avg_duration_sec, avg_tokens_per_sec,
+          composite_score, waste_ratio_avg, domain_scores_json, last_run_utc, updated_at_utc
+        FROM model_telemetry_stats;
+        DROP TABLE model_telemetry_stats;
+        ALTER TABLE model_telemetry_stats__v3_tmp RENAME TO model_telemetry_stats;
+      `);
     });
   }
 
@@ -353,11 +418,25 @@ export function openLedgerDb(dbPath, { allowMemory = false, readOnly = false } =
  * @returns {T}
  */
 export function withImmediateTx(db, fn) {
-  if (activeTxs.has(db)) {
-    return fn();
+  const depth = activeTxDepth.get(db) || 0;
+  if (depth > 0) {
+    const sp = `sp_arbiter_${depth}`;
+    db.exec(`SAVEPOINT ${sp};`);
+    activeTxDepth.set(db, depth + 1);
+    try {
+      const result = fn();
+      db.exec(`RELEASE SAVEPOINT ${sp};`);
+      return result;
+    } catch (err) {
+      try { db.exec(`ROLLBACK TO SAVEPOINT ${sp};`); } catch { /* ignore */ }
+      try { db.exec(`RELEASE SAVEPOINT ${sp};`); } catch { /* ignore */ }
+      throw err;
+    } finally {
+      activeTxDepth.set(db, depth);
+    }
   }
   db.exec('BEGIN IMMEDIATE;');
-  activeTxs.add(db);
+  activeTxDepth.set(db, 1);
   try {
     const result = fn();
     db.exec('COMMIT;');
@@ -370,7 +449,7 @@ export function withImmediateTx(db, fn) {
     }
     throw err;
   } finally {
-    activeTxs.delete(db);
+    activeTxDepth.delete(db);
   }
 }
 
@@ -440,48 +519,73 @@ export function appendEvent(db, {
  * @param {DatabaseSync} db
  */
 export function verifyHashChain(db) {
-  const rows = db
-    .prepare('SELECT seq, event_id, correlation_id, task_id, run_id, event_type, payload_json, prev_hash, event_hash FROM events ORDER BY seq ASC')
-    .all();
-
-  let expectedPrev = 'GENESIS';
-  for (const row of rows) {
-    if (row.prev_hash !== expectedPrev) {
-      return {
-        valid: false,
-        checkedCount: rows.length,
-        brokenSeq: row.seq,
-        reason: 'PREV_HASH_MISMATCH',
-        expectedHash: expectedPrev,
-        actualHash: row.prev_hash,
-        headHash: rows.at(-1)?.event_hash ?? 'GENESIS'
-      };
-    }
-    const recomputedV2 = sha256Hex(
-      `${row.prev_hash}|${row.event_id}|${row.correlation_id ?? ''}|${row.task_id ?? ''}|${row.run_id ?? ''}|${row.event_type}|${row.payload_json}`
-    );
-    const recomputedV1 = sha256Hex(`${row.prev_hash}|${row.event_id}|${row.event_type}|${row.payload_json}`);
-    if (row.event_hash !== recomputedV2 && row.event_hash !== recomputedV1) {
-      return {
-        valid: false,
-        checkedCount: rows.length,
-        brokenSeq: row.seq,
-        reason: 'EVENT_HASH_MISMATCH',
-        expectedHash: recomputedV2,
-        actualHash: row.event_hash,
-        headHash: rows.at(-1)?.event_hash ?? 'GENESIS'
-      };
-    }
-    expectedPrev = row.event_hash;
+  const HASH_CHAIN_CHUNK_SIZE = 1000;
+  const ownsReadTx = (activeTxDepth.get(db) || 0) === 0;
+  if (ownsReadTx) {
+    db.exec('BEGIN;');
   }
+  try {
+    const totalCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM events').get()?.cnt || 0);
+    const headHash = db.prepare('SELECT event_hash FROM events ORDER BY seq DESC LIMIT 1').get()?.event_hash ?? 'GENESIS';
+    const firstPageStmt = db.prepare(
+      'SELECT seq, event_id, correlation_id, task_id, run_id, event_type, payload_json, prev_hash, event_hash FROM events ORDER BY seq ASC LIMIT ?'
+    );
+    const nextPageStmt = db.prepare(
+      'SELECT seq, event_id, correlation_id, task_id, run_id, event_type, payload_json, prev_hash, event_hash FROM events WHERE seq > ? ORDER BY seq ASC LIMIT ?'
+    );
 
-  return {
-    valid: true,
-    checkedCount: rows.length,
-    brokenSeq: null,
-    reason: null,
-    expectedHash: null,
-    actualHash: null,
-    headHash: expectedPrev
-  };
+    let expectedPrev = 'GENESIS';
+    let lastSeq = null;
+    while (true) {
+      const batch = lastSeq === null
+        ? firstPageStmt.all(HASH_CHAIN_CHUNK_SIZE)
+        : nextPageStmt.all(lastSeq, HASH_CHAIN_CHUNK_SIZE);
+      if (batch.length === 0) break;
+      for (const row of batch) {
+        lastSeq = Number(row.seq);
+        if (row.prev_hash !== expectedPrev) {
+          return {
+            valid: false,
+            checkedCount: totalCount,
+            brokenSeq: row.seq,
+            reason: 'PREV_HASH_MISMATCH',
+            expectedHash: expectedPrev,
+            actualHash: row.prev_hash,
+            headHash
+          };
+        }
+        const recomputedV2 = sha256Hex(
+          `${row.prev_hash}|${row.event_id}|${row.correlation_id ?? ''}|${row.task_id ?? ''}|${row.run_id ?? ''}|${row.event_type}|${row.payload_json}`
+        );
+        const recomputedV1 = sha256Hex(`${row.prev_hash}|${row.event_id}|${row.event_type}|${row.payload_json}`);
+        if (row.event_hash !== recomputedV2 && row.event_hash !== recomputedV1) {
+          return {
+            valid: false,
+            checkedCount: totalCount,
+            brokenSeq: row.seq,
+            reason: 'EVENT_HASH_MISMATCH',
+            expectedHash: recomputedV2,
+            actualHash: row.event_hash,
+            headHash
+          };
+        }
+        expectedPrev = row.event_hash;
+      }
+      if (batch.length < HASH_CHAIN_CHUNK_SIZE) break;
+    }
+
+    return {
+      valid: true,
+      checkedCount: totalCount,
+      brokenSeq: null,
+      reason: null,
+      expectedHash: null,
+      actualHash: null,
+      headHash: expectedPrev
+    };
+  } finally {
+    if (ownsReadTx) {
+      try { db.exec('COMMIT;'); } catch { /* ignore */ }
+    }
+  }
 }

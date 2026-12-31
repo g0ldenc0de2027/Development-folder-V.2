@@ -457,6 +457,12 @@ function render() {
 
   const isCalmMin = state.viewMode === 'minimal' && !state.operatorMode;
   const isLimitedDesktop = d.hostMode === 'desktop' && d.hostCapabilities?.fullControlCenter !== true;
+  const desktopAllowedTools = isLimitedDesktop && Array.isArray(d.hostCapabilities?.allowedTools)
+    ? new Set(d.hostCapabilities.allowedTools)
+    : null;
+  const canCreateProject = !isLimitedDesktop || (d.hostCapabilities?.hasWorkspacePicker === true && (!desktopAllowedTools || desktopAllowedTools.has('app_workspace_action')));
+  const canOpenSpecStudio = !isLimitedDesktop || (desktopAllowedTools ? desktopAllowedTools.has('app_engineering_check') : false);
+  const canOpenSkillsRules = !isLimitedDesktop || (desktopAllowedTools ? desktopAllowedTools.has('app_ticket_action') : false);
   const cmdkHint = (typeof navigator !== 'undefined' && /mac|iphone|ipad|ipod/i.test(String(navigator.platform || navigator.userAgent || ''))) ? '⌘K' : 'Ctrl+K';
   const genTimeMs = Date.parse(String(d.generatedAtUtc || ''));
   const updatedTimeLabel = Number.isFinite(genTimeMs) ? new Date(genTimeMs).toLocaleTimeString('ru-RU') : '—';
@@ -474,7 +480,7 @@ function render() {
           </div>
           ${isCalmMin ? '' : `<nav class="cc-top-nav" aria-label="Главное горизонтальное меню">
             ${groups.map((g) => { const badge = groupBadge(g.id); const isAct = g.id === activeGroupId && !state.operatorMode && !state.createProjectMode && !state.specStudioMode; return `<button class="cc-top-tab ${isAct ? 'active' : ''}" data-action="switch-group" data-group="${esc(g.id)}">${dfIcon(GROUP_ICONS[g.id] || 'info', { size: 13 })}<span>${esc(g.title)}</span>${badge ? `<span class="cc-top-badge">${esc(badge)}</span>` : ''}</button>`; }).join('')}
-            <button type="button" class="cc-top-tab ${state.operatorMode && state.operatorScreen === 'skills-rules' ? 'active' : ''}" data-action="open-skills-rules" title="Навыки и правила DF">${dfIcon('file-code', { size: 13 })}<span>SKILLS &amp; RULES</span></button>
+            ${canOpenSkillsRules ? `<button type="button" class="cc-top-tab ${state.operatorMode && state.operatorScreen === 'skills-rules' ? 'active' : ''}" data-action="open-skills-rules" title="Навыки и правила DF">${dfIcon('file-code', { size: 13 })}<span>SKILLS &amp; RULES</span></button>` : ''}
           </nav>`}
         </div>
         <div class="cc-toolbar">
@@ -503,9 +509,9 @@ function render() {
           <div class="nav-group">
             <div class="nav-group-label">Подразделы (${groupModules.length})</div>
             ${groupModules.map((m) => { const isNavActive = state.activeTab === m.id && !state.operatorMode && !state.createProjectMode && !state.specStudioMode; return `<button class="nav-item ${isNavActive ? 'active' : ''}" ${isNavActive ? 'aria-current="page"' : ''} data-action="switch-tab" data-tab="${esc(m.id)}"><span class="nav-item-left"><span class="nav-icon">${esc(m.icon || '•')}</span><span>${esc(m.title)}</span></span>${m.badge ? `<span class="nav-badge">${esc(m.badge)}</span>` : ''}</button>`; }).join('')}
-            <button type="button" class="nav-item ${state.createProjectMode && !state.operatorMode ? 'active' : ''}" data-action="open-create-project"><span class="nav-item-left"><span class="nav-icon">${dfIcon('plus')}</span><span>Создать проект</span></span></button>
-            <button type="button" class="nav-item ${state.specStudioMode && !state.operatorMode ? 'active' : ''}" data-action="open-spec-studio"><span class="nav-item-left"><span class="nav-icon">${dfIcon('file-code')}</span><span>Spec Studio (ТЗ)</span></span></button>
-            <button type="button" class="nav-item ${state.operatorMode && state.operatorScreen === 'skills-rules' ? 'active' : ''}" data-action="open-skills-rules"><span class="nav-item-left"><span class="nav-icon">${dfIcon('file-code', { size: 13 })}</span><span>SKILLS and RULES</span></span></button>
+            ${canCreateProject ? `<button type="button" class="nav-item ${state.createProjectMode && !state.operatorMode ? 'active' : ''}" data-action="open-create-project"><span class="nav-item-left"><span class="nav-icon">${dfIcon('plus')}</span><span>Создать проект</span></span></button>` : ''}
+            ${canOpenSpecStudio ? `<button type="button" class="nav-item ${state.specStudioMode && !state.operatorMode ? 'active' : ''}" data-action="open-spec-studio"><span class="nav-item-left"><span class="nav-icon">${dfIcon('file-code')}</span><span>Spec Studio (ТЗ)</span></span></button>` : ''}
+            ${canOpenSkillsRules ? `<button type="button" class="nav-item ${state.operatorMode && state.operatorScreen === 'skills-rules' ? 'active' : ''}" data-action="open-skills-rules"><span class="nav-item-left"><span class="nav-icon">${dfIcon('file-code', { size: 13 })}</span><span>SKILLS and RULES</span></span></button>` : ''}
           </div>
 
           <div class="sidebar-foot">
@@ -528,8 +534,8 @@ function render() {
 
           <nav class="cc-compact-nav" aria-label="Подразделы">
             ${groupModules.map((m) => `<button class="btn btn-sm ${state.activeTab === m.id && !state.operatorMode && !state.createProjectMode && !state.specStudioMode ? 'btn-primary' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}">${esc(m.shortTitle || m.title)} ${m.badge ? `(${esc(m.badge)})` : ''}</button>`).join('')}
-            <button type="button" class="btn btn-sm ${state.createProjectMode && !state.operatorMode ? 'btn-primary' : ''}" data-action="open-create-project">+ Создать проект</button>
-            <button type="button" class="btn btn-sm ${state.specStudioMode && !state.operatorMode ? 'btn-primary' : ''}" data-action="open-spec-studio">Spec Studio</button>
+            ${canCreateProject ? `<button type="button" class="btn btn-sm ${state.createProjectMode && !state.operatorMode ? 'btn-primary' : ''}" data-action="open-create-project">+ Создать проект</button>` : ''}
+            ${canOpenSpecStudio ? `<button type="button" class="btn btn-sm ${state.specStudioMode && !state.operatorMode ? 'btn-primary' : ''}" data-action="open-spec-studio">Spec Studio</button>` : ''}
           </nav>
 
           <main class="cc-content" role="main">${bodyHtml}</main>

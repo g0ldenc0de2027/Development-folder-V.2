@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { readJsonSafe, writeJsonAtomic } from './config-store.mjs';
+import { DatabaseSync } from 'node:sqlite';
 
-const CAS_FILENAME = 'local-cas-cache.json';
-const STATS_FILENAME = 'cache-engine-stats.json';
+const CAS_DB_FILENAME = 'local-cas-cache.sqlite';
+const LEGACY_CAS_FILENAME = 'local-cas-cache.json';
+const LEGACY_STATS_FILENAME = 'cache-engine-stats.json';
+const CAS_BUSY_DEADLINE_MS = 5000;
+const CAS_BUSY_STEP_TIMEOUT_MS = 250;
 export const DEFAULT_CAS_MAX_ENTRIES = 500;
 export const DEFAULT_CAS_TTL_MS = 6 * 3600 * 1000;
 export const CACHE_MODES = Object.freeze(['OFF', 'SHADOW', 'WRITE_ONLY', 'READ_ONLY', 'READ_WRITE']);
@@ -161,104 +164,195 @@ const ISO_TS_RE = /\b20\d{2}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/gi;
 const VOLATILE_RE = /(?:current\s+(?:time|date|timestamp)|session[_\s]?id\s*[:=]|pid\s*[:=])/i;
 const MAX_CAS_ENTRY_BYTES = 256 * 1024;
-const fileWriteChains = new Map();
+const initializedCasDbs = new Set();
 
-function serializeFileMutation(filePath, fn) {
-  const rawPath = String(filePath || 'default');
-  const isMemoryOnly = !filePath || rawPath === 'cas-mem';
-  const key = path.resolve(rawPath);
-  const runLocked = async () => {
-    if (isMemoryOnly) {
-      return await fn();
-    }
-    const lockPath = `${key}.lock`;
-    await fs.promises.mkdir(path.dirname(lockPath), { recursive: true });
-    const deadline = Date.now() + 10_000;
-    let fd = null;
-    while (true) {
-      try {
-        fd = fs.openSync(lockPath, 'wx');
-        try {
-          fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
-        } catch (writeErr) {
-          try { fs.closeSync(fd); } catch { /* ignore */ }
-          fd = null;
-          try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
-          throw writeErr;
-        }
-        break;
-      } catch (err) {
-        const code = err?.code;
-        // On Windows NTFS, concurrent wx-open against a handle being closed/unlinked
-        // can surface EPERM/EBUSY/EACCES instead of EEXIST.
-        const retryable = code === 'EEXIST' || code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
-        if (!retryable) throw err;
-        if (code === 'EEXIST') {
-          try {
-            const st = fs.statSync(lockPath);
-            if (Date.now() - st.mtimeMs > 30_000) {
-              // Tri-state owner check (CDX-006 / T-522): reclaim ONLY on provably DEAD (ESRCH).
-              let ownerState = 'UNKNOWN';
-              try {
-                const rawOwner = fs.readFileSync(lockPath, 'utf8').trim();
-                const ownerPid = Number(/^([1-9]\d*)(?::\d+)?$/.exec(rawOwner)?.[1]);
-                if (Number.isSafeInteger(ownerPid) && ownerPid > 0 && ownerPid <= 0x7fffffff) {
-                  try {
-                    process.kill(ownerPid, 0);
-                    ownerState = 'ALIVE';
-                  } catch (sigErr) {
-                    if (sigErr?.code === 'ESRCH') ownerState = 'DEAD';
-                    else if (sigErr?.code === 'EPERM') ownerState = 'ALIVE';
-                    else ownerState = 'UNKNOWN';
-                  }
-                }
-              } catch {
-                ownerState = 'UNKNOWN';
-              }
-              if (ownerState === 'DEAD') {
-                fs.unlinkSync(lockPath);
-                continue;
-              }
-            }
-          } catch {
-            // Lock removed concurrently; retry immediately.
-          }
-        }
-        if (Date.now() >= deadline) {
-          const lockErr = new Error(`Timed out waiting for cache lock (${code}): ${lockPath}`);
-          lockErr.code = 'ERR_CACHE_LOCK_TIMEOUT';
-          throw lockErr;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 10 + Math.floor(Math.random() * 20)));
-      }
-    }
+function isSqliteBusyError(err) {
+  const msg = String(err?.message || err || '');
+  return err?.errcode === 5 || err?.errcode === 6 || /SQLITE_BUSY|SQLITE_LOCKED|database is locked|database schema is locked/i.test(msg);
+}
+
+function sleepSync(ms) {
+  const sab = new SharedArrayBuffer(4);
+  Atomics.wait(new Int32Array(sab), 0, 0, Math.max(1, ms));
+}
+
+function readLegacyJsonSync(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function runWithBusyRetry(fn, deadlineMs = CAS_BUSY_DEADLINE_MS) {
+  const deadline = Date.now() + Math.max(100, deadlineMs);
+  let attempt = 0;
+  while (true) {
     try {
-      return await fn();
-    } finally {
-      try { if (fd !== null) fs.closeSync(fd); } catch { /* ignore */ }
-      for (let i = 0; i < 5; i++) {
-        try {
-          fs.unlinkSync(lockPath);
-          break;
-        } catch (err) {
-          if (err?.code === 'ENOENT') break;
-          if ((err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES') && i < 4) {
-            await new Promise((resolve) => setTimeout(resolve, 10 * (i + 1)));
-            continue;
-          }
-          break;
-        }
+      return fn();
+    } catch (err) {
+      attempt += 1;
+      const remaining = deadline - Date.now();
+      if (!isSqliteBusyError(err) || remaining <= 0) throw err;
+      sleepSync(Math.min(remaining, 8 + Math.floor(Math.random() * 20) + Math.min(attempt * 5, 50)));
+    }
+  }
+}
+
+function initCasSchemaAndMigrate(db, dataDir) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS cas_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS cas_entries (
+      provider_id TEXT NOT NULL,
+      key TEXT NOT NULL,
+      value_json TEXT NOT NULL,
+      tokens INTEGER NOT NULL,
+      hits INTEGER NOT NULL DEFAULT 0,
+      created_at_ms INTEGER NOT NULL,
+      last_hit_at_ms INTEGER NOT NULL,
+      expires_at_ms INTEGER NOT NULL,
+      PRIMARY KEY (provider_id, key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_cas_entries_key ON cas_entries(key);
+    CREATE INDEX IF NOT EXISTS idx_cas_entries_lru ON cas_entries(last_hit_at_ms ASC, created_at_ms ASC);
+    CREATE TABLE IF NOT EXISTS cas_stats (
+      provider_id TEXT PRIMARY KEY,
+      cas_hits INTEGER NOT NULL DEFAULT 0,
+      cas_misses INTEGER NOT NULL DEFAULT 0,
+      cas_tokens_saved INTEGER NOT NULL DEFAULT 0,
+      compression_runs INTEGER NOT NULL DEFAULT 0,
+      compression_tokens_saved INTEGER NOT NULL DEFAULT 0,
+      prefix_lint_runs INTEGER NOT NULL DEFAULT 0,
+      prefix_lint_score_sum REAL NOT NULL DEFAULT 0,
+      prefix_lint_avg_score REAL NOT NULL DEFAULT 0,
+      estimated_usd_saved REAL NOT NULL DEFAULT 0,
+      updated_at_utc TEXT
+    );
+  `);
+
+  const migratedRow = db.prepare("SELECT value FROM cas_meta WHERE key = 'legacy_json_migrated'").get();
+  if (migratedRow?.value === '1') {
+    return;
+  }
+
+  const entryCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM cas_entries').get()?.cnt || 0);
+  if (entryCount === 0) {
+    const legacyCas = readLegacyJsonSync(path.join(dataDir, LEGACY_CAS_FILENAME));
+    if (Array.isArray(legacyCas?.entries) && legacyCas.entries.length > 0) {
+      const nowMs = Date.now();
+      const stmt = db.prepare(`
+        INSERT OR IGNORE INTO cas_entries (
+          provider_id, key, value_json, tokens, hits, created_at_ms, last_hit_at_ms, expires_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const e of legacyCas.entries) {
+        if (!e || typeof e.key !== 'string') continue;
+        const expiresAt = Number(e.expiresAtMs || 0);
+        if (expiresAt > 0 && expiresAt <= nowMs) continue;
+        const prov = String(e.providerId || 'global').toLowerCase();
+        const serialized = typeof e.value === 'string' ? e.value : JSON.stringify(e.value ?? null);
+        const explicitTok = parseExplicitTokens(e.tokens);
+        const tok = explicitTok !== null ? explicitTok : estimateTokens(serialized);
+        stmt.run(
+          prov,
+          e.key,
+          JSON.stringify(e.value ?? null),
+          tok,
+          Math.max(0, Number(e.hits) || 0),
+          Number(e.createdAtMs) || nowMs,
+          Number(e.lastHitAtMs) || nowMs,
+          expiresAt > 0 ? expiresAt : nowMs + DEFAULT_CAS_TTL_MS,
+        );
       }
     }
-  };
-  const prev = fileWriteChains.get(key) || Promise.resolve();
-  const next = prev.catch(() => {}).then(runLocked);
-  const tail = next.then(() => {}, () => {});
-  fileWriteChains.set(key, tail);
-  tail.then(() => {
-    if (fileWriteChains.get(key) === tail) fileWriteChains.delete(key);
+  }
+
+  const statsCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM cas_stats').get()?.cnt || 0);
+  if (statsCount === 0) {
+    const legacyStats = readLegacyJsonSync(path.join(dataDir, LEGACY_STATS_FILENAME));
+    if (legacyStats && legacyStats.byAgent && typeof legacyStats.byAgent === 'object') {
+      const stmt = db.prepare(`
+        INSERT OR IGNORE INTO cas_stats (
+          provider_id, cas_hits, cas_misses, cas_tokens_saved,
+          compression_runs, compression_tokens_saved,
+          prefix_lint_runs, prefix_lint_score_sum, prefix_lint_avg_score,
+          estimated_usd_saved, updated_at_utc
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const [pid, row] of Object.entries(legacyStats.byAgent)) {
+        if (!row || typeof row !== 'object') continue;
+        stmt.run(
+          String(pid || 'unknown').toLowerCase(),
+          Math.max(0, Number(row.casHits) || 0),
+          Math.max(0, Number(row.casMisses) || 0),
+          Math.max(0, Number(row.casTokensSaved) || 0),
+          Math.max(0, Number(row.compressionRuns) || 0),
+          Math.max(0, Number(row.compressionTokensSaved) || 0),
+          Math.max(0, Number(row.prefixLintRuns) || 0),
+          Number(row.prefixLintScoreSum) || 0,
+          Number(row.prefixLintAvgScore) || 0,
+          Number(row.estimatedUsdSaved) || 0,
+          legacyStats.updatedAtUtc || null,
+        );
+      }
+    }
+  }
+
+  db.prepare("INSERT OR REPLACE INTO cas_meta (key, value) VALUES ('legacy_json_migrated', '1')").run();
+}
+
+function withCasDb(dataDir, fn, { createIfMissing = true } = {}) {
+  const resolvedDir = path.resolve(String(dataDir));
+  const dbPath = path.join(resolvedDir, CAS_DB_FILENAME);
+  if (!createIfMissing && !fs.existsSync(dbPath)) {
+    return null;
+  }
+  if (createIfMissing) {
+    fs.mkdirSync(resolvedDir, { recursive: true });
+  }
+  const db = new DatabaseSync(dbPath, { readOnly: !createIfMissing });
+  try {
+    db.exec(`PRAGMA busy_timeout = ${CAS_BUSY_STEP_TIMEOUT_MS};`);
+    if (createIfMissing) {
+      db.exec('PRAGMA synchronous = NORMAL;');
+    }
+    if (createIfMissing && (!initializedCasDbs.has(dbPath) || !db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'cas_meta'").get())) {
+      runWithBusyRetry(() => {
+        db.exec('PRAGMA journal_mode = WAL;');
+        db.exec('BEGIN IMMEDIATE;');
+        try {
+          initCasSchemaAndMigrate(db, resolvedDir);
+          db.exec('COMMIT;');
+        } catch (err) {
+          try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+          throw err;
+        }
+      });
+      initializedCasDbs.add(dbPath);
+    }
+    return fn(db, dbPath);
+  } finally {
+    try { db.close(); } catch { /* ignore */ }
+  }
+}
+
+function withImmediateCasTx(db, fn) {
+  return runWithBusyRetry(() => {
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const result = fn();
+      db.exec('COMMIT;');
+      return result;
+    } catch (err) {
+      try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+      throw err;
+    }
   });
-  return next;
 }
 
 /**
@@ -790,82 +884,193 @@ function emptyStats() {
   };
 }
 
-function ensureAgentStat(stats, providerId) {
-  const pid = String(providerId || 'unknown').toLowerCase();
-  if (!stats.byAgent[pid]) {
-    stats.byAgent[pid] = {
-      casHits: 0,
-      casMisses: 0,
-      casTokensSaved: 0,
-      compressionRuns: 0,
-      compressionTokensSaved: 0,
-      prefixLintRuns: 0,
-      prefixLintScoreSum: 0,
-      prefixLintAvgScore: 0,
-      estimatedUsdSaved: 0,
-    };
-  }
-  return stats.byAgent[pid];
+function rowToAgentStat(r) {
+  return {
+    casHits: Number(r.cas_hits) || 0,
+    casMisses: Number(r.cas_misses) || 0,
+    casTokensSaved: Number(r.cas_tokens_saved) || 0,
+    compressionRuns: Number(r.compression_runs) || 0,
+    compressionTokensSaved: Number(r.compression_tokens_saved) || 0,
+    prefixLintRuns: Number(r.prefix_lint_runs) || 0,
+    prefixLintScoreSum: Number(r.prefix_lint_score_sum) || 0,
+    prefixLintAvgScore: Number(r.prefix_lint_avg_score) || 0,
+    estimatedUsdSaved: Number(r.estimated_usd_saved) || 0,
+  };
 }
 
 export async function readCacheEngineStats(store) {
   if (!store?.roots?.dataDir) return { ...emptyStats(), entriesCount: 0 };
-  const [stats, casFile] = await Promise.all([
-    readJsonSafe(path.join(store.roots.dataDir, STATS_FILENAME), null),
-    readJsonSafe(path.join(store.roots.dataDir, CAS_FILENAME), null),
-  ]);
-  const safeStats = stats && typeof stats.byAgent === 'object' ? stats : emptyStats();
-  const entriesCount = Array.isArray(casFile?.entries) ? casFile.entries.length : 0;
+  const dataDir = store.roots.dataDir;
+  const dbPath = path.join(path.resolve(String(dataDir)), CAS_DB_FILENAME);
+  if (fs.existsSync(dbPath)) {
+    const out = withCasDb(dataDir, (db) => {
+      const hasStats = db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'cas_stats'").get();
+      const hasEntries = db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'cas_entries'").get();
+      if (!hasStats || !hasEntries) return null;
+      const rows = db.prepare('SELECT * FROM cas_stats').all();
+      const byAgent = {};
+      let updatedAtUtc = null;
+      for (const r of rows) {
+        byAgent[r.provider_id] = rowToAgentStat(r);
+        if (r.updated_at_utc && (!updatedAtUtc || r.updated_at_utc > updatedAtUtc)) {
+          updatedAtUtc = r.updated_at_utc;
+        }
+      }
+      const entriesCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM cas_entries WHERE expires_at_ms > ?').get(Date.now())?.cnt || 0);
+      return { schemaVersion: 1, updatedAtUtc, byAgent, entriesCount };
+    }, { createIfMissing: false });
+    if (out) return out;
+  }
+
+  const legacyStats = readLegacyJsonSync(path.join(dataDir, LEGACY_STATS_FILENAME));
+  const legacyCas = readLegacyJsonSync(path.join(dataDir, LEGACY_CAS_FILENAME));
+  const safeStats = legacyStats && typeof legacyStats.byAgent === 'object' ? legacyStats : emptyStats();
+  const entriesCount = Array.isArray(legacyCas?.entries) ? legacyCas.entries.length : 0;
   return { ...safeStats, entriesCount };
 }
 
-export async function recordLocalCacheSaving(store, {
+function recordStatInTx(db, {
   providerId = 'global',
   kind = 'cas_hit',
   tokensSaved = 0,
   usdSaved = 0,
   lintScore = null,
 } = {}) {
-  if (!store?.roots?.dataDir) return null;
-  const filePath = path.join(store.roots.dataDir, STATS_FILENAME);
-  return await serializeFileMutation(filePath, async () => {
-    const stats = (await readJsonSafe(filePath, null)) || emptyStats();
-    if (!stats.byAgent || typeof stats.byAgent !== 'object') stats.byAgent = {};
-    const row = ensureAgentStat(stats, providerId);
+  const pid = String(providerId || 'unknown').toLowerCase();
+  const tok = Math.max(0, Math.round(Number(tokensSaved) || 0));
+  const usd = Math.max(0, Number(usdSaved) || 0);
+  const nowIso = new Date().toISOString();
+  const existing = db.prepare('SELECT * FROM cas_stats WHERE provider_id = ?').get(pid);
+  const next = existing ? rowToAgentStat(existing) : {
+    casHits: 0,
+    casMisses: 0,
+    casTokensSaved: 0,
+    compressionRuns: 0,
+    compressionTokensSaved: 0,
+    prefixLintRuns: 0,
+    prefixLintScoreSum: 0,
+    prefixLintAvgScore: 0,
+    estimatedUsdSaved: 0,
+  };
 
-    const tok = Math.max(0, Math.round(Number(tokensSaved) || 0));
-    const usd = Math.max(0, Number(usdSaved) || 0);
-    if (kind === 'cas_hit') {
-      row.casHits += 1;
-      row.casTokensSaved += tok;
-    } else if (kind === 'cas_miss') {
-      row.casMisses += 1;
-    } else if (kind === 'compression') {
-      row.compressionRuns += 1;
-      row.compressionTokensSaved += tok;
-    } else if (kind === 'prefix_lint' && Number.isFinite(Number(lintScore))) {
-      row.prefixLintRuns += 1;
-      row.prefixLintScoreSum = (Number(row.prefixLintScoreSum) || 0) + Number(lintScore);
-      row.prefixLintAvgScore = Math.round((row.prefixLintScoreSum / row.prefixLintRuns) * 10) / 10;
+  if (kind === 'cas_hit') {
+    next.casHits += 1;
+    next.casTokensSaved += tok;
+  } else if (kind === 'cas_miss') {
+    next.casMisses += 1;
+  } else if (kind === 'compression') {
+    next.compressionRuns += 1;
+    next.compressionTokensSaved += tok;
+  } else if (kind === 'prefix_lint' && Number.isFinite(Number(lintScore))) {
+    next.prefixLintRuns += 1;
+    next.prefixLintScoreSum += Number(lintScore);
+    next.prefixLintAvgScore = Math.round((next.prefixLintScoreSum / next.prefixLintRuns) * 10) / 10;
+  }
+  next.estimatedUsdSaved = Math.round((next.estimatedUsdSaved + usd) * 10000) / 10000;
+
+  db.prepare(`
+    INSERT INTO cas_stats (
+      provider_id, cas_hits, cas_misses, cas_tokens_saved,
+      compression_runs, compression_tokens_saved,
+      prefix_lint_runs, prefix_lint_score_sum, prefix_lint_avg_score,
+      estimated_usd_saved, updated_at_utc
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(provider_id) DO UPDATE SET
+      cas_hits = excluded.cas_hits,
+      cas_misses = excluded.cas_misses,
+      cas_tokens_saved = excluded.cas_tokens_saved,
+      compression_runs = excluded.compression_runs,
+      compression_tokens_saved = excluded.compression_tokens_saved,
+      prefix_lint_runs = excluded.prefix_lint_runs,
+      prefix_lint_score_sum = excluded.prefix_lint_score_sum,
+      prefix_lint_avg_score = excluded.prefix_lint_avg_score,
+      estimated_usd_saved = excluded.estimated_usd_saved,
+      updated_at_utc = excluded.updated_at_utc
+  `).run(
+    pid,
+    next.casHits,
+    next.casMisses,
+    next.casTokensSaved,
+    next.compressionRuns,
+    next.compressionTokensSaved,
+    next.prefixLintRuns,
+    next.prefixLintScoreSum,
+    next.prefixLintAvgScore,
+    next.estimatedUsdSaved,
+    nowIso,
+  );
+  return nowIso;
+}
+
+export async function recordLocalCacheSaving(store, opts = {}) {
+  if (!store?.roots?.dataDir) return null;
+  return withCasDb(store.roots.dataDir, (db) => withImmediateCasTx(db, () => {
+    const nowIso = recordStatInTx(db, opts);
+    const rows = db.prepare('SELECT * FROM cas_stats').all();
+    const byAgent = {};
+    for (const r of rows) {
+      byAgent[r.provider_id] = rowToAgentStat(r);
     }
-    row.estimatedUsdSaved = Math.round(((Number(row.estimatedUsdSaved) || 0) + usd) * 10000) / 10000;
-    stats.updatedAtUtc = new Date().toISOString();
-    await writeJsonAtomic(filePath, stats);
-    return stats;
-  });
+    return { schemaVersion: 1, updatedAtUtc: nowIso, byAgent };
+  }));
 }
 
 /**
- * Deterministic SHA-256 Content-Addressed Cache with LRU eviction and TTL expiry.
+ * Deterministic SHA-256 Content-Addressed Cache backed by indexed node:sqlite with LRU eviction and TTL expiry.
  */
 export class LocalCasCache {
-  constructor({ store = null, maxEntries = DEFAULT_CAS_MAX_ENTRIES, ttlMs = DEFAULT_CAS_TTL_MS, mode = 'READ_WRITE' } = {}) {
+  constructor({ store = null, maxEntries = DEFAULT_CAS_MAX_ENTRIES, ttlMs = DEFAULT_CAS_TTL_MS, mode = 'READ_WRITE', keepOpen = false } = {}) {
     this.store = store;
     this.maxEntries = maxEntries;
     this.ttlMs = ttlMs;
+    this.keepOpen = Boolean(keepOpen);
+    this._db = null;
+    this._dbPath = '';
     this._shadowEntries = new Map();
+    this._memEntries = new Map();
     this.mode = 'OFF';
     this.setMode(mode);
+  }
+
+  close() {
+    if (this._db) {
+      try { this._db.close(); } catch { /* ignore */ }
+      this._db = null;
+      this._dbPath = '';
+    }
+  }
+
+  _withDb(fn) {
+    const dataDir = this.store?.roots?.dataDir;
+    if (!this.keepOpen) {
+      return withCasDb(dataDir, fn);
+    }
+    const resolvedDir = path.resolve(String(dataDir));
+    const dbPath = path.join(resolvedDir, CAS_DB_FILENAME);
+    if (!this._db || this._dbPath !== dbPath) {
+      this.close();
+      fs.mkdirSync(resolvedDir, { recursive: true });
+      const db = new DatabaseSync(dbPath);
+      db.exec(`PRAGMA busy_timeout = ${CAS_BUSY_STEP_TIMEOUT_MS};`);
+      db.exec('PRAGMA synchronous = NORMAL;');
+      if (!initializedCasDbs.has(dbPath) || !db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'cas_meta'").get()) {
+        runWithBusyRetry(() => {
+          db.exec('PRAGMA journal_mode = WAL;');
+          db.exec('BEGIN IMMEDIATE;');
+          try {
+            initCasSchemaAndMigrate(db, resolvedDir);
+            db.exec('COMMIT;');
+          } catch (err) {
+            try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+            throw err;
+          }
+        });
+        initializedCasDbs.add(dbPath);
+      }
+      this._db = db;
+      this._dbPath = dbPath;
+    }
+    return fn(this._db, this._dbPath);
   }
 
   getMode() {
@@ -887,25 +1092,38 @@ export class LocalCasCache {
 
   get cacheFilePath() {
     if (!this.store?.roots?.dataDir) return '';
-    return path.join(this.store.roots.dataDir, CAS_FILENAME);
-  }
-
-  async _load(nowMs = Date.now()) {
-    if (!this.cacheFilePath) return { schemaVersion: 1, entries: [] };
-    const data = await readJsonSafe(this.cacheFilePath, null);
-    const list = Array.isArray(data?.entries) ? data.entries : [];
-    const live = list.filter((e) => e && typeof e.key === 'string' && (!e.expiresAtMs || Number(e.expiresAtMs) > nowMs));
-    return { schemaVersion: 1, entries: live };
-  }
-
-  async _save(data) {
-    if (!this.cacheFilePath) return;
-    await writeJsonAtomic(this.cacheFilePath, data);
+    return path.join(this.store.roots.dataDir, CAS_DB_FILENAME);
   }
 
   static makeKey({ prefixHash = '', action = 'run', payload = '' } = {}) {
     const serialized = typeof payload === 'string' ? payload : canonicalizeJson(payload);
     return sha256Hex(`${prefixHash}::${action}::${serialized}`);
+  }
+
+  _getInMemory(key, normProvider, nowMs) {
+    for (const [k, e] of this._memEntries.entries()) {
+      if (e.expiresAtMs && Number(e.expiresAtMs) <= nowMs) this._memEntries.delete(k);
+    }
+    let hitEntry = null;
+    if (normProvider) {
+      hitEntry = this._memEntries.get(`${normProvider}::${key}`) || null;
+    } else {
+      for (const e of this._memEntries.values()) {
+        if (e.key === key && (!hitEntry || e.lastHitAtMs >= hitEntry.lastHitAtMs)) hitEntry = e;
+      }
+    }
+    if (!hitEntry) return { hit: false, value: null, tokensSaved: 0, miss: true };
+    if (this.mode !== 'READ_ONLY') {
+      hitEntry.hits = (Number(hitEntry.hits) || 0) + 1;
+      hitEntry.lastHitAtMs = nowMs;
+      const scopedKey = `${hitEntry.providerId}::${hitEntry.key}`;
+      this._memEntries.delete(scopedKey);
+      this._memEntries.set(scopedKey, hitEntry);
+    }
+    const entryTokens = parseExplicitTokens(hitEntry.tokens);
+    const clonedValue = structuredClone(hitEntry.value);
+    const tokensSaved = entryTokens !== null ? entryTokens : estimateTokens(JSON.stringify(clonedValue ?? ''));
+    return { hit: true, value: clonedValue, tokensSaved, entry: { ...hitEntry, value: clonedValue } };
   }
 
   async get({ key, providerId = null, usdPer1MTokens = 2.0, resolveInputRate, nowMs = Date.now() } = {}) {
@@ -915,38 +1133,94 @@ export class LocalCasCache {
     const normProvider = providerId && String(providerId).toLowerCase() !== 'global'
       ? String(providerId).toLowerCase()
       : null;
-    const out = await serializeFileMutation(this.cacheFilePath || 'cas-mem', async () => {
-      const data = await this._load(nowMs);
-      const idx = data.entries.findIndex((e) => (
-        e.key === key && (!normProvider || String(e.providerId || 'global').toLowerCase() === normProvider)
-      ));
-      if (idx === -1) {
-        return { hit: false, value: null, tokensSaved: 0, miss: true };
-      }
-      const entry = data.entries[idx];
-      if (this.mode !== 'READ_ONLY') {
-        data.entries.splice(idx, 1);
-        entry.hits = (Number(entry.hits) || 0) + 1;
-        entry.lastHitAtMs = nowMs;
-        data.entries.push(entry); // MRU tail
-        await this._save(data);
-      }
 
-      const entryTokens = parseExplicitTokens(entry.tokens);
-      const tokensSaved = entryTokens !== null ? entryTokens : estimateTokens(JSON.stringify(entry.value ?? ''));
-      return { hit: true, value: entry.value, tokensSaved, entry };
-    });
+    const hasStore = Boolean(this.store?.roots?.dataDir);
+    const out = hasStore
+      ? this._withDb((db) => {
+          const selectRow = () => (normProvider
+            ? db.prepare('SELECT * FROM cas_entries WHERE provider_id = ? AND key = ? AND expires_at_ms > ?').get(normProvider, key, nowMs)
+            : db.prepare('SELECT * FROM cas_entries WHERE key = ? AND expires_at_ms > ? ORDER BY last_hit_at_ms DESC LIMIT 1').get(key, nowMs));
+
+          let row;
+          if (this.mode !== 'READ_ONLY') {
+            row = withImmediateCasTx(db, () => {
+              const found = selectRow();
+              if (!found) {
+                recordStatInTx(db, { providerId, kind: 'cas_miss' });
+                return null;
+              }
+              const updated = db.prepare(`
+                UPDATE cas_entries
+                SET hits = hits + 1, last_hit_at_ms = ?
+                WHERE provider_id = ? AND key = ? AND expires_at_ms > ?
+                RETURNING *
+              `).get(nowMs, found.provider_id, found.key, nowMs) || null;
+              if (!updated) {
+                recordStatInTx(db, { providerId, kind: 'cas_miss' });
+                return null;
+              }
+              if (!resolveInputRate) {
+                const expTok = parseExplicitTokens(updated.tokens);
+                const tokSaved = expTok !== null ? expTok : estimateTokens(updated.value_json);
+                const hitPid = updated.provider_id && updated.provider_id !== 'global' ? updated.provider_id : providerId;
+                const savedUsd = (tokSaved * Math.max(0, Number(usdPer1MTokens) || 0)) / 1_000_000;
+                recordStatInTx(db, { providerId: hitPid, kind: 'cas_hit', tokensSaved: tokSaved, usdSaved: savedUsd });
+                updated.__statsRecorded = true;
+                updated.__usdSaved = savedUsd;
+              }
+              return updated;
+            });
+          } else {
+            row = runWithBusyRetry(selectRow);
+            if (!row) {
+              withImmediateCasTx(db, () => { recordStatInTx(db, { providerId, kind: 'cas_miss' }); });
+            }
+          }
+
+          if (!row) {
+            return { hit: false, value: null, tokensSaved: 0, miss: true, statsRecorded: true };
+          }
+          let parsedValue = null;
+          try {
+            parsedValue = JSON.parse(row.value_json);
+          } catch {
+            parsedValue = row.value_json;
+          }
+          const explicitTokens = parseExplicitTokens(row.tokens);
+          const tokensSaved = explicitTokens !== null ? explicitTokens : estimateTokens(row.value_json);
+          return {
+            hit: true,
+            value: parsedValue,
+            tokensSaved,
+            statsRecorded: Boolean(row.__statsRecorded),
+            usdSavedPre: row.__usdSaved,
+            entry: {
+              key: row.key,
+              providerId: row.provider_id,
+              value: parsedValue,
+              tokens: explicitTokens,
+              hits: Number(row.hits) || 0,
+              createdAtMs: Number(row.created_at_ms) || nowMs,
+              lastHitAtMs: Number(row.last_hit_at_ms) || nowMs,
+              expiresAtMs: Number(row.expires_at_ms) || nowMs,
+            },
+          };
+        })
+      : this._getInMemory(key, normProvider, nowMs);
 
     if (out.miss) {
-      if (this.store) {
+      if (hasStore && !out.statsRecorded) {
         await recordLocalCacheSaving(this.store, { providerId, kind: 'cas_miss' });
       }
       return { hit: false, value: null, tokensSaved: 0 };
     }
+    if (out.statsRecorded) {
+      return { hit: true, value: out.value, tokensSaved: out.tokensSaved, entry: out.entry, usdSaved: out.usdSavedPre };
+    }
     const hitProvider = out.entry.providerId && out.entry.providerId !== 'global' ? out.entry.providerId : providerId;
     const rate = await resolveInputRate?.(hitProvider);
     const usdSaved = (out.tokensSaved * Math.max(0, Number(rate?.inputPer1M ?? usdPer1MTokens) || 0)) / 1_000_000;
-    if (this.store) {
+    if (hasStore) {
       await recordLocalCacheSaving(this.store, {
         providerId: hitProvider,
         kind: 'cas_hit',
@@ -961,7 +1235,6 @@ export class LocalCasCache {
     if (this.mode === 'OFF' || this.mode === 'READ_ONLY') {
       return { ok: false, skipped: `CACHE_MODE_${this.mode}`, key, tokens: 0 };
     }
-    // Validate and capture the immutable JSON snapshot once to defeat TOCTOU/toJSON() mutation (P2-04).
     const snapshotValue = assertCacheablePayload(value, { payloadType });
     const normProvider = String(providerId || 'global').toLowerCase();
     const serialized = typeof snapshotValue === 'string' ? snapshotValue : JSON.stringify(snapshotValue ?? '');
@@ -973,17 +1246,20 @@ export class LocalCasCache {
       ? explicitTokens
       : estimateTokens(serialized);
 
-    // Isolate SHADOW writes from production cache storage (P2-06).
     if (this.mode === 'SHADOW') {
       const scopedKey = `${normProvider}::${key}`;
       this._shadowEntries.set(scopedKey, { key, providerId: normProvider, value: snapshotValue, tokens: tokCount, createdAtMs: nowMs });
       return { ok: true, shadow: true, key, tokens: tokCount, entriesCount: this._shadowEntries.size };
     }
 
-    return await serializeFileMutation(this.cacheFilePath || 'cas-mem', async () => {
-      const data = await this._load(nowMs);
-      const filtered = data.entries.filter((e) => !(e.key === key && String(e.providerId || 'global').toLowerCase() === normProvider));
-      filtered.push({
+    const expiresAtMs = nowMs + Math.max(1000, Number(ttlMs) || this.ttlMs);
+    if (!this.store?.roots?.dataDir) {
+      for (const [k, e] of this._memEntries.entries()) {
+        if (e.expiresAtMs && Number(e.expiresAtMs) <= nowMs) this._memEntries.delete(k);
+      }
+      const scopedKey = `${normProvider}::${key}`;
+      this._memEntries.delete(scopedKey);
+      this._memEntries.set(scopedKey, {
         key,
         providerId: normProvider,
         value: snapshotValue,
@@ -991,34 +1267,78 @@ export class LocalCasCache {
         hits: 0,
         createdAtMs: nowMs,
         lastHitAtMs: nowMs,
-        expiresAtMs: nowMs + Math.max(1000, Number(ttlMs) || this.ttlMs),
+        expiresAtMs,
       });
-
-      while (filtered.length > this.maxEntries) {
-        filtered.shift();
+      while (this._memEntries.size > this.maxEntries) {
+        const oldestKey = this._memEntries.keys().next().value;
+        if (oldestKey === undefined) break;
+        this._memEntries.delete(oldestKey);
       }
-      await this._save({ schemaVersion: 1, entries: filtered });
-      return { ok: true, key, tokens: tokCount, entriesCount: filtered.length };
-    });
+      return { ok: true, key, tokens: tokCount, entriesCount: this._memEntries.size };
+    }
+
+    const valueJson = JSON.stringify(snapshotValue ?? null);
+    return this._withDb((db) => withImmediateCasTx(db, () => {
+      db.prepare('DELETE FROM cas_entries WHERE expires_at_ms <= ?').run(nowMs);
+      db.prepare(`
+        INSERT INTO cas_entries (
+          provider_id, key, value_json, tokens, hits, created_at_ms, last_hit_at_ms, expires_at_ms
+        ) VALUES (?, ?, ?, ?, 0, ?, ?, ?)
+        ON CONFLICT(provider_id, key) DO UPDATE SET
+          value_json = excluded.value_json,
+          tokens = excluded.tokens,
+          hits = 0,
+          created_at_ms = excluded.created_at_ms,
+          last_hit_at_ms = excluded.last_hit_at_ms,
+          expires_at_ms = excluded.expires_at_ms
+      `).run(normProvider, key, valueJson, tokCount, nowMs, nowMs, expiresAtMs);
+
+      const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM cas_entries').get();
+      let entriesCount = Number(countRow?.cnt || 0);
+      if (entriesCount > this.maxEntries) {
+        const overflow = entriesCount - this.maxEntries;
+        db.prepare(`
+          DELETE FROM cas_entries
+          WHERE (provider_id, key) IN (
+            SELECT provider_id, key FROM cas_entries
+            ORDER BY last_hit_at_ms ASC, created_at_ms ASC
+            LIMIT ?
+          )
+        `).run(overflow);
+        entriesCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM cas_entries').get()?.cnt || 0);
+      }
+      return { ok: true, key, tokens: tokCount, entriesCount };
+    }));
   }
 
   async prune(nowMs = Date.now()) {
-    return await serializeFileMutation(this.cacheFilePath || 'cas-mem', async () => {
-      const data = await this._load(nowMs);
-      await this._save(data);
-      return { entriesCount: data.entries.length };
-    });
+    if (!this.store?.roots?.dataDir) {
+      for (const [k, e] of this._memEntries.entries()) {
+        if (e.expiresAtMs && Number(e.expiresAtMs) <= nowMs) this._memEntries.delete(k);
+      }
+      return { entriesCount: this._memEntries.size };
+    }
+    return this._withDb((db) => withImmediateCasTx(db, () => {
+      db.prepare('DELETE FROM cas_entries WHERE expires_at_ms <= ?').run(nowMs);
+      const entriesCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM cas_entries').get()?.cnt || 0);
+      return { entriesCount };
+    }));
   }
 
   async clear() {
+    this._memEntries.clear();
     if (!this.store?.roots?.dataDir) return { ok: true };
-    const statsPath = path.join(this.store.roots.dataDir, STATS_FILENAME);
-    await serializeFileMutation(this.cacheFilePath || 'cas-mem', async () => {
-      await this._save({ schemaVersion: 1, entries: [] });
-    });
-    await serializeFileMutation(statsPath, async () => {
-      await writeJsonAtomic(statsPath, emptyStats());
-    });
+    const dataDir = this.store.roots.dataDir;
+    this._withDb((db) => withImmediateCasTx(db, () => {
+      db.exec('DELETE FROM cas_entries; DELETE FROM cas_stats;');
+    }));
+    for (const legacyName of [LEGACY_CAS_FILENAME, LEGACY_STATS_FILENAME]) {
+      try {
+        await fs.promises.unlink(path.join(dataDir, legacyName));
+      } catch {
+        // ignore missing legacy file
+      }
+    }
     return { ok: true };
   }
 }

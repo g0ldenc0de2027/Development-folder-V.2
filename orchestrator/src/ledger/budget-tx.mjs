@@ -498,7 +498,7 @@ export function settleReservationInTx(db, {
       let derivedDelta = deltaSettled;
       if (res.run_id) {
         const runRow = db.prepare(
-          'SELECT run_id, provider_id, model_id, channel, cost_usd_actual, cost_usd_estimated FROM runs WHERE run_id = ?'
+          'SELECT run_id, provider_id, model_id, channel, effort_level, cost_usd_actual, cost_usd_estimated FROM runs WHERE run_id = ?'
         ).get(res.run_id);
         if (runRow) {
           const priorRunCost = runRow.cost_usd_actual !== null
@@ -507,12 +507,15 @@ export function settleReservationInTx(db, {
           derivedDelta = roundUsd(totalActual - priorRunCost);
           db.prepare('UPDATE runs SET cost_usd_actual = ? WHERE run_id = ?').run(totalActual, res.run_id);
           if (derivedDelta !== 0) {
+            const eff = typeof runRow.effort_level === 'string' && runRow.effort_level.trim()
+              ? runRow.effort_level.trim().toLowerCase()
+              : 'default';
             db.prepare(`
               UPDATE model_telemetry_stats
               SET cost_usd_total = ROUND(MAX(0, cost_usd_total + ?), 6),
                   updated_at_utc = ?
-              WHERE provider_id = ? AND model_id = ? AND channel = ?
-            `).run(derivedDelta, nowUtc, runRow.provider_id, runRow.model_id, runRow.channel);
+              WHERE provider_id = ? AND model_id = ? AND channel = ? AND effort_level = ?
+            `).run(derivedDelta, nowUtc, runRow.provider_id, runRow.model_id, runRow.channel, eff);
           }
         }
       }
