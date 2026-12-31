@@ -202,22 +202,27 @@ function publishBugSnapshot(staging, file) {
   }
 }
 
-function writeBugSnapshot(file, bugs) {
+function writeBugSnapshot(file, bugs, staging = null) {
   const json = JSON.stringify([...bugs.values()], null, 2);
-  const staging = `${file}.${randomUUID()}.tmp`;
-  const descriptor = fs.openSync(staging, 'wx', 0o600);
+  let targetStaging = staging;
+  if (!targetStaging) {
+    targetStaging = `${file}.${randomUUID()}.tmp`;
+    const initFd = fs.openSync(targetStaging, 'wx', 0o600);
+    fs.closeSync(initFd);
+    hardenNtfsDaclSync(targetStaging, { fresh: true });
+  }
   try {
+    const descriptor = fs.openSync(targetStaging, 'r+');
     try {
       fs.writeFileSync(descriptor, json, 'utf8');
       fs.fsyncSync(descriptor);
     } finally {
       fs.closeSync(descriptor);
     }
-    hardenNtfsDaclSync(staging);
-    publishBugSnapshot(staging, file);
+    publishBugSnapshot(targetStaging, file);
   } catch (error) {
     try {
-      fs.rmSync(staging, { force: true });
+      fs.rmSync(targetStaging, { force: true });
     } catch (cleanupError) {
       throw new AggregateError([error, cleanupError], 'Bug registry publication and staged file cleanup failed.');
     }
@@ -243,27 +248,41 @@ export class BugOutbox {
   #mutate(change) {
     if (!this.#persistFile) return change(this.#bugs);
     fs.mkdirSync(path.dirname(this.#persistFile), { recursive: true });
-    // The adjacent SQLite file carries only the writer lock. The JSON remains the backup and read format.
-    const lockFile = `${this.#persistFile}.lock.sqlite`;
-    const lockExisted = fs.existsSync(lockFile);
-    const lock = new DatabaseSync(lockFile);
+    // Pre-create and NTFS-DACL-harden the empty staging file outside the SQLite writer lock
+    // so concurrent writers pipeline icacls calls while sensitive JSON is never written unprotected.
+    const staging = `${this.#persistFile}.${randomUUID()}.tmp`;
+    const initFd = fs.openSync(staging, 'wx', 0o600);
+    fs.closeSync(initFd);
+    let published = false;
     try {
-      // Persistent snapshots are flushed before publication, so sustained writers can wait several seconds.
-      lock.exec(`PRAGMA busy_timeout = ${this.#lockTimeoutMs};`);
-      if (!lockExisted || !this.#lockTableInitialized) {
-        // Initialize even a legacy zero-byte sidecar before the first snapshot read.
-        // SQLite owns the file lock; the table never stores application data.
-        lock.exec('CREATE TABLE IF NOT EXISTS publication_lock (id INTEGER PRIMARY KEY)');
-        this.#lockTableInitialized = true;
+      hardenNtfsDaclSync(staging, { fresh: true });
+      // The adjacent SQLite file carries only the writer lock. The JSON remains the backup and read format.
+      const lockFile = `${this.#persistFile}.lock.sqlite`;
+      const lockExisted = fs.existsSync(lockFile);
+      const lock = new DatabaseSync(lockFile);
+      try {
+        // Persistent snapshots are flushed before publication, so sustained writers can wait several seconds.
+        lock.exec(`PRAGMA busy_timeout = ${this.#lockTimeoutMs};`);
+        if (!lockExisted || !this.#lockTableInitialized) {
+          // Initialize even a legacy zero-byte sidecar before the first snapshot read.
+          // SQLite owns the file lock; the table never stores application data.
+          lock.exec('CREATE TABLE IF NOT EXISTS publication_lock (id INTEGER PRIMARY KEY)');
+          this.#lockTableInitialized = true;
+        }
+        return withImmediateTx(lock, () => {
+          const bugs = readBugSnapshot(this.#persistFile);
+          const result = change(bugs);
+          writeBugSnapshot(this.#persistFile, bugs, staging);
+          published = true;
+          return result;
+        });
+      } finally {
+        lock.close();
       }
-      return withImmediateTx(lock, () => {
-        const bugs = readBugSnapshot(this.#persistFile);
-        const result = change(bugs);
-        writeBugSnapshot(this.#persistFile, bugs);
-        return result;
-      });
     } finally {
-      lock.close();
+      if (!published) {
+        try { fs.rmSync(staging, { force: true }); } catch {}
+      }
     }
   }
 

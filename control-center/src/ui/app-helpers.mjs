@@ -48,6 +48,19 @@ export function renderToasts(state) {
   const stack = typeof document !== 'undefined' ? document.getElementById('toast-stack') : null;
   if (!stack) return;
   const toasts = Array.isArray(state.toasts) ? state.toasts : [];
+  if (typeof stack.appendChild !== 'function') {
+    const nodes = toasts.map((t) => {
+      const tid = String(t.id);
+      const el = document.createElement('div');
+      el.className = `toast ${t.kind === 'err' ? 'toast-err' : (t.kind === 'warn' ? 'toast-warn' : 'toast-ok')}`;
+      if (el.dataset) el.dataset.toastId = tid;
+      el.setAttribute?.('data-toast-id', tid);
+      el.textContent = String(t.message ?? '');
+      return el;
+    });
+    stack.replaceChildren?.(...nodes);
+    return;
+  }
   const activeIds = new Set(toasts.map((t) => String(t.id)));
   const existing = [...(stack.children || [])];
   for (const child of existing) {

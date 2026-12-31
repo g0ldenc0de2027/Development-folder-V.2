@@ -208,5 +208,16 @@ test('T-605 R-06/R-07: BugOutbox normalizes UUID case across CRUD and hardens NT
     const dacl = inspectNtfsDaclSync(file);
     assert.equal(dacl.ok, true);
     assert.equal(dacl.inheritedCount, 0, `persisted BugOutbox file must have 0 inherited ACEs: ${dacl.raw}`);
+
+    const { execFileSync } = await import('node:child_process');
+    const gitUsrBin = 'C:\\Program Files\\Git\\usr\\bin';
+    const env = { ...process.env, PATH: `${gitUsrBin};${process.env.PATH || ''}` };
+    const aclModUrl = new URL('../src/runtime/ntfs-acl.mjs', import.meta.url).href;
+    const probe = [
+      `import { hardenNtfsDaclSync } from ${JSON.stringify(aclModUrl)};`,
+      `const r = hardenNtfsDaclSync(${JSON.stringify(file)});`,
+      'if (!r.ok) process.exit(2);',
+    ].join(' ');
+    execFileSync(process.execPath, ['--input-type=module', '-e', probe], { env, windowsHide: true, stdio: 'pipe' });
   }
 });

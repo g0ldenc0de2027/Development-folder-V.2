@@ -69,7 +69,8 @@ test('T-605 NTFS DACL: hardenNtfsDaclSync, writeFileAtomicAclSafe, and writeToke
     // Codex P1 regression: pre-existing explicit Everyone grant MUST be removed by hardenNtfsDaclSync
     const explicitFile = path.join(tmp, 'explicit-everyone.json');
     await fs.writeFile(explicitFile, '{"secret":1}\n', 'utf8');
-    execFileSync('icacls.exe', [explicitFile, '/grant', '*S-1-1-0:R'], { stdio: 'ignore', windowsHide: true });
+    const icaclsExe = path.join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'icacls.exe');
+    execFileSync(icaclsExe, [explicitFile, '/grant', '*S-1-1-0:R'], { stdio: 'ignore', windowsHide: true });
     hardenNtfsDaclSync(explicitFile, { isDir: false, strict: true });
     const afterExplicit = inspectNtfsDaclSync(explicitFile);
     assert.equal(afterExplicit.inheritedCount, 0);
@@ -324,4 +325,38 @@ test('T-605 A11y: incremental renderToasts, focus target descriptor, modal guard
   assert.equal(cpSrc.includes('aria-current="step"'), true);
   assert.equal(appSrc.includes('hasOpenFormModal()'), false, 'app.mjs background guards must use hasOpenModal()');
   assert.equal(appSrc.includes('close-drawer-backdrop'), true);
+});
+
+test('T-605 regression: System32 whoami/icacls pinning survives MSYS PATH prefix and design-system stays standalone', async (t) => {
+  const dsFiles = [
+    'creative-studio-runner.mjs',
+    'dna-compiler.mjs',
+    'portfolio-registry.mjs',
+    'registry-templates.mjs',
+    'video-shotcraft-runner.mjs',
+  ];
+  for (const name of dsFiles) {
+    const src = await fs.readFile(path.join(REPO_ROOT, 'control-center', 'design-system', name), 'utf8');
+    assert.equal(src.includes("from './ntfs-acl.mjs'"), true, `${name} must import standalone ./ntfs-acl.mjs`);
+    assert.equal(src.includes('../src/core/win-safe-io.mjs'), false, `${name} must not depend on ../src/core/win-safe-io.mjs`);
+  }
+
+  if (process.platform === 'win32') {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'df-t605-path-'));
+    t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+    const target = path.join(tmp, 'acl-check.json');
+    await fs.writeFile(target, '{"ok":true}\n', 'utf8');
+    const gitUsrBin = 'C:\\Program Files\\Git\\usr\\bin';
+    const env = { ...process.env, PATH: `${gitUsrBin};${process.env.PATH || ''}` };
+    const winSafeModUrl = new URL('../src/core/win-safe-io.mjs', import.meta.url).href;
+    const dsAclModUrl = new URL('../design-system/ntfs-acl.mjs', import.meta.url).href;
+    const script = [
+      `import { hardenNtfsDaclSync as h1 } from ${JSON.stringify(winSafeModUrl)};`,
+      `import { hardenNtfsDaclSync as h2 } from ${JSON.stringify(dsAclModUrl)};`,
+      `const r1 = h1(${JSON.stringify(target)});`,
+      `const r2 = h2(${JSON.stringify(target)});`,
+      'if (!r1.ok || !r2.ok) process.exit(2);',
+    ].join(' ');
+    execFileSync(process.execPath, ['--input-type=module', '-e', script], { env, windowsHide: true, stdio: 'pipe' });
+  }
 });

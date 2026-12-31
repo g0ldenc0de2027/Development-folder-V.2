@@ -12,7 +12,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { hardenNtfsDaclSync } from '../src/core/win-safe-io.mjs';
+import { hardenNtfsDaclSync } from './ntfs-acl.mjs';
 import { fileURLToPath } from 'node:url';
 import { buildIconSpriteSvg } from './icons.mjs';
 
@@ -350,7 +350,7 @@ function writeAtomicStrict(filePath, content, rootDir) {
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = null;
-    hardenNtfsDaclSync(tmp);
+    hardenNtfsDaclSync(tmp, { fresh: true });
     fs.renameSync(tmp, absTarget);
   } catch (err) {
     if (fd !== null) {

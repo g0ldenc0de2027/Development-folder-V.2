@@ -9,6 +9,7 @@
 - `control-center/design-system/cdp-visual-gate.mjs`
 - `control-center/design-system/creative-studio-runner.mjs`
 - `control-center/design-system/dna-compiler.mjs`
+- `control-center/design-system/ntfs-acl.mjs`
 - `control-center/design-system/portfolio-registry.mjs`
 - `control-center/design-system/registry-templates.mjs`
 - `control-center/design-system/video-shotcraft-runner.mjs`

@@ -37,7 +37,7 @@ function writeJsonAtomically(file, value) {
     } finally {
       fs.closeSync(fd);
     }
-    hardenNtfsDaclSync(stage);
+    hardenNtfsDaclSync(stage, { fresh: true });
     fs.renameSync(stage, file);
   } catch (error) {
     try {

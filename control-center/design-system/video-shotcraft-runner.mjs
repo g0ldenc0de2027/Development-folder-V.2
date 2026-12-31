@@ -6,7 +6,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { hardenNtfsDaclSync } from '../src/core/win-safe-io.mjs';
+import { hardenNtfsDaclSync } from './ntfs-acl.mjs';
 import { execFileSync } from 'node:child_process';
 import { probeLocalMediaRuntime } from './look-ledger.mjs';
 import { computeVideoPlanHash, validateVideoShotPlan } from './video-shotcraft-logic.mjs';
@@ -72,7 +72,7 @@ function writeFileExclusive(filePath, content) {
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = null;
-    hardenNtfsDaclSync(filePath);
+    hardenNtfsDaclSync(filePath, { fresh: true });
     return crypto.createHash('sha256').update(buf).digest('hex');
   } catch (err) {
     if (fd !== null) {

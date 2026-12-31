@@ -28,9 +28,16 @@ function sleepSync(ms) {
 
 let cachedCurrentUserSid = null;
 
+function resolveSystem32Binary(exeName) {
+  if (process.platform !== 'win32') return exeName;
+  const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  const candidate = path.join(sysRoot, 'System32', exeName);
+  return fsSync.existsSync(candidate) ? candidate : exeName;
+}
+
 function resolveCurrentUserSidSync() {
   if (cachedCurrentUserSid) return cachedCurrentUserSid;
-  const out = execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], {
+  const out = execFileSync(resolveSystem32Binary('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
     encoding: 'utf8',
     timeout: 5_000,
     windowsHide: true,
@@ -49,7 +56,7 @@ function resolveCurrentUserSidSync() {
  * the current user SID, SYSTEM (S-1-5-18), and Administrators (S-1-5-32-544).
  * Uses well-known SIDs so behavior is locale-independent on Windows.
  */
-export function hardenNtfsDaclSync(targetPath, { isDir = false, strict = true } = {}) {
+export function hardenNtfsDaclSync(targetPath, { isDir = false, strict = true, fresh = false } = {}) {
   if (process.platform !== 'win32') {
     return { ok: true, skipped: true, reason: 'NON_WIN32' };
   }
@@ -61,8 +68,23 @@ export function hardenNtfsDaclSync(targetPath, { isDir = false, strict = true } 
     }
     const sid = resolveCurrentUserSidSync();
     const inheritFlags = isDir ? '(OI)(CI)F' : 'F';
+    if (fresh) {
+      execFileSync(
+        resolveSystem32Binary('icacls.exe'),
+        [
+          absPath,
+          '/inheritance:r',
+          '/grant:r',
+          `*${sid}:${inheritFlags}`,
+          `*S-1-5-18:${inheritFlags}`,
+          `*S-1-5-32-544:${inheritFlags}`,
+        ],
+        { encoding: 'utf8', timeout: 10_000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      return { ok: true, skipped: false, path: absPath, sid };
+    }
     execFileSync(
-      'icacls.exe',
+      resolveSystem32Binary('icacls.exe'),
       [
         absPath,
         '/inheritance:r',
@@ -124,7 +146,7 @@ export function inspectNtfsDaclSync(targetPath) {
     return { ok: true, skipped: true, path: path.resolve(String(targetPath || '')), inheritedCount: 0, entries: [], raw: '' };
   }
   const absPath = path.resolve(String(targetPath || ''));
-  const raw = execFileSync('icacls.exe', [absPath], {
+  const raw = execFileSync(resolveSystem32Binary('icacls.exe'), [absPath], {
     encoding: 'utf8',
     timeout: 10_000,
     windowsHide: true,
@@ -385,7 +407,7 @@ export async function writeFileAtomicAclSafe(filePath, content, {
   }
 
   if (process.platform === 'win32' && mode === 0o600 && hardenWindowsAcl !== false) {
-    const aclRes = await hardenNtfsDacl(tmp, { isDir: false, strict: true });
+    const aclRes = await hardenNtfsDacl(tmp, { isDir: false, strict: true, fresh: true });
     if (!aclRes?.ok) {
       await fs.rm(tmp, { force: true }).catch(() => {});
       throw new Error(`NTFS_ACL_HARDEN_FAILED:${aclRes?.error || 'UNKNOWN'}`);
