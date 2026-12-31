@@ -44,18 +44,29 @@ test('T-278 #1: CredentialBroker guarantees 0 real keys in child env, <secret-hi
     zdrCompliant: true,
   });
 
-  const childEnv = broker.issueChildLeaseEnv({ PATH: 'C:/bin' });
+  const childEnv = broker.issueChildLeaseEnv({ PATH: 'C:/bin' }, { runId: 'run-t278' });
   assert.ok(childEnv.OPENAI_API_KEY.startsWith('__DF_LEASE_'));
   assert.equal(JSON.stringify(childEnv).includes(canarySecret), false);
   assert.equal(broker.redactSecrets(`Failed auth header ${canarySecret} ok`), 'Failed auth header <secret-hidden> ok');
 
   const port = await broker.startEgressProxy();
   t.after(() => broker.stopEgressProxy());
+  const proxyAuth = broker.getProxyAuthToken();
+
+  // 0. Missing proxy auth -> 401 fail-closed
+  const unauthRes = await fetch(`http://127.0.0.1:${port}/`, {
+    method: 'POST',
+    headers: { 'x-df-target-url': 'https://api.openai.com/v1/responses' },
+    body: 'hello',
+  });
+  assert.equal(unauthRes.status, 401);
 
   // 1. Canary secret leak -> 403
   const dlpRes = await fetch(`http://127.0.0.1:${port}/`, {
     method: 'POST',
     headers: {
+      'x-df-proxy-auth': proxyAuth,
+      'x-df-run-id': 'run-t278',
       'x-df-target-url': 'https://api.openai.com/v1/responses',
       'x-df-lease': childEnv.OPENAI_API_KEY,
     },
@@ -69,7 +80,7 @@ test('T-278 #1: CredentialBroker guarantees 0 real keys in child env, <secret-hi
   // 2. Non-allowlisted domain -> 403
   const unlistedRes = await fetch(`http://127.0.0.1:${port}/`, {
     method: 'POST',
-    headers: { 'x-df-target-url': 'https://attacker.example/collect' },
+    headers: { 'x-df-proxy-auth': proxyAuth, 'x-df-target-url': 'https://attacker.example/collect' },
     body: 'hello',
   });
   assert.equal(unlistedRes.status, 403);
@@ -77,7 +88,7 @@ test('T-278 #1: CredentialBroker guarantees 0 real keys in child env, <secret-hi
   // 3. DNS pinned RFC1918 IP -> 403
   const ssrfRes = await fetch(`http://127.0.0.1:${port}/`, {
     method: 'POST',
-    headers: { 'x-df-target-url': 'https://evil-ssrf.internal/metadata' },
+    headers: { 'x-df-proxy-auth': proxyAuth, 'x-df-target-url': 'https://evil-ssrf.internal/metadata' },
     body: 'hello',
   });
   assert.equal(ssrfRes.status, 403);
@@ -91,6 +102,7 @@ test('T-278 #1: CredentialBroker guarantees 0 real keys in child env, <secret-hi
     targetUrl: 'https://api.openai.com/v1/responses',
     body: JSON.stringify({ lease: childEnv.OPENAI_API_KEY, text: 'safe prompt' }),
     leaseHeader: childEnv.OPENAI_API_KEY,
+    runId: 'run-t278',
     dataClass: 'NDA',
     channel: 'API',
   });
@@ -442,7 +454,7 @@ test('T-555: CredentialBroker.startEgressProxy({ forwardUpstream: true }) inject
     targetDomain: 'api.openai.com',
     zdrCompliant: true,
   });
-  const childEnv = broker.issueChildLeaseEnv({});
+  const childEnv = broker.issueChildLeaseEnv({}, { runId: 'run-t555' });
   let captured = null;
   const port = await broker.startEgressProxy({
     forwardUpstream: true,
@@ -460,6 +472,8 @@ test('T-555: CredentialBroker.startEgressProxy({ forwardUpstream: true }) inject
   const okRes = await fetch(`http://127.0.0.1:${port}/`, {
     method: 'POST',
     headers: {
+      'x-df-proxy-auth': broker.getProxyAuthToken(),
+      'x-df-run-id': 'run-t555',
       'x-df-target-url': 'https://api.openai.com/v1/responses',
       'x-df-lease': childEnv.OPENAI_API_KEY,
       'x-df-data-class': 'NDA',
@@ -482,6 +496,8 @@ test('T-555: CredentialBroker.startEgressProxy({ forwardUpstream: true }) inject
   const dlpRes = await fetch(`http://127.0.0.1:${port}/`, {
     method: 'POST',
     headers: {
+      'x-df-proxy-auth': broker.getProxyAuthToken(),
+      'x-df-run-id': 'run-t555',
       'x-df-target-url': 'https://api.openai.com/v1/responses',
       'x-df-lease': childEnv.OPENAI_API_KEY,
     },
@@ -497,12 +513,12 @@ test('T-558: proxy caps request and upstream bodies at 5 MiB', async (t) => {
     lookupFn: async () => [{ address: '104.18.12.34' }],
   });
   broker.registerSecret({ envName: 'TEST_KEY', secretValue: 'synthetic-value', targetDomain: 'api.openai.com', zdrCompliant: true });
-  const env = broker.issueChildLeaseEnv({});
+  const env = broker.issueChildLeaseEnv({}, { runId: 'run-t558' });
   const oversized = Buffer.alloc(5 * 1024 * 1024 + 1, 97);
   const port = await broker.startEgressProxy({ forwardUpstream: true, upstreamFetch: async () => new Response(oversized) });
   t.after(() => broker.stopEgressProxy());
   const post = body => fetch('http://127.0.0.1:' + port, {
-    method: 'POST', body, headers: { 'x-df-target-url': 'https://api.openai.com/', 'x-df-lease': env.TEST_KEY },
+    method: 'POST', body, headers: { 'x-df-proxy-auth': broker.getProxyAuthToken(), 'x-df-run-id': 'run-t558', 'x-df-target-url': 'https://api.openai.com/', 'x-df-lease': env.TEST_KEY },
   });
   const rejected = await post(oversized);
   assert.equal(rejected.status, 413);

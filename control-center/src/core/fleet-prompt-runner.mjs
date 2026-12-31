@@ -193,8 +193,10 @@ export async function runFleetPrompt({
   }
   const breaker = bypassCircuitBreaker ? null : (circuitBreaker || getGlobalLlmCircuitBreaker());
   const nowStart = Date.now();
+  let startGeneration = null;
   if (breaker) {
     const gate = breaker.canExecute(runnerId, nowStart);
+    startGeneration = Number.isInteger(gate.generation) ? gate.generation : null;
     if (!gate.allowed) {
       return {
         ok: false,
@@ -234,7 +236,7 @@ export async function runFleetPrompt({
       latencyMs,
     };
   }
-  breaker?.recordSuccess(runnerId);
+  breaker?.recordSuccess(runnerId, startGeneration);
   return {
     ok: true,
     providerId: runnerId,

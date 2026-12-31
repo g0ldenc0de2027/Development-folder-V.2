@@ -33,18 +33,24 @@ function cleanGitEnv() {
   return env;
 }
 
-async function runGitRead(projectDir, args) {
+async function runGitRead(projectDir, args, { timeoutMs = 15000 } = {}) {
   try {
     const { stdout } = await execFileAsync('git', args, {
       cwd: projectDir,
       env: cleanGitEnv(),
       windowsHide: true,
-      timeout: 5000,
+      timeout: Math.max(1000, Number(timeoutMs) || 15000),
       maxBuffer: 4 * 1024 * 1024,
     });
     return { ok: true, stdout: String(stdout ?? '') };
   } catch (err) {
-    return { ok: false, stdout: '', error: String(err?.message || 'GIT_READ_FAILED') };
+    const isTimeout = Boolean(err?.killed || err?.code === 'ETIMEDOUT');
+    return {
+      ok: false,
+      stdout: '',
+      code: isTimeout ? 'GIT_TIMEOUT' : 'GIT_READ_FAILED',
+      error: String(err?.message || (isTimeout ? 'GIT_TIMEOUT' : 'GIT_READ_FAILED')),
+    };
   }
 }
 

@@ -34,10 +34,22 @@ export function createWalValve({
     }
   };
 
+  const initErrors = [];
+  let effectiveJournalMode = null;
+  let effectiveAutocheckpoint = null;
+
   const init = () => {
     if (db && typeof db.exec === 'function') {
-      try { db.exec('PRAGMA journal_mode = WAL;'); } catch {}
-      try { db.exec('PRAGMA wal_autocheckpoint = 0;'); } catch {}
+      try { db.exec('PRAGMA journal_mode = WAL;'); } catch (err) { initErrors.push(`journal_mode:${err?.message || 'err'}`); }
+      try { db.exec('PRAGMA wal_autocheckpoint = 0;'); } catch (err) { initErrors.push(`wal_autocheckpoint:${err?.message || 'err'}`); }
+      try {
+        const jm = db.prepare?.('PRAGMA journal_mode;')?.get?.();
+        effectiveJournalMode = jm ? String(Object.values(jm)[0] ?? '') : null;
+      } catch { /* ignore probe failure */ }
+      try {
+        const ac = db.prepare?.('PRAGMA wal_autocheckpoint;')?.get?.();
+        effectiveAutocheckpoint = ac ? Number(Object.values(ac)[0]) : null;
+      } catch { /* ignore probe failure */ }
     }
     const walBytes = inspectWalBytes();
     sizeAtLastFullBackfill = walBytes;
@@ -55,6 +67,9 @@ export function createWalValve({
     truncateCheckpoints,
     backpressureEvents,
     lastCheckpointMode,
+    effectiveJournalMode,
+    effectiveAutocheckpoint,
+    initErrors: [...initErrors],
   });
 
   function checkpoint(mode) {
