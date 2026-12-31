@@ -6,6 +6,7 @@
 
 ## Зона файлов
 
+- `config/pure-l1a-manifest.json`
 - `control-center/package.json`
 - `control-center/src/core/auto-calibrate-telemetry.mjs`
 - `control-center/src/core/cache-engine.mjs`
