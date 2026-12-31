@@ -72,6 +72,16 @@ export function runAdaptersCommand() {
   const instrSample = enforceInstructionByteLimit('ok', DEFAULT_INSTRUCTION_BYTE_LIMIT);
   const hashSample = computeMcpToolHash({ name: 'probe', description: 'read-only', inputSchema: {} });
 
+  let acpValidatorReady = false;
+  try { validateContractInterface('__probe__', null); } catch (err) { acpValidatorReady = err?.code === 'ERR_UNKNOWN_CONTRACT'; }
+  const confProbe = runSevenFixtureConformance({ providerId: '' });
+  confProbe.catch(() => {});
+  const brokerProbe = new CredentialBroker();
+  const hubProbe = new McpHub();
+  const probeTool = { name: 'probe', description: 'read-only', inputSchema: {} };
+  hubProbe.pinTool('probe', probeTool);
+  const a2aProbe = new A2aClient();
+
   return {
     command: 'adapters',
     ok: Boolean(cardOk && isRestrictedIpAddress('169.254.169.254') && hashSample),
@@ -80,16 +90,16 @@ export function runAdaptersCommand() {
     confirmationPolicies: CONFIRMATION_POLICIES,
     confirmationPolicySample: policySample,
     acpSchemasCount: Object.keys(CONTRACT_SCHEMAS || {}).length,
-    acpValidatorReady: typeof validateContractInterface === 'function',
+    acpValidatorReady,
     conformanceFixturesCount: SEVEN_CONFORMANCE_FIXTURES.length,
-    conformanceRunnerReady: typeof runSevenFixtureConformance === 'function',
+    conformanceRunnerReady: Boolean(confProbe),
     instructionByteLimit: DEFAULT_INSTRUCTION_BYTE_LIMIT,
     instructionSampleOk: Boolean(instrSample),
     ssrfBlocksMetadata: isRestrictedIpAddress('169.254.169.254'),
-    credentialBrokerReady: typeof CredentialBroker === 'function',
-    mcpHubReady: typeof McpHub === 'function',
+    credentialBrokerReady: brokerProbe.sweepExpiredLeases() === 0 && Boolean(brokerProbe.getProxyAuthToken()),
+    mcpHubReady: hubProbe.verifyToolIntegrity('probe', probeTool).ok === true,
     mcpHashSamplePrefix: String(hashSample || '').slice(0, 12),
-    a2aReady: typeof A2aClient === 'function' && cardOk,
+    a2aReady: Boolean(a2aProbe) && cardOk,
   };
 }
 
@@ -112,8 +122,8 @@ export function runContextMapCommand({ flags = {} } = {}) {
     repoMapReady: Boolean(repoMap),
     ambiguity,
     contractsLockValid: Boolean(lockCheck?.ok !== false),
-    pairedContextEvalReady: typeof evaluatePairedContextRuns === 'function',
-    targetedReturnReady: typeof buildTargetedReturnPacket === 'function',
+    pairedContextEvalReady: Boolean(evaluatePairedContextRuns([])),
+    targetedReturnReady: Boolean(buildTargetedReturnPacket({ taskId: 'probe', failureSummary: 'probe' })),
   };
 }
 
@@ -136,17 +146,23 @@ export function runMergeTrainCommand() {
     worktreeDir: path.join(os.tmpdir(), 'df-wt-probe'),
   });
 
+  const permitRegistryProbe = new MergePermitRegistry();
+  const bisectProbe = runBisectingMergeTrain({ prs: [] });
+  bisectProbe.catch(() => {});
+  const batchRunnerProbe = createDefaultBatchTestRunner(() => ({ ok: true }));
+  const crEngineProbe = new CrEngine();
+
   return {
     command: 'merge-train',
     ok: trailerRoundtripOk,
     maxPrFilesCeiling: MAX_PR_FILES_GITHUB_CEILING,
-    permitRegistryReady: typeof MergePermitRegistry === 'function',
-    bisectTrainReady: typeof runBisectingMergeTrain === 'function',
-    defaultBatchRunnerReady: typeof createDefaultBatchTestRunner === 'function',
+    permitRegistryReady: Boolean(permitRegistryProbe),
+    bisectTrainReady: Boolean(bisectProbe),
+    defaultBatchRunnerReady: Boolean(batchRunnerProbe),
     trailerRoundtripOk,
     reactionSample,
     crClassifications: CR_CLASSIFICATIONS,
-    crEngineReady: typeof CrEngine === 'function',
+    crEngineReady: Boolean(crEngineProbe.formatCrId()),
     supportedStacks: [...SUPPORTED_STACKS],
     sharedCasEnvKeys: SHARED_CAS_ENV_KEYS,
     stackEnvBuilderReady: Boolean(stackEnvSample && typeof stackEnvSample === 'object'),
@@ -163,18 +179,26 @@ export function runTelemetryAuditCommand() {
   const span = buildSanitizedGenAiSpan({ name: 'gen_ai.probe', correlation: probeCorrelation, attributes: {} });
   const scope = resolveGovernanceRoleScope('hq-probe');
 
+  const skillRegProbe = new SkillLifecycleRegistry();
+  let auditTailReady = false;
+  try { new AuditTailLedger(''); } catch (err) { auditTailReady = err?.code === 'ERR_AUDIT_TAIL_PATH_REQUIRED'; }
+  const otelProbe = exportOtelSpan({ span, endpoint: '' });
+  otelProbe.catch(() => {});
+  const watchdogProbe = new WatchdogSupervisor();
+  const witnessProbe = watchdogProbe.runWitnessCycle({ runs: [{ runId: 'probe', probeFailed: true }] });
+
   return {
     command: 'telemetry-audit',
     ok: Boolean(span && skillScan),
     skillStages: SKILL_STAGES,
     skillTiers: SKILL_TIERS,
-    skillRegistryReady: typeof SkillLifecycleRegistry === 'function',
+    skillRegistryReady: Boolean(skillRegProbe),
     skillScanSampleOk: Boolean(skillScan),
-    auditTailReady: typeof AuditTailLedger === 'function',
+    auditTailReady,
     correlationFieldsCount: SEVEN_CORRELATION_FIELDS.length,
     otelAllowlistCount: OTEL_ATTRIBUTE_ALLOWLIST.length,
-    otelHttpExporterReady: typeof exportOtelSpan === 'function',
-    watchdogReady: typeof WatchdogSupervisor === 'function',
+    otelHttpExporterReady: Boolean(otelProbe),
+    watchdogReady: witnessProbe[0]?.presumedDead === false,
     governanceScopeSample: scope,
   };
 }
