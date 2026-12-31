@@ -41,6 +41,7 @@ import {
   writeSetsOverlap,
   parseJsonArrayStrict,
   addSecondsIso,
+  queryEventsPage,
 } from './state-machine-helpers.mjs';
 export {
   computeCurrentBootId,
@@ -75,17 +76,8 @@ export class ArbiterLedger {
     return verifyHashChain(this.db);
   }
 
-  listEvents({ limit = 50, taskId = null } = {}) {
-    const safeLimit = Math.max(1, Math.min(1000, Number(limit) || 50));
-    if (taskId) {
-      return this.db
-        .prepare('SELECT * FROM events WHERE task_id = ? ORDER BY seq DESC LIMIT ?')
-        .all(taskId, safeLimit);
-    }
-    return this.db
-      .prepare('SELECT * FROM events ORDER BY seq DESC LIMIT ?')
-      .all(safeLimit);
-  }
+  listEventsPage(opts = {}) { return queryEventsPage(this.db, opts); }
+  listEvents(opts = {}) { return queryEventsPage(this.db, opts).items; }
 
   getStats(filters = {}) {
     return getModelTelemetryStats(this.db, filters);

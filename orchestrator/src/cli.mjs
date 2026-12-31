@@ -197,17 +197,24 @@ export function runCli(argv = process.argv.slice(2)) {
         };
       }
       case 'events': {
-        const events = ledger.listEvents({
+        const page = ledger.listEventsPage({
           limit: flags.limit ? Number(flags.limit) : 50,
-          taskId: flags['task-id'] || null
+          taskId: flags['task-id'] || null,
+          runId: flags['run-id'] || null,
+          eventType: flags['event-type'] || null,
+          correlationId: flags['correlation-id'] || null,
+          beforeSeq: flags['before-seq'] !== undefined ? Number(flags['before-seq']) : null,
+          afterSeq: flags['after-seq'] !== undefined ? Number(flags['after-seq']) : null,
         });
         return {
           exitCode: 0,
           data: {
             command: 'events',
             dbPath: ledger.dbPath,
-            count: events.length,
-            events
+            count: page.items.length,
+            hasMore: page.hasMore,
+            nextBeforeSeq: page.nextBeforeSeq,
+            events: page.items,
           }
         };
       }

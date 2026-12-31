@@ -453,7 +453,7 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
       <div class="sub-box u-row-row">
         ${renderRadialGaugeSvg(selQuota, 42)}
         <div class="u-flex-1">
-          <div><strong>Остаток квоты модели: ${selQuota !== null && selQuota !== undefined ? `${selQuota}%` : '—'}</strong></div>
+          <div><strong>Остаток квоты модели: ${selQuota !== null && selQuota !== undefined ? `${esc(String(selQuota))}%` : '—'}</strong></div>
           <div class="section-sub">${credits ? `План ${esc(credits.planName)} · Prompt ${fmtNum(credits.availablePromptCredits)} / Flow ${fmtNum(credits.availableFlowCredits)}` : esc(p.source)}</div>
           ${selectedModelObj?.quotaInfo?.resetTime ? `<div class="section-sub">Сброс: ${fmtResetCountdown(selectedModelObj.quotaInfo.resetTime)}</div>` : ''}
         </div>
@@ -467,8 +467,8 @@ function renderProviderCard(p, state, { isExtended = false } = {}) {
       <div class="sub-box u-row-row">
         ${renderRadialGaugeSvg(rem, 42)}
         <div class="u-flex-1">
-          <div><strong>Окно Codex: ${rl ? `${rem}% свободно (${rl.usedPercent}% исп.)` : 'нет данных'}</strong></div>
-          <div class="section-sub">${rl?.resetsAtIso ? `Сброс ${fmtResetCountdown(rl.resetsAtIso)} · ` : ''}Контекст ${selectedModelObj?.contextWindow ? fmtCompact(selectedModelObj.contextWindow) : 'до 500K'}</div>
+          <div><strong>Окно Codex: ${rl ? `${esc(String(rem))}% свободно (${esc(String(rl.usedPercent))}% исп.)` : 'нет данных'}</strong></div>
+          <div class="section-sub">${rl?.resetsAtIso ? `Сброс ${esc(String(fmtResetCountdown(rl.resetsAtIso)))} · ` : ''}Контекст ${selectedModelObj?.contextWindow ? fmtCompact(selectedModelObj.contextWindow) : 'до 500K'}</div>
           <div class="section-sub">Токены: сегодня <strong>${fmtCompact(wToday)}</strong> · 30д <strong>${fmtCompact(wMonth)}</strong></div>
         </div>
       </div>`;
@@ -1398,11 +1398,11 @@ registerView({
                       <td class="mono section-sub">${fmtCompact(w.inputTokens)} / ${fmtCompact(w.cachedInputTokens)} / ${fmtCompact(w.outputTokens)} / ${fmtCompact(w.reasoningOutputTokens)}</td>
                       <td class="mono"><strong>${fmtCompact(m.sortTokens)}</strong></td>
                       <td class="mono section-sub">
-                        ${m.rate.inputPer1M} / ${m.rate.cachedInputPer1M} / ${m.rate.outputPer1M}
+                        ${esc(String(m.rate.inputPer1M))} / ${esc(String(m.rate.cachedInputPer1M))} / ${esc(String(m.rate.outputPer1M))}
                         <div><span class="pill">${m.rate.billingMode === 'api_payg' ? 'API' : 'Подписка'}</span></div>
                       </td>
-                      <td class="mono">${fmtUsd(m.sortCost)} <span class="section-sub u-ok">(${fmtUsd(w.cacheSavingsUsd)})</span>${m.rate?.rateSource === 'unconfigured' ? '<div><span class="pill pill-warn">Тариф не задан</span></div>' : ''}</td>
-                      <td><button class="btn btn-sm" data-action="edit-price" data-ratekey="${esc(rateKey)}" data-in="${m.rate.inputPer1M}" data-cached="${m.rate.cachedInputPer1M}" data-out="${m.rate.outputPer1M}" data-mode="${esc(m.rate.billingMode)}">Тариф</button></td>
+                      <td class="mono">${fmtUsd(m.sortCost)} <span class="section-sub u-ok">(${fmtUsd(w.cacheSavingsUsd)})</span>${m.rate?.rateSource === 'unconfigured' ? '<div><span class="pill pill-warn">Тариф не задан</span></div>' : (m.rate?.rateSource === 'provider_fallback' ? '<div><span class="pill pill-warn">Тариф: fallback</span></div>' : '')}</td>
+                      <td><button class="btn btn-sm" data-action="edit-price" data-ratekey="${esc(rateKey)}" data-in="${esc(String(m.rate.inputPer1M))}" data-cached="${esc(String(m.rate.cachedInputPer1M))}" data-out="${esc(String(m.rate.outputPer1M))}" data-mode="${esc(m.rate.billingMode)}">Тариф</button></td>
                     </tr>`;
                 }).join('')}
               </tbody>
