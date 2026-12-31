@@ -332,6 +332,115 @@ switch ($commandKey) {
             if (-not $nodeRuntimeOk) { $allOk = $false }
         }
 
+        if (Test-Path -LiteralPath (Join-Path $ctx.ProjectRoot 'control-center') -PathType Container) {
+            $pluginDir = if (-not [string]::IsNullOrWhiteSpace($env:DF_DOCTOR_PLUGIN_DIR)) {
+                $env:DF_DOCTOR_PLUGIN_DIR
+            } else {
+                $userProfile = if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) { $env:USERPROFILE } else { [Environment]::GetFolderPath('UserProfile') }
+                Join-Path (Join-Path (Join-Path (Join-Path $userProfile '.gemini') 'config') 'plugins') 'df-control-center'
+            }
+            $manifestPath = Join-Path $pluginDir 'install-manifest.json'
+            if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+                $checks.pluginSync = [ordered]@{
+                    pass            = $true
+                    status          = 'not_installed'
+                    installedCommit = $null
+                    driftCommits    = 0
+                }
+            } else {
+                try {
+                    $manifest = [IO.File]::ReadAllText($manifestPath, $utf8) | ConvertFrom-Json
+                    $instCommit = if ($manifest.PSObject.Properties['sourceCommit']) { [string]$manifest.sourceCommit } else { '' }
+                    $instState = if ($manifest.PSObject.Properties['sourceState']) { [string]$manifest.sourceState } else { '' }
+                    $commitValid = ($instCommit -cmatch '^(?:[0-9a-f]{40}|[0-9a-f]{64})$')
+                    $driftCommits = -1
+                    if ($commitValid) {
+                        $revRes = Invoke-CleanGit -WorkingDirectory $ctx.ProjectRoot -Arguments @('rev-list', '--count', "${instCommit}...HEAD", '--', 'control-center')
+                        if ($revRes.ExitCode -eq 0) {
+                            $parsedCount = 0
+                            if ([int]::TryParse($revRes.StdOut.Trim(), [ref]$parsedCount)) {
+                                $driftCommits = $parsedCount
+                            }
+                        }
+                    }
+                    if ($commitValid -and $driftCommits -eq 0 -and $instState -ceq 'clean') {
+                        $checks.pluginSync = [ordered]@{
+                            pass            = $true
+                            status          = 'synced'
+                            installedCommit = $instCommit
+                            sourceState     = $instState
+                            driftCommits    = 0
+                        }
+                    } else {
+                        $checks.pluginSync = [ordered]@{
+                            pass            = (-not $release)
+                            status          = 'drifted'
+                            installedCommit = if ($instCommit) { $instCommit } else { $null }
+                            sourceState     = if ($instState) { $instState } else { $null }
+                            driftCommits    = $driftCommits
+                            remediation     = 'pwsh -NoProfile -File scripts/install-control-center.ps1 -Force -StopRunningServer'
+                        }
+                    }
+                } catch {
+                    $checks.pluginSync = [ordered]@{
+                        pass            = (-not $release)
+                        status          = 'drifted'
+                        installedCommit = $null
+                        driftCommits    = -1
+                        error           = $_.Exception.Message
+                        remediation     = 'pwsh -NoProfile -File scripts/install-control-center.ps1 -Force -StopRunningServer'
+                    }
+                }
+                if (-not $checks.pluginSync.pass) { $allOk = $false }
+            }
+        }
+
+        $acDir = if (-not [string]::IsNullOrWhiteSpace($env:DF_DOCTOR_AC_DIR)) {
+            $env:DF_DOCTOR_AC_DIR
+        } elseif (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            Join-Path $env:LOCALAPPDATA 'auto-calibrate'
+        } else {
+            ''
+        }
+        if ([string]::IsNullOrWhiteSpace($acDir) -or -not (Test-Path -LiteralPath $acDir -PathType Container)) {
+            $checks.autoCalibrate = [ordered]@{
+                pass         = $true
+                status       = 'not_installed'
+                pendingCount = 0
+            }
+        } else {
+            $pendingFile = Join-Path $acDir 'pending.jsonl'
+            try {
+                $pendingCount = 0
+                if (Test-Path -LiteralPath $pendingFile -PathType Leaf) {
+                    $pendingLines = [IO.File]::ReadAllLines($pendingFile, $utf8)
+                    $pendingCount = @($pendingLines | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count
+                }
+                if ($pendingCount -gt 0) {
+                    $checks.autoCalibrate = [ordered]@{
+                        pass         = $true
+                        status       = 'pending'
+                        pendingCount = $pendingCount
+                        remediation  = 'ac.cmd doctor && ac.cmd eval'
+                    }
+                } else {
+                    $checks.autoCalibrate = [ordered]@{
+                        pass         = $true
+                        status       = 'clean'
+                        pendingCount = 0
+                    }
+                }
+            } catch {
+                $checks.autoCalibrate = [ordered]@{
+                    pass         = $true
+                    status       = 'pending'
+                    pendingCount = -1
+                    error        = $_.Exception.Message
+                    remediation  = 'ac.cmd doctor && ac.cmd eval'
+                }
+            }
+        }
+
         try {
             Import-Module (Join-Path $PSScriptRoot 'lib/TemplateFeedback.psm1') -Force
             $checks.templateFeedback = Get-DfTemplateDoctorSummary -ProjectRoot $ctx.ProjectRoot

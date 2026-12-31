@@ -54,6 +54,12 @@ if pwsh -NoLogo -NoProfile -File "$gate_root/scripts/verify-git-identity.ps1" -R
         echo "PRE-COMMIT-SECRET-SCAN=BLOCKED" >&2
         exit 1
     fi
+    if [ -f "$gate_root/scripts/verify-staged-shift-left.mjs" ] && command -v node >/dev/null 2>&1; then
+        if ! node "$gate_root/scripts/verify-staged-shift-left.mjs" --repo-root "$repo_root"; then
+            echo "PRE-COMMIT-SHIFT-LEFT=BLOCKED" >&2
+            exit 1
+        fi
+    fi
     exit 0
 else
     verify_status=$?

@@ -881,7 +881,7 @@ try {
             Write-Output ("QUALITY-GATE: running ARBITER orchestrator node tests ({0} files)" -f $orchTests.Count)
             Push-Location (Join-Path $repoRoot 'orchestrator')
             try {
-                Invoke-NativeChecked -Executable $nodeCmd.Source -Arguments (@('--disable-warning=ExperimentalWarning', '--test') + $orchTests) -Label 'ARBITER orchestrator node tests'
+                Invoke-NativeChecked -Executable $nodeCmd.Source -Arguments (@('--disable-warning=ExperimentalWarning', '--test', '--test-timeout=60000') + $orchTests) -Label 'ARBITER orchestrator node tests'
             } finally {
                 Pop-Location
             }
@@ -892,7 +892,7 @@ try {
             Write-Output ("QUALITY-GATE: running Desktop shell node tests ({0} files)" -f $desktopTests.Count)
             Push-Location (Join-Path $repoRoot 'desktop')
             try {
-                Invoke-NativeChecked -Executable $nodeCmd.Source -Arguments (@('--test') + $desktopTests) -Label 'Desktop shell node tests'
+                Invoke-NativeChecked -Executable $nodeCmd.Source -Arguments (@('--test', '--test-timeout=60000') + $desktopTests) -Label 'Desktop shell node tests'
             } finally {
                 Pop-Location
             }

@@ -11,6 +11,7 @@
  *  Wire 5: Ratchet baseline (ZERO control-center/src or control-center-tools entries allowed).
  *  Wire 6: MCP tool <-> capabilities.json & UI/CLI parity (explicit modelOnlyTools opt-out).
  *  Wire 7: Strict non-growing ratchet ceiling (baseline.maxAllowedUnwired).
+ *  Wire 8: Semantic export-call wiring (no zero-call core/ modules or dead/typeof-only imports).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -69,6 +70,31 @@ function stripComments(src) {
   return String(src || '')
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+}
+
+function stripImportAndTypeofLines(src) {
+  return stripComments(src)
+    .replace(/^\s*import\s+['"][^'"]+['"]\s*;?\s*$/gm, '')
+    .replace(/^\s*(?:import|export)\s+(?:type\s+)?[^;]*?\bfrom\s+['"][^'"]+['"]\s*;?/gm, '')
+    .replace(/typeof\s+[A-Za-z0-9_$.]+\s*[!=]==?\s*['"]function['"]/g, 'false')
+    .replace(/['"]function['"]\s*[!=]==?\s*typeof\s+[A-Za-z0-9_$.]+/g, 'false');
+}
+
+function extractExportedSymbols(src) {
+  const raw = stripComments(src);
+  const syms = new Set();
+  for (const m of raw.matchAll(/^export\s+(?:async\s+)?function\s+([A-Za-z0-9_]+)/gm)) syms.add(m[1]);
+  for (const m of raw.matchAll(/^export\s+(?:const|let|var|class)\s+([A-Za-z0-9_]+)/gm)) syms.add(m[1]);
+  for (const m of raw.matchAll(/^export\s*\{([^}]+)\}/gm)) {
+    for (const part of m[1].split(',')) {
+      const clean = part.trim().replace(/^type\s+/, '');
+      if (!clean) continue;
+      const asParts = clean.split(/\s+as\s+/);
+      const name = (asParts[1] || asParts[0]).trim();
+      if (name && name !== 'default') syms.add(name);
+    }
+  }
+  return [...syms];
 }
 
 function resolveImportGraph(entryFiles) {
@@ -345,6 +371,73 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
     items.push({ id: 'installer:missing-cc-src', subsystem: 'installer', kind: 'installer', status: 'unwired' });
   }
 
+  // Wire 8: Semantic export-call wiring (catches import-only & typeof-only theatre wiring)
+  const semanticFiles = [
+    ...ccAll.filter((f) => ccReach.has(f)),
+    ...walkFiles(path.join(ccRoot, 'scripts'), ['.mjs']),
+    ...deskAll.filter((f) => deskReach.has(f)),
+  ];
+  const strippedSemanticMap = new Map();
+  for (const f of semanticFiles) {
+    strippedSemanticMap.set(f, stripImportAndTypeofLines(fs.readFileSync(f, 'utf8')));
+  }
+  const ccCoreDir = path.join(ccRoot, 'src', 'core');
+  let semanticUnwired = 0;
+  for (const cf of ccAll) {
+    if (!ccReach.has(cf)) continue;
+    if (!cf.startsWith(ccCoreDir + path.sep)) continue;
+    const syms = extractExportedSymbols(fs.readFileSync(cf, 'utf8'));
+    if (syms.length === 0) continue;
+    let anyCalled = false;
+    for (const sym of syms) {
+      const re = new RegExp(`\\b${escapeRegex(sym)}\\b`);
+      for (const [otherFile, txt] of strippedSemanticMap) {
+        if (otherFile === cf) continue;
+        if (re.test(txt)) {
+          anyCalled = true;
+          break;
+        }
+      }
+      if (anyCalled) break;
+    }
+    if (!anyCalled) {
+      semanticUnwired += 1;
+      items.push({
+        id: `semantic-unwired:${relPosix(repoRoot, cf)}`,
+        subsystem: 'control-center',
+        kind: 'semantic_wiring',
+        status: 'unwired',
+      });
+    }
+  }
+  const ccServerDir = path.join(ccRoot, 'src', 'server');
+  const ccModulesDir = path.join(ccRoot, 'src', 'modules');
+  for (const cf of ccAll) {
+    if (!ccReach.has(cf)) continue;
+    if (!cf.startsWith(ccServerDir + path.sep) && !cf.startsWith(ccModulesDir + path.sep)) continue;
+    const raw = stripComments(fs.readFileSync(cf, 'utf8'));
+    const body = strippedSemanticMap.get(cf) ?? stripImportAndTypeofLines(raw);
+    for (const m of raw.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"](?:[^'"]*\/)?core\/[^'"]+['"]/g)) {
+      for (const part of m[1].split(',')) {
+        const clean = part.trim();
+        if (!clean) continue;
+        const asParts = clean.split(/\s+as\s+/);
+        const localName = (asParts[1] || asParts[0]).trim();
+        if (!localName) continue;
+        const re = new RegExp(`\\b${escapeRegex(localName)}\\b`);
+        if (!re.test(body)) {
+          semanticUnwired += 1;
+          items.push({
+            id: `dead-import:${relPosix(repoRoot, cf)}:${localName}`,
+            subsystem: 'control-center',
+            kind: 'semantic_wiring',
+            status: 'unwired',
+          });
+        }
+      }
+    }
+  }
+
   // Wire 5 & Wire 7: Ratchet baseline (ZERO control-center/src or control-center-tools allowed + strict maxAllowedUnwired ceiling!)
   const baseline = baselinePath ? readJsonSafe(baselinePath, null) : { allowedUnwired: [], maxAllowedUnwired: 0 };
   const allowedRaw = Array.isArray(baseline?.allowedUnwired) ? baseline.allowedUnwired : [];
@@ -357,6 +450,8 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
     || id.startsWith('tool-undocumented:')
     || id.startsWith('ui-action:')
     || id.startsWith('ui-view-missing:')
+    || id.startsWith('semantic-unwired:')
+    || id.startsWith('dead-import:')
   );
   const forbiddenBaselineEntries = allowedList.filter(isForbiddenBaselineId);
   const allowedSet = new Set(allowedList.filter((id) => !isForbiddenBaselineId(id)));
@@ -402,6 +497,7 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
       deadUiActions: deadUiActions.length,
       missingViews: missingViews.length,
       unwiredTools,
+      semanticUnwired,
       installerShipsSrc,
     },
     bySubsystem,
@@ -424,7 +520,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
     console.log(JSON.stringify(report, null, 2));
   } else {
     const tag = report.status === 'pass' ? 'PASS' : 'FAIL';
-    console.log(`NO-SHELFWARE=${tag} (mode=${opts.mode}; scanned=${report.totals.scanned}; live=${report.totals.live}; sleeping=${report.totals.sleeping}; unwired=${report.totals.unwired}; deadUiActions=${report.totals.deadUiActions}; unwiredTools=${report.totals.unwiredTools}; ratchetSuggestions=${report.ratchetSuggestions.length})`);
+    console.log(`NO-SHELFWARE=${tag} (mode=${opts.mode}; scanned=${report.totals.scanned}; live=${report.totals.live}; sleeping=${report.totals.sleeping}; unwired=${report.totals.unwired}; deadUiActions=${report.totals.deadUiActions}; unwiredTools=${report.totals.unwiredTools}; semanticUnwired=${report.totals.semanticUnwired}; ratchetSuggestions=${report.ratchetSuggestions.length})`);
     for (const r of report.regressions.slice(0, 20)) {
       const label = r.kind === 'ui_action'
         ? 'DEAD_UI_ACTION_DETECTED'

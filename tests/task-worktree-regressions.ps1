@@ -761,11 +761,11 @@ if (-not $StagedOnly -or -not $Quiet -or $RepositoryRoot -ne (Get-Location).Path
                 Invoke-Git $admin @('config','core.hooksPath',$previousHookPath) | Out-Null
             }
 
-            Write-Text (Join-Path $testTree 'README.md') ('real commit -a content' + [Environment]::NewLine)
+            Write-Text (Join-Path $testTree 'README.md') ("real commit -a content`n")
             $autoStage = Invoke-NativeProcess $git @('-C',$testTree,'commit','-a','-m','test: real commit-a hook') -HookProcess
             if ($autoStage.ExitCode -ne 0) { throw ('REAL_COMMIT_A_HOOK_FAILED:' + $autoStage.Output + $autoStage.Error) }
 
-            Write-Text (Join-Path $testTree 'README.md') ('real pathspec content' + [Environment]::NewLine)
+            Write-Text (Join-Path $testTree 'README.md') ("real pathspec content`n")
             $pathspec = Invoke-NativeProcess $git @('-C',$testTree,'commit','-m','test: real pathspec hook','--','README.md') -HookProcess
             if ($pathspec.ExitCode -ne 0) { throw ('REAL_PATHSPEC_HOOK_FAILED:' + $pathspec.Output + $pathspec.Error) }
 
@@ -794,7 +794,7 @@ if (-not $StagedOnly -or -not $Quiet -or $RepositoryRoot -ne (Get-Location).Path
             $beforeRepairHead = Invoke-Git $testTree @('rev-parse','HEAD')
             Invoke-Git $testTree @('config','--worktree','user.name','Wrong Fixture') | Out-Null
             Invoke-Git $testTree @('config','--worktree','user.email','wrong@example.invalid') | Out-Null
-            Write-Text (Join-Path $testTree 'README.md') ('identity repair fixture' + [Environment]::NewLine)
+            Write-Text (Join-Path $testTree 'README.md') ("identity repair fixture`n")
             Invoke-Git $testTree @('add','README.md') | Out-Null
             $repair = Invoke-NativeProcess $git @('-C',$testTree,'commit','-m','test: real identity repair hook') -HookProcess
             $repairText = [string]::Join([Environment]::NewLine,@($repair.Output,$repair.Error))
