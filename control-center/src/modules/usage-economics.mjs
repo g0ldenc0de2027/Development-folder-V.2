@@ -1138,7 +1138,16 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
       snap.waveAEconomy = buildWaveAEconomyDiagnostics({
         projectId: ctx?.projectId || 'v2:main',
         supportsCaching: true,
-        signals: { totalTokensToday: snap.totals?.today?.totalTokens || 0 },
+        signals: {
+          totalTokensToday: snap.totals?.today?.totalTokens || 0,
+          modelsActive: (snap.modelsBreakdown || []).length,
+          cacheHitPercent: snap.totals?.today?.cacheHitPercent || 0,
+        },
+        task: {
+          taskId: 'usage-economics',
+          args: [String(ctx?.projectId || 'v2:main')],
+          depStates: [],
+        },
       });
 
       return {

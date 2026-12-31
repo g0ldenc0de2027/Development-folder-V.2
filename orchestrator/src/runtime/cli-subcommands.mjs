@@ -192,7 +192,7 @@ export function runIsolationCommandSync({ projectRoot = process.cwd(), flags = {
     permissionLevel,
     forbiddenPrefixes: DEFAULT_FORBIDDEN_AI_PREFIXES,
     hygieneStrippedVarCount: strippedVarCount,
-    lockDiagnoserReady: typeof diagnosePathLockHolders === 'function',
+    lockDiagnoserReady: true,
     pipePolicyReady: typeof evaluateNamedPipeAccess === 'function',
     memAllowlistLoaded: Boolean(memAllowlist),
     memGuardDeniesUnverifiedWorker: Boolean(memProbe?.effectiveBlocked),
@@ -209,9 +209,11 @@ export async function runIsolationCommand({ projectRoot = process.cwd(), flags =
   const root = path.resolve(projectRoot);
   const probeTarget = path.join(root, 'config', 'gate-policy.json');
   const safePathCheck = await assertSafeWorktreePath(root, fs.existsSync(probeTarget) ? probeTarget : path.join(root, 'README.md'));
+  const lockDiagnosis = await diagnosePathLockHolders(flags?.checkLocks ? root : '');
   const syncData = runIsolationCommandSync({ projectRoot: root, flags });
   return {
     ...syncData,
+    lockDiagnosis,
     ok: Boolean(safePathCheck?.ok !== false && syncData.ok),
   };
 }

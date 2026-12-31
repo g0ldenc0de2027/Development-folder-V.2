@@ -97,6 +97,11 @@ const CONFIRMED_ACTIONS_BY_TOOL = Object.freeze({
   app_self_hosted_runner_action: Object.freeze(['drain']),
 });
 
+export function getToolConfirmedActions(toolName) {
+  const key = normalizeToolName(toolName);
+  return CONFIRMED_ACTIONS_BY_TOOL[key] || [];
+}
+
 export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
   // Always mutating + confirmed
   app_rebuild_panel: () => 'confirmed-write',

@@ -42,7 +42,7 @@ const SUPPORTED_ACTIONS = [
   'list', 'get', 'stats', 'kb_check', 'preview_kb_promotion',
   'add_finding', 'record_fast_fix', 'import_audit_findings',
   'run_ai_inspection', 'update_status', 'record_fix_outcome',
-  'save_to_local_kb', 'auto_promote_local_kb', 'promote_to_shared_kb', 'approve_l3_gate',
+  'save_to_local_kb', 'auto_promote_local_kb', 'promote_to_shared_kb', 'reconcile_shared_kb', 'approve_l3_gate',
   'audit_shelfware', 'seed_shelfware_findings', 'run_nightly_audit',
 ];
 
@@ -812,60 +812,66 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
             const item = withStore(roots, (j) => j.getById(args?.id || ''));
             if (!item) return recoverable('IMPROVEMENT_NOT_FOUND', 'Запись не найдена.');
             if (!roots?.v2Root) return recoverable('V2_ROOT_NOT_CONFIGURED', 'Корень проекта (v2Root) не настроен.');
-            const inboxDir = path.join(roots.v2Root, 'knowledge', 'inbox');
+            const inboxDir = path.join(roots.v2Root, 'data', 'knowledge', 'inbox');
             assertNoSymlink(inboxDir);
             await fs.mkdir(inboxDir, { recursive: true });
             assertNoSymlink(inboxDir);
             const safeSlug = item.id.toLowerCase().replace(/[^a-z0-9-]/g, '-');
-            const outFile = path.join(inboxDir, `${safeSlug}.md`);
+            const draftId = `imp-${safeSlug}`;
+            const outFile = path.join(inboxDir, `${draftId}.json`);
             assertNoSymlink(outFile);
-            const md = [
-              `# ${redactSecrets(item.title)}`,
-              '',
-              `- ID: \`${item.id}\``,
-              `- Проект: \`${redactSecrets(item.projectId)}\``,
-              `- Категория: \`${item.category}\` | Приоритет: \`${item.severity}\` | Автономия: \`${item.autonomyLevel}\``,
-              `- Статус: \`${item.status}\` | Повторы: \`×${item.repeatCount}\``,
-              item.guardTest ? `- Защитный тест: \`${redactSecrets(item.guardTest)}\`` : '',
-              item.afterMetric ? `- Метрика после: ${redactSecrets(item.afterMetric)}` : '',
-              '',
-              '## Описание',
-              redactSecrets(item.description),
-              item.verdict?.summary ? `\n## Вердикт ИИ-инспекторов\n${redactSecrets(item.verdict.summary)}` : '',
-              '',
-            ].filter((l, i, arr) => !(l === '' && arr[i - 1] === '')).join('\n');
-            const tmp = `${outFile}.${process.pid}.tmp`;
-            assertNoSymlink(tmp);
-            let prevMd = null;
+            const draftDoc = {
+              schemaVersion: 2,
+              draftId,
+              id: draftId,
+              title: redactSecrets(normalizeTextField(item.title, 240)),
+              scope: 'local',
+              author: 'df-control-center',
+              createdAt: new Date().toISOString(),
+              status: 'draft',
+              source: 'df-improvement-journal',
+              sourceItemId: item.id,
+              projectId: redactSecrets(item.projectId),
+              category: item.category,
+              severity: item.severity,
+              autonomyLevel: item.autonomyLevel,
+              repeatCount: item.repeatCount,
+              guardTest: redactSecrets(item.guardTest || ''),
+              afterMetric: redactSecrets(item.afterMetric || ''),
+              summary: redactSecrets(normalizeTextField(item.description, 1500)),
+              text: [
+                redactSecrets(item.description),
+                item.guardTest ? `Guard: ${redactSecrets(item.guardTest)}` : '',
+                item.afterMetric ? `Metric: ${redactSecrets(item.afterMetric)}` : '',
+                item.verdict?.summary ? `Verdict: ${redactSecrets(item.verdict.summary)}` : '',
+              ].filter(Boolean).join('\n'),
+              tags: [item.category, item.severity.toLowerCase(), 'improvement-journal'],
+            };
+            let prevRaw = null;
             try {
-              prevMd = await fs.readFile(outFile, 'utf8');
+              prevRaw = await fs.readFile(outFile, 'utf8');
             } catch (readErr) {
               if (readErr?.code !== 'ENOENT') throw readErr;
             }
-            const relRef = `knowledge/inbox/${safeSlug}.md`;
+            const relRef = `data/knowledge/inbox/${draftId}.json`;
             let saved;
             try {
-              await fs.writeFile(tmp, md, 'utf8');
-              await renameWithRetry(tmp, outFile);
+              await writeJsonAtomic(outFile, draftDoc);
               saved = withStore(roots, (j) => ({
                 item: j.updateKbTier(item.id, {
                   kbTier: 'local_kb',
                   kbRecordRef: relRef,
                   actor: 'owner',
-                  summary: `Сохранено в локальный карантин KB2 (${relRef}).`,
+                  summary: `Сохранено в локальный карантин KB2 (${relRef}, Schema-2 JSON).`,
                 }),
                 stats: j.getStats(),
               }));
             } catch (err) {
-              await fs.rm(tmp, { force: true }).catch(() => {});
               try {
-                if (prevMd === null) {
+                if (prevRaw === null) {
                   await fs.rm(outFile, { force: true });
                 } else {
-                  const rbTmp = `${outFile}.${process.pid}.rb.tmp`;
-                  assertNoSymlink(rbTmp);
-                  await fs.writeFile(rbTmp, prevMd, 'utf8');
-                  await renameWithRetry(rbTmp, outFile);
+                  await fs.writeFile(outFile, prevRaw, 'utf8');
                 }
               } catch (rbErr) {
                 console.error(`[improvement-journal] rollback failed for ${outFile}:`, rbErr?.message || rbErr);
@@ -898,7 +904,7 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
                 candidateIds: candidates.map((c) => c.id),
               };
             }
-            const inboxDir = path.join(roots.v2Root, 'knowledge', 'inbox');
+            const inboxDir = path.join(roots.v2Root, 'data', 'knowledge', 'inbox');
             assertNoSymlink(inboxDir);
             await fs.mkdir(inboxDir, { recursive: true });
             assertNoSymlink(inboxDir);
@@ -906,36 +912,44 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
             let skippedCount = 0;
             for (const item of candidates) {
               const safeSlug = item.id.toLowerCase().replace(/[^a-z0-9-]/g, '-');
-              const outFile = path.join(inboxDir, `${safeSlug}.md`);
+              const draftId = `imp-${safeSlug}`;
+              const outFile = path.join(inboxDir, `${draftId}.json`);
               assertNoSymlink(outFile);
-              const md = [
-                `# ${redactSecrets(item.title)}`,
-                '',
-                `- ID: \`${item.id}\``,
-                `- Проект: \`${redactSecrets(item.projectId)}\``,
-                `- Категория: \`${item.category}\` | Приоритет: \`${item.severity}\``,
-                item.guardTest ? `- Защитный тест: \`${redactSecrets(item.guardTest)}\`` : '',
-                item.afterMetric ? `- Метрика после: ${redactSecrets(item.afterMetric)}` : '',
-                '',
-                '## Описание',
-                redactSecrets(item.description),
-                '',
-              ].filter((l, i, arr) => !(l === '' && arr[i - 1] === '')).join('\n');
-              const tmp = `${outFile}.${process.pid}.tmp`;
-              assertNoSymlink(tmp);
-              const relRef = `knowledge/inbox/${safeSlug}.md`;
+              const draftDoc = {
+                schemaVersion: 2,
+                draftId,
+                id: draftId,
+                title: redactSecrets(normalizeTextField(item.title, 240)),
+                scope: 'local',
+                author: 'df-control-center',
+                createdAt: new Date().toISOString(),
+                status: 'draft',
+                source: 'df-improvement-journal',
+                sourceItemId: item.id,
+                projectId: redactSecrets(item.projectId),
+                category: item.category,
+                severity: item.severity,
+                guardTest: redactSecrets(item.guardTest || ''),
+                afterMetric: redactSecrets(item.afterMetric || ''),
+                summary: redactSecrets(normalizeTextField(item.description, 1500)),
+                text: [
+                  redactSecrets(item.description),
+                  item.guardTest ? `Guard: ${redactSecrets(item.guardTest)}` : '',
+                  item.afterMetric ? `Metric: ${redactSecrets(item.afterMetric)}` : '',
+                ].filter(Boolean).join('\n'),
+                tags: [item.category, item.severity.toLowerCase(), 'improvement-journal'],
+              };
+              const relRef = `data/knowledge/inbox/${draftId}.json`;
               try {
-                await fs.writeFile(tmp, md, 'utf8');
-                await renameWithRetry(tmp, outFile);
+                await writeJsonAtomic(outFile, draftDoc);
                 withStore(roots, (j) => j.updateKbTier(item.id, {
                   kbTier: 'local_kb',
                   kbRecordRef: relRef,
                   actor: 'auto-promote',
-                  summary: `Авто-промоут в локальный карантин KB2 (${relRef}).`,
+                  summary: `Авто-промоут в локальный карантин KB2 (${relRef}, Schema-2 JSON).`,
                 }));
                 promotedIds.push(item.id);
               } catch {
-                await fs.rm(tmp, { force: true }).catch(() => {});
                 skippedCount += 1;
               }
             }
@@ -1003,6 +1017,64 @@ export function createImprovementJournalModule({ cliExecutor = null } = {}) {
             }));
             await cfgStore?.appendOperatorAudit?.('promote_to_shared_kb', item.id, relRef);
             return { ok: true, ref: relRef, item: saved.item, gates: check.gates, stats: saved.stats };
+          }
+
+          if (action === 'reconcile_shared_kb') {
+            if (!roots?.kbRoot || roots.kbVaultStatus !== 'connected') {
+              return recoverable(
+                'SHARED_KB_DISCONNECTED',
+                'Общая БЗ не подключена — подключите хранилище в окне БЗ перед сверкой.',
+              );
+            }
+            const catPath = path.join(roots.kbRoot, 'knowledge', 'catalog.json');
+            const catalog = await readJsonSafe(catPath, { records: [] });
+            const normRef = (v) => String(v || '').trim().replace(/\\/g, '/').toLowerCase();
+            const acceptedRecords = (Array.isArray(catalog?.records) ? catalog.records : [])
+              .filter((r) => r && r.status === 'accepted');
+            const acceptedIds = new Set(
+              acceptedRecords
+                .flatMap((r) => [
+                  String(r.id || '').toLowerCase(),
+                  String(r.sourceItemId || '').toLowerCase(),
+                  String(r.improvementId || '').toLowerCase(),
+                  String(r.sourceId || '').toLowerCase(),
+                ])
+                .filter(Boolean),
+            );
+            const acceptedRefs = new Set(
+              acceptedRecords
+                .flatMap((r) => [
+                  normRef(r.sourcePath),
+                  normRef(r.sourceRef),
+                  normRef(r.ref),
+                ])
+                .filter(Boolean),
+            );
+            const candidates = withStore(roots, (j) => j.query({
+              kbTier: 'shared_kb_quarantine',
+              limit: 200,
+            }));
+            const promotedIds = [];
+            for (const item of candidates) {
+              const fullRef = normRef(item.kbRecordRef);
+              const refStem = path.basename(fullRef, '.json').toLowerCase();
+              const itemIdLow = String(item.id || '').toLowerCase();
+              const exactMatch = acceptedIds.has(itemIdLow)
+                || (Boolean(refStem) && acceptedIds.has(refStem))
+                || (Boolean(fullRef) && acceptedRefs.has(fullRef));
+              if (exactMatch) {
+                withStore(roots, (j) => j.updateKbTier(item.id, {
+                  kbTier: 'shared_kb_promoted',
+                  kbRecordRef: item.kbRecordRef || `knowledge/catalog.json#${item.id}`,
+                  actor: 'reconcile-shared-kb',
+                  summary: 'Подтверждено в принятом каталоге Общей БЗ (shared_kb_promoted).',
+                }));
+                promotedIds.push(item.id);
+              }
+            }
+            const stats = withStore(roots, (j) => j.getStats());
+            await cfgStore?.appendOperatorAudit?.('reconcile_shared_kb', 'kb', `promoted=${promotedIds.length}`);
+            return { ok: true, checkedCount: candidates.length, promotedCount: promotedIds.length, promotedIds, stats };
           }
 
           throw new Error(`UNSUPPORTED_IMPROVEMENT_ACTION:${action}`);

@@ -321,8 +321,21 @@ export function computeSecretSafeTaskFingerprint({
       continue;
     }
     if (strategy === 'Outputs') {
-      const marker = state === 'SkippedOs' ? 'outputs-skipped-os' : (state === 'Passthrough' ? 'outputs-passthrough' : 'outputs');
-      depInputs.push(`${target}=${marker}`);
+      if (state === 'SkippedOs') {
+        depInputs.push(`${target}=outputs-skipped-os`);
+      } else if (state === 'Passthrough') {
+        depInputs.push(`${target}=outputs-passthrough`);
+      } else {
+        const rawDigests = Array.isArray(dep.outputDigests)
+          ? [...dep.outputDigests].map((d) => String(d || '').trim()).filter(Boolean).sort()
+          : (dep.outputsHash ? [String(dep.outputsHash).trim()] : (dep.hash ? [String(dep.hash).trim()] : []));
+        if (rawDigests.length === 0) {
+          cacheable = false;
+          uncacheableReasons.push(`DEP_OUTPUTS_DIGEST_MISSING:${target}`);
+          continue;
+        }
+        depInputs.push(`${target}=outputs:${rawDigests.join(',')}`);
+      }
     } else {
       const token = state === 'SkippedOs' ? 'skipped-os' : (state === 'Passthrough' ? 'passthrough' : String(dep.hash || ''));
       depInputs.push(`${target}=${token}`);

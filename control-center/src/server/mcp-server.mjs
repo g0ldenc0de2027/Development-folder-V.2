@@ -15,7 +15,7 @@ import { buildTokenWatchSummaryLine, collectTokenWatchSnapshot, readTokenWatchCo
 import { redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
 import { attachProcessTeardown, startLivenessWatchdog, startPpidWatchdog } from '../core/mcp-hygiene.mjs';
 import { validateToolArgs } from '../modules/registry.mjs';
-import { resolveToolAuthClass } from '../core/tool-auth-policy.mjs';
+import { getToolConfirmedActions, resolveToolAuthClass } from '../core/tool-auth-policy.mjs';
 import { createRetainedEvidenceStore, paginateToolsCatalog } from '../core/mcp-economy.mjs';
 import { createControlCenterContext } from './engine-factory.mjs';
 
@@ -281,7 +281,7 @@ export function createControlCenterMcpServer(ctx) {
       idempotentHint: true,
       openWorldHint: false,
     });
-    const DESTRUCTIVE_TOOL_RE = /(?:delete|remove|stop|clear|drain|upgrade|rebuild|emergency)/i;
+    const DESTRUCTIVE_TOOL_RE = /(?:delete|remove|stop|clear|drain|upgrade|rebuild|emergency|promote_to_shared_kb|approve)/i;
     const OPEN_WORLD_TOOL_RE = /(?:refresh_prs|pr_action|probe_fleet|mimo_desktop|github|external|fetch|radar)/i;
     const buildAnnotations = (toolName) => {
       const policy = typeof ctx.registry.getToolAuthPolicy === 'function'
@@ -291,7 +291,9 @@ export function createControlCenterMcpServer(ctx) {
       const isReadOnly = authClass === 'public-read' || authClass === 'authenticated-read';
       const isOpenWorld = OPEN_WORLD_TOOL_RE.test(toolName);
       if (isReadOnly) return { ...READ_ONLY_ANNOTATIONS, openWorldHint: isOpenWorld };
-      const isDestructive = authClass === 'confirmed-write' || DESTRUCTIVE_TOOL_RE.test(toolName);
+      const confirmedActions = getToolConfirmedActions(toolName);
+      const hasDestructiveAction = confirmedActions.some((a) => DESTRUCTIVE_TOOL_RE.test(a));
+      const isDestructive = authClass === 'confirmed-write' || DESTRUCTIVE_TOOL_RE.test(toolName) || hasDestructiveAction;
       return {
         readOnlyHint: false,
         destructiveHint: isDestructive,

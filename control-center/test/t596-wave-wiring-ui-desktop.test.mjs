@@ -17,7 +17,69 @@ import { buildCommandPaletteItems, renderCommandPaletteModal } from '../src/ui/c
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SRC_ROOT = path.resolve(__dirname, '../src');
 
-test('T-596 Semantic Shelfware Gate: all Wave A-D diagnostics are called inside live getSummary()', () => {
+function extractGetSummaryBody(src) {
+  const startIdx = src.indexOf('async getSummary(');
+  if (startIdx < 0) return '';
+  const braceStart = src.indexOf('{', startIdx);
+  if (braceStart < 0) return '';
+  let depth = 0;
+  let i = braceStart;
+  const n = src.length;
+  while (i < n) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < n && src[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const q = ch;
+      i += 1;
+      while (i < n && src[i] !== q) {
+        if (src[i] === '\\') i += 2;
+        else if (src[i] === '\n') break;
+        else i += 1;
+      }
+      if (i < n && src[i] === q) i += 1;
+      continue;
+    }
+    if (ch === '`') {
+      i += 1;
+      while (i < n && src[i] !== '`') {
+        if (src[i] === '\\') { i += 2; continue; }
+        if (src[i] === '$' && src[i + 1] === '{') {
+          i += 2;
+          let td = 1;
+          while (i < n && td > 0) {
+            if (src[i] === '{') td += 1;
+            else if (src[i] === '}') td -= 1;
+            i += 1;
+          }
+          continue;
+        }
+        i += 1;
+      }
+      if (i < n && src[i] === '`') i += 1;
+      continue;
+    }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return src.slice(braceStart, i + 1);
+    }
+    i += 1;
+  }
+  return '';
+}
+
+test('T-596 Semantic Shelfware Gate: all Wave A-D diagnostics are called inside live getSummary() with real inputs', () => {
   const wiredChecks = [
     ['modules/usage-economics.mjs', 'buildWaveAEconomyDiagnostics('],
     ['modules/spec-gate-security.mjs', 'evaluateWaveBGovernanceCheck('],
@@ -29,13 +91,13 @@ test('T-596 Semantic Shelfware Gate: all Wave A-D diagnostics are called inside 
   ];
   for (const [rel, callToken] of wiredChecks) {
     const src = fs.readFileSync(path.join(SRC_ROOT, rel), 'utf8');
-    const summaryIdx = src.indexOf('async getSummary(');
-    assert.ok(summaryIdx >= 0, `${rel} must define async getSummary()`);
-    const summaryBody = src.slice(summaryIdx);
-    const matches = src.split(callToken).length - 1;
-    assert.ok(matches >= 2 || (rel.endsWith('pr-release-gate.mjs') && summaryBody.includes(callToken)),
-      `${rel} must call ${callToken} inside getSummary() (not only export a dead helper)`);
+    const summaryBody = extractGetSummaryBody(src);
+    assert.ok(summaryBody.length > 0, `${rel} must define a brace-balanced async getSummary() body`);
     assert.ok(summaryBody.includes(callToken), `${rel} getSummary() must call ${callToken}`);
+    // Reject empty facade invocations like buildWaveXDiagnostics({})
+    const callIdx = summaryBody.indexOf(callToken);
+    const afterCall = summaryBody.slice(callIdx + callToken.length, callIdx + callToken.length + 10).trim();
+    assert.equal(/^\{\s*\}\s*\)/.test(afterCall), false, `${rel} getSummary() must not call ${callToken}{}) with empty object`);
   }
 });
 
@@ -133,7 +195,9 @@ test('T-596 UI Craft: Cmd+K ARIA listbox/options, desktop allowed kinds, toast-s
   assert.ok(kinds.has('open-commercial-ideas'));
 
   const tpl = fs.readFileSync(path.join(SRC_ROOT, 'ui/template.html'), 'utf8');
-  assert.ok(tpl.indexOf('id="toast-stack"') > tpl.indexOf('</div>\n  <div id="toast-stack"'));
+  const closeRootIdx = tpl.indexOf('</div>\n  <div id="toast-stack"');
+  assert.ok(closeRootIdx >= 0, 'template.html must place #toast-stack immediately after #app-root closing tag');
+  assert.ok(tpl.indexOf('id="toast-stack"') > closeRootIdx, '#toast-stack must render outside #app-root');
 
   const appSrc = fs.readFileSync(path.join(SRC_ROOT, 'ui/app.mjs'), 'utf8');
   assert.ok(appSrc.includes('aria-current="page"'));

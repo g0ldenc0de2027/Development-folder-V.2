@@ -1,3 +1,5 @@
+import os from 'node:os';
+import path from 'node:path';
 import { A2aClient, signAgentCard, verifyAgentCard } from '../adapters/a2a-client.mjs';
 import {
   CONFIRMATION_POLICIES,
@@ -128,6 +130,11 @@ export function runMergeTrainCommand() {
     ownerAgent: 'probe-agent',
   });
   const hints = listDaemonCleanupHints('node');
+  const stackEnvSample = buildWorktreeStackEnv({
+    stackId: SUPPORTED_STACKS[0],
+    casRootDir: path.join(os.tmpdir(), 'df-cas-probe'),
+    worktreeDir: path.join(os.tmpdir(), 'df-wt-probe'),
+  });
 
   return {
     command: 'merge-train',
@@ -142,7 +149,7 @@ export function runMergeTrainCommand() {
     crEngineReady: typeof CrEngine === 'function',
     supportedStacks: [...SUPPORTED_STACKS],
     sharedCasEnvKeys: SHARED_CAS_ENV_KEYS,
-    stackEnvBuilderReady: typeof buildWorktreeStackEnv === 'function',
+    stackEnvBuilderReady: Boolean(stackEnvSample && typeof stackEnvSample === 'object'),
     daemonCleanupHintsCount: Array.isArray(hints) ? hints.length : 0,
   };
 }
