@@ -26,7 +26,7 @@ function lineAt(text, index) {
 }
 
 function countUnjustifiedSkippedTests(text) {
-  const re = /\b(?:it|test|describe)\.skip\s*\(/gi;
+  const re = /\b(?:it|test|describe|t)\.skip\s*\(/gi;
   const justificationRe = /(?:reason|issue|ticket)\s*[:=]/i;
   let count = 0;
   for (const match of text.matchAll(re)) {
@@ -99,7 +99,7 @@ export function collectTestFiles(repoRoot) {
   return out.sort();
 }
 
-export function auditTestOracles({ repoRoot, mode = 'shadow', baselinePath = '' } = {}) {
+export function auditTestOracles({ repoRoot, mode = 'block', baselinePath = '' } = {}) {
   const normMode = String(mode || 'shadow').toLowerCase();
   const files = collectTestFiles(repoRoot);
   const findings = [];
@@ -232,8 +232,12 @@ function main() {
     const i = args.indexOf(name);
     return i >= 0 && args[i + 1] ? args[i + 1] : def;
   };
+  const tSkipHits = scanOracleSource('tskip.test.mjs', "t.skip('flaky');").filter((h) => h.ruleId === 'ORACLE001').length;
+  if (tSkipHits !== 1) {
+    throw new Error(`ORACLE_SELFTEST_FAIL: expected 1 ORACLE001 hit for t.skip, got ${tSkipHits}`);
+  }
   const repoRoot = path.resolve(getFlag('--repo-root', path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')));
-  const mode = String(getFlag('--mode', 'shadow')).toLowerCase();
+  const mode = String(getFlag('--mode', 'block')).toLowerCase();
   const baselinePath = getFlag('--baseline', '');
   const asJson = args.includes('--json');
 

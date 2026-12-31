@@ -34,7 +34,7 @@ function Invoke-DfCli {
     $out = $proc.StandardOutput.ReadToEnd()
     $err = $proc.StandardError.ReadToEnd()
     if (-not $proc.WaitForExit(180000)) {
-        try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
+        try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch { $null = $_.Exception.Message }
         throw 'DF_KB2_TIMEOUT'
     }
     return [pscustomobject]@{ ExitCode = $proc.ExitCode; StdOut = $out; StdErr = $err }

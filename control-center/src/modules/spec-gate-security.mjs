@@ -279,6 +279,8 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
   let lastCheck = null;
   let lastMcpInvocation = null;
   const mcpHistory = [];
+  const otlpLifecycle = createRefcountedOtlpLifecycle();
+  const concurrencyLimiter = createResizableConcurrencyLimiter({ initialLimit: 2 });
 
   return {
     id: 'spec-gate-security',
@@ -453,6 +455,12 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
 
           if (check === 'run_quality_gate') {
             if (!roots.v2Root) throw new Error('V2_ROOT_NOT_CONFIGURED');
+            const runningGates = typeof supervisor.listJobs === 'function'
+              ? supervisor.listJobs().filter((j) => j.kind === 'quality_gate' && j.status === 'running')
+              : [];
+            if (runningGates.length >= 2) {
+              return { ok: false, errorCode: 'CONCURRENCY_LIMIT_REACHED', activeGates: runningGates.length, maxGates: 2 };
+            }
             const gateScript = path.join(targetPath, 'scripts', 'quality-gate.ps1');
             const job = supervisor.launchPowershellJob({
               kind: 'quality_gate',
@@ -463,7 +471,7 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
               args: [],
             });
             await store.appendOperatorAudit('run_quality_gate', String(args?.targetId || 'v2:main'), `job=${job.jobId}`);
-            return { ok: true, backgroundJob: job };
+            return { ok: true, backgroundJob: job, activeGates: runningGates.length + 1, maxGates: 2 };
           }
 
           let cliArgs = [];
@@ -545,7 +553,16 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
           const targetId = String(args?.targetId || 'v2:main');
           const targetPath = resolveTargetPathById(targets, targetId, roots.v2Root);
           const execFn = typeof mcpExecutor === 'function' ? mcpExecutor : invokeDfStudioMcpBridge;
-          const res = await execFn(roots, targetPath, targetId, toolName, cleanArgs);
+          const mcpTicket = concurrencyLimiter.tryAcquire();
+          if (!mcpTicket.acquired) {
+            return { ok: false, recoverable: true, code: 'CONCURRENCY_LIMIT_REACHED', guidance: 'Достигнут лимит параллельных вызовов MCP-моста (2).' };
+          }
+          let res;
+          try {
+            res = await execFn(roots, targetPath, targetId, toolName, cleanArgs);
+          } finally {
+            concurrencyLimiter.release(mcpTicket.ticket);
+          }
           const record = {
             ...res,
             timestampUtc: new Date().toISOString(),
@@ -605,15 +622,33 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
           message: String(lastCheck.stderr || lastCheck.gateStatus || 'Проверьте вкладку ТЗ, Гейты и Deps.'),
         });
       }
+      const depsVulnsObj = lastCheck?.check === 'deps_audit' ? lastCheck?.data?.vulnerabilities : null;
+      const depsScanCovered = Boolean(
+        depsVulnsObj
+        && typeof depsVulnsObj === 'object'
+        && !Array.isArray(depsVulnsObj)
+        && String(depsVulnsObj.status || '').toUpperCase() === 'PASS'
+        && Array.isArray(depsVulnsObj.findings),
+      );
+      const parsedDepsVulns = depsScanCovered
+        ? depsVulnsObj.findings
+        : (Array.isArray(depsVulnsObj) ? depsVulnsObj : null);
       const waveBGovernance = evaluateWaveBGovernanceCheck({
         cwd: ctx.roots?.v2Root || '.',
         targetsCount: targets.length,
         hasEvidence: Boolean(evidenceReadModel),
+        otlpState: otlpLifecycle.getState(),
+        limiterState: concurrencyLimiter.getState(),
       });
       const waveDSupplyChain = buildWaveDSupplyChainDiagnostics({
+        evaluated: parsedDepsVulns !== null,
+        apiError: (depsVulnsObj && typeof depsVulnsObj === 'object' && String(depsVulnsObj.status || '').toUpperCase() === 'FAIL')
+          ? String(depsVulnsObj.error || 'DEPS_AUDIT_VULN_SCAN_FAILED')
+          : null,
         packages: targets.slice(0, 50).map((t) => ({ name: String(t.id || t.name || t), path: String(t.path || '') })),
-        vulns: [],
-        enabled: ['sdd_spec_lint', 'deps_audit', 'agentic_sbom'],
+        vulns: parsedDepsVulns || [],
+        licenseAllowlist: Array.isArray(lastCheck?.data?.licenseAllowlist) ? lastCheck.data.licenseAllowlist : [],
+        enabled: Array.isArray(lastCheck?.data?.callAnalysisEnabled) ? lastCheck.data.callAnalysisEnabled : [],
       });
       return {
         descriptor: {
@@ -648,29 +683,32 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
 
 export function evaluateWaveBGovernanceCheck(input = {}) {
   const mandatoryDenies = buildAnchoredMandatoryDenyEntries(input.cwd || '.', { allowGitConfig: input.allowGitConfig === true });
+  const notEvaluated = (reason = 'NO_LIVE_INPUT') => ({ status: 'NOT_EVALUATED', evaluated: false, reason });
   return {
     mandatoryDenies,
-    egressProxy: validateEgressProxyConfig(input.proxy || {}),
-    regexPolicy: input.pattern ? evaluateRegexPolicyCondition(input.pattern, input.subject || '') : { matched: false, decision: 'NO_MATCH' },
-    trustGuard: verifyAgentTrustGuardrail(input.trust || {}),
-    teamScope: resolveAuthorizedTeams(input.auth || {}),
+    egressProxy: input.proxy ? validateEgressProxyConfig(input.proxy) : notEvaluated('PROXY_CONFIG_NOT_SUPPLIED'),
+    regexPolicy: input.pattern ? evaluateRegexPolicyCondition(input.pattern, input.subject || '') : notEvaluated('PATTERN_NOT_SUPPLIED'),
+    trustGuard: input.trust ? verifyAgentTrustGuardrail(input.trust) : notEvaluated('TRUST_CONTEXT_NOT_SUPPLIED'),
+    teamScope: input.auth ? resolveAuthorizedTeams(input.auth) : notEvaluated('AUTH_CONTEXT_NOT_SUPPLIED'),
     bindingPolicy: input.binding ? buildPerToolPluginPolicy(input.binding) : null,
-    invalidationPlan: planBindingCacheInvalidation(input.bindings || [], { committed: input.committed === true }),
+    invalidationPlan: Array.isArray(input.bindings) && input.bindings.length > 0
+      ? planBindingCacheInvalidation(input.bindings, { committed: input.committed === true })
+      : notEvaluated('BINDINGS_NOT_SUPPLIED'),
     skillRequest: input.skillReq ? validateChunkedMcpSkillRequest(input.skillReq) : null,
     acpMcp: input.acpServer ? normalizeAcpMcpServerConfig(input.acpServer) : null,
     routedCards: input.cards ? sanitizeAgentCardForRouting(input.cards, input.allowedAgentIds || []) : null,
     sandboxSelector: input.sandboxMeta ? buildValidatedSandboxLabelSelector(input.sandboxMeta, input.sandboxId || '') : null,
     boundedVars: input.vars ? resolveBoundedVariables(input.vars) : null,
-    scanCoverage: evaluateGuardScanCoverage(input.scan || {}),
-    otlpState: createRefcountedOtlpLifecycle().getState(),
+    scanCoverage: input.scan ? evaluateGuardScanCoverage(input.scan) : notEvaluated('SCAN_METRICS_NOT_SUPPLIED'),
+    otlpState: input.otlpState || notEvaluated('OTLP_LIFECYCLE_NOT_ATTACHED'),
     traceSample: input.traceId && input.spanId ? formatW3cTraceparent(input.traceId, input.spanId, true) : null,
     transcriptSelfTest: {
-      ok: mandatoryDenies.length > 0 && Boolean(input.cwd),
-      mode: 'live_policy_audit',
+      ok: mandatoryDenies.ok === true && Array.isArray(mandatoryDenies.entries) && mandatoryDenies.entries.length > 0 && Boolean(input.cwd),
+      mode: 'policy_denylist_check',
       targetsCount: Number(input.targetsCount || 0),
       hasEvidence: Boolean(input.hasEvidence),
     },
-    limiterReady: createResizableConcurrencyLimiter({ initialLimit: 1 }).getState(),
+    limiterReady: input.limiterState || notEvaluated('LIMITER_NOT_ATTACHED'),
   };
 }
 
@@ -680,6 +718,31 @@ export function buildWaveDSupplyChainDiagnostics(input = {}) {
     disabled: input.disabled || [],
     maturityMap: input.maturityMap || DEFAULT_CALL_ANALYSIS_MATURITY,
   });
+  const hasRealScan = input.evaluated === true
+    || (input.evaluated !== false && (
+      (Array.isArray(input.vulns) && input.vulns.length > 0)
+      || Boolean(input.apiError)
+    ));
+  if (!hasRealScan) {
+    return {
+      maturity,
+      audit: {
+        ok: false,
+        evaluated: false,
+        verdict: 'NOT_EVALUATED',
+        reason: 'NO_LIVE_DEPS_AUDIT_DATA',
+        totalPackages: Array.isArray(input.packages) ? input.packages.length : 0,
+        malformedInputCount: 0,
+        actionableVulnCount: 0,
+        uncalledDowngradedCount: 0,
+        unwaivedLicenseViolationCount: 0,
+        findings: [],
+        licenseFindings: [],
+        usedWaivers: [],
+        unusedWaivers: [],
+      },
+    };
+  }
   const audit = aggregateSupplyChainAudit({
     packages: input.packages || [],
     vulns: input.vulns || [],
@@ -688,5 +751,5 @@ export function buildWaveDSupplyChainDiagnostics(input = {}) {
     callAnalysisStates: maturity.states,
     apiError: input.apiError ?? null,
   });
-  return { maturity, audit };
+  return { maturity, audit: { ...audit, evaluated: true } };
 }

@@ -7,6 +7,11 @@ export const DESKTOP_WORKSPACE_ACTIONS_FULL = Object.freeze([
   'open_folder',
   'create_project',
   'bind_github_repo',
+  'wizard_preflight',
+  'wizard_recommend',
+  'wizard_draft_save',
+  'wizard_draft_load',
+  'wizard_draft_clear',
 ]);
 
 export const DESKTOP_WORKSPACE_ACTIONS_LAN = Object.freeze([

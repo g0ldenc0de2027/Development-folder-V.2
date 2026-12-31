@@ -40,6 +40,18 @@ if ($null -eq $reg.schemaVersion -or [int]$reg.schemaVersion -ne 1) {
     $errors.Add('INVALID_SCHEMA_VERSION: expected schemaVersion = 1')
 }
 
+# 0b. Registry freshness guard (fail if updatedAtUtc missing/invalid; warn if >30 days stale)
+if ([string]::IsNullOrWhiteSpace([string]$reg.updatedAtUtc)) {
+    $errors.Add('MISSING_UPDATED_AT_UTC')
+} else {
+    $parsedUpdated = [DateTimeOffset]::MinValue
+    if (-not [DateTimeOffset]::TryParse([string]$reg.updatedAtUtc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$parsedUpdated)) {
+        $errors.Add("INVALID_UPDATED_AT_UTC: '$($reg.updatedAtUtc)'")
+    } elseif (($nowUtc - $parsedUpdated).TotalDays -gt 30) {
+        $warnings.Add("AUDIT_REGISTRY_STALE: updatedAtUtc=$($parsedUpdated.ToString('o')) (>30d)")
+    }
+}
+
 # 1. Taxonomy check (10..20 classes)
 $taxIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $taxonomy = @($reg.taxonomy)

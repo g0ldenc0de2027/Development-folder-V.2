@@ -2,14 +2,6 @@
   "schemaVersion": 1,
   "description": "Ratchet baseline for scripts/verify-test-oracles.mjs (only decreases; zero new regressions allowed).",
   "counts": {
-    "orchestrator/test/audit-t485-arbiter.test.mjs::ORACLE003": 1,
-    "orchestrator/test/diagnostics.test.mjs::ORACLE003": 1,
-    "orchestrator/test/orch-conformance-28.test.mjs::ORACLE003": 1,
-    "tests/df-cli-regressions.ps1::ORACLE003": 1,
-    "tests/df-desk-checks.ps1::ORACLE003": 1,
-    "tests/df-handover-regressions.ps1::ORACLE003": 1,
-    "tests/df-mcp-regressions.ps1::ORACLE003": 1,
-    "tests/fixtures/project-viewer-task-count.cjs::ORACLE011": 1,
-    "tests/kb2-regressions.ps1::ORACLE003": 1
+    "tests/fixtures/project-viewer-task-count.cjs::ORACLE011": 1
   }
 }

@@ -507,3 +507,13 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-591 | done | T-591 — Wave B: MCP Governance, Sandbox Egress Policy, ReDoS Guard & Eval Transcript Ledger | [T-591-wave-b-governance-sandbox-evals.md](T-591-wave-b-governance-sandbox-evals.md) |
 | T-592 | done | T-592 — Wave C: Progressive Memory, Branching Cockpit Lifecycle & Durable Workflow Primitives | [T-592-wave-c-memory-cockpit-durable.md](T-592-wave-c-memory-cockpit-durable.md) |
 | T-593 | done | T-593 — Wave D: DTCG Color Lint, Visual Diff Snapshot & Supply-Chain Audit Policy | [T-593-wave-d-design-visual-supplychain.md](T-593-wave-d-design-visual-supplychain.md) |
+| T-594 | done | T-594 — P0 Security, ARBITER Core & Reliability Remediation (Wave E0) | [T-594-p0-security-arbiter-core-fixes.md](T-594-p0-security-arbiter-core-fixes.md) |
+| T-595 | done | T-595 — MCP readOnlyHint Annotations, PowerShell P1 Fixes & CI Hardening | [T-595-powershell-mcp-annotations-and-ci.md](T-595-powershell-mcp-annotations-and-ci.md) |
+| T-596 | done | T-596 — Wire Waves A–D, Linear/Raycast UI Craft, Desktop Parity & Handoff Immunity | [T-596-wire-waves-ad-ui-craft-desktop-parity.md](T-596-wire-waves-ad-ui-craft-desktop-parity.md) |
+| T-597 | done | T-597 — 6-Layer Shift-Left Anti-Regression Shield | [T-597-shift-left-anti-regression-shield.md](T-597-shift-left-anti-regression-shield.md) |
+| T-598 | done | T-598 — P0 Installer Atomic Swap, Honest Doctor Checks, MCP Session Binding & IJ DB Isolation | [T-598-p0-installer-doctor-mcp-hooks.md](T-598-p0-installer-doctor-mcp-hooks.md) |
+| T-599 | done | T-599 — Anti-Theatre Gates, Real Wave A–D Wiring, MCP Annotations, Pricing & Schema-2 KB Pipeline | [T-599-anti-theatre-waves-kb-pricing-security.md](T-599-anti-theatre-waves-kb-pricing-security.md) |
+| T-600 | done | T-600 — UI XSS, Desktop Parity, ARBITER Events Pagination, Click Guards & CSS Blockers | [T-600-ui-xss-desktop-parity-arbiter-logs.md](T-600-ui-xss-desktop-parity-arbiter-logs.md) |
+| T-601 | done | T-601 — Migrate `control-center/src/ui/styles.css` to Semantic `--df-*` Tokens & Enforce in `ds:audit` | [T-601-styles-css-design-system-audit.md](T-601-styles-css-design-system-audit.md) |
+| T-602 | done | T-602 — Expand Wire 8 Dead-Import Scan to `../` & Eliminate 28 `typeof === 'function'` Checks | [T-602-wire8-parent-dead-imports-orch-cli.md](T-602-wire8-parent-dead-imports-orch-cli.md) |
+| T-603 | done | T-603 — Wave S0 Anti-Theatre Fixes & DF Defect Immunity Engine (IMM-01..07) | [T-603-wave-s0-anti-theatre-and-immunity-engine.md](T-603-wave-s0-anti-theatre-and-immunity-engine.md) |

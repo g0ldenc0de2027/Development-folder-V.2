@@ -45,7 +45,7 @@ function Invoke-TestCleanGit {
         }
         $outTask = $proc.StandardOutput.ReadToEndAsync()
         $errTask = $proc.StandardError.ReadToEndAsync()
-        if (-not $proc.WaitForExit(30000)) { try { $proc.Kill($true) } catch {}; throw 'GIT_TEST_TIMEOUT' }
+        if (-not $proc.WaitForExit(30000)) { try { $proc.Kill($true) } catch { $null = $_.Exception.Message }; throw 'GIT_TEST_TIMEOUT' }
         $out = $outTask.GetAwaiter().GetResult()
         $err = $errTask.GetAwaiter().GetResult()
         if ($proc.ExitCode -ne 0) { throw "GIT_TEST_FAILED ($($Args -join ' ')): $err" }

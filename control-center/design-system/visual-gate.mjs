@@ -363,38 +363,38 @@ export async function runVisualGate(options = {}) {
     const html = fixtureHtml || fs.readFileSync(path.resolve(fixturePath), 'utf8');
     const name = fixturePath ? path.basename(fixturePath) : 'fixture.html';
     const evalRes = evaluateFixtureHtml(html, name);
-    const receipts = cells.map((cell) =>
-      makeReceipt({
-        artifactId: `vg-fixture-${cell.viewport.width}x${cell.viewport.height}-${cell.theme}-${cell.locale}`,
-        evidenceClass: 'fixture_test',
-        sourceRevision,
-        designBriefRevision,
-        viewport: cell.viewport,
-        deviceScaleFactor,
-        locale: cell.locale,
-        theme: cell.theme,
-        stateFixtureId: stateFixtureId || name,
-        captureStatus: evalRes.pass ? 'PASS' : 'FAIL',
-        evidenceMaterial: `${name}|${cell.viewport.width}x${cell.viewport.height}|${cell.theme}|${cell.locale}|${html}`,
-      }),
-    );
+    const primaryCell = cells[0] || { viewport: { width: 1440, height: 900 }, theme: 'light', locale: 'en' };
+    const receipt = makeReceipt({
+      artifactId: `vg-fixture-static-${name.replace(/[^A-Za-z0-9._-]+/g, '-')}`,
+      evidenceClass: 'fixture_test',
+      sourceRevision,
+      designBriefRevision,
+      viewport: primaryCell.viewport,
+      deviceScaleFactor,
+      locale: primaryCell.locale,
+      theme: primaryCell.theme,
+      stateFixtureId: stateFixtureId || name,
+      captureStatus: evalRes.pass ? 'NOT_COVERED' : 'FAIL',
+      evidenceMaterial: `${name}|static_lint_only|${html}`,
+    });
     report = {
       schema_id: 'df-design-os/visual-gate/v1.0',
       mode: 'fixture',
-      overallStatus: evalRes.pass ? 'PASS' : 'FAIL',
-      reason: evalRes.pass ? null : 'FIXTURE_GATE_FAILED',
+      overallStatus: evalRes.pass ? 'STATIC_LINT_ONLY' : 'FAIL',
+      reason: evalRes.pass ? 'STATIC_FIXTURE_ONLY_NO_BROWSER' : 'FIXTURE_GATE_FAILED',
+      visualMatrixCovered: false,
       browserAvailable: false,
       axeCovered: false,
       matrix: matrix === 'full' ? 'full' : 'quick',
       fixtureEvaluation: evalRes,
-      receipts,
-      checks: receipts.map((r) => ({
-        artifactId: r.artifact_id,
-        viewport: `${r.viewport_css_px.width}x${r.viewport_css_px.height}`,
-        theme: r.theme,
-        locale: r.locale,
-        status: r.capture_status,
-      })),
+      receipts: [receipt],
+      checks: [{
+        artifactId: receipt.artifact_id,
+        viewport: 'static-only',
+        theme: 'static-only',
+        locale: 'static-only',
+        status: receipt.capture_status,
+      }],
     };
   } else {
     const targetUrl = url || (htmlPath ? pathToFileURL(path.resolve(htmlPath)).href : '');
@@ -495,7 +495,7 @@ export async function runVisualGate(options = {}) {
   report.exitCode =
     report.overallStatus === 'FAIL'
       ? 1
-      : report.overallStatus === 'NOT_COVERED' && requireBrowser
+      : (report.overallStatus === 'NOT_COVERED' || report.overallStatus === 'STATIC_LINT_ONLY') && requireBrowser
         ? 2
         : 0;
   return report;

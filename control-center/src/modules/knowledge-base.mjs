@@ -1034,20 +1034,22 @@ export function createKnowledgeBaseModule() {
 }
 
 export function buildWaveCMemoryDiagnostics(input = {}) {
+  const notEvaluated = (reason) => ({ status: 'NOT_EVALUATED', evaluated: false, reason });
+  const hasSearch = Boolean(input.search && Array.isArray(input.search.rows) && input.search.rows.length > 0);
+  const hasResults = Array.isArray(input.results) && input.results.length > 0;
+  const hasRepair = Boolean(input.repair && typeof input.repair === 'object' && Object.keys(input.repair).length > 0);
+  const hasPagination = Boolean(input.paginationEvent && typeof input.paginationEvent === 'object' && Object.keys(input.paginationEvent).length > 0);
   return {
-    progressiveSearch: runProgressiveMemorySearch(input.search || {}),
-    compactProjection: buildCompactSearchProjection(
-      input.results || [],
-      input.relationsMap || {},
-      input.projectionOptions || {},
-    ),
-    ownerRepair: planAndApplyOwnerRepair(input.repair || {}),
+    progressiveSearch: hasSearch ? runProgressiveMemorySearch(input.search) : notEvaluated('NO_SEARCH_ROWS'),
+    compactProjection: hasResults
+      ? buildCompactSearchProjection(input.results, input.relationsMap || {}, input.projectionOptions || {})
+      : notEvaluated('NO_RESULTS_TO_PROJECT'),
+    ownerRepair: hasRepair ? planAndApplyOwnerRepair(input.repair) : notEvaluated('NO_REPAIR_PLAN_SUPPLIED'),
     observationValidation: input.event !== undefined
       ? validateStrictObservationEvent(input.event, input.eventOptions || {})
       : null,
-    paginationState: reduceHybridSearchPaginationState(
-      input.paginationState || {},
-      input.paginationEvent || {},
-    ),
+    paginationState: hasPagination
+      ? reduceHybridSearchPaginationState(input.paginationState || {}, input.paginationEvent)
+      : notEvaluated('NO_PAGINATION_EVENT'),
   };
 }

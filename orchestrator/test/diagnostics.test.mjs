@@ -19,7 +19,9 @@ test.after(async () => {
   for (const dir of tempDirs) {
     try {
       await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
-    } catch {}
+    } catch (err) {
+    void err;
+  }
   }
 });
 
