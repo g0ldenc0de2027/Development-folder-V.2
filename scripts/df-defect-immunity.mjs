@@ -206,15 +206,25 @@ function checkImm03SsotAndParity(repoRoot, addFinding) {
   }
 }
 
+function cleanGitEnv() {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase().startsWith('GIT_')) delete env[key];
+  }
+  env.GCM_INTERACTIVE = 'never';
+  env.LC_ALL = 'C';
+  return env;
+}
+
 function getGitCommitCount(repoRoot) {
-  const res = spawnSync('git', ['-C', repoRoot, 'rev-list', '--count', 'HEAD'], { encoding: 'utf8', windowsHide: true });
+  const res = spawnSync('git', ['-C', repoRoot, 'rev-list', '--count', 'HEAD'], { encoding: 'utf8', env: cleanGitEnv(), windowsHide: true });
   if (res.status !== 0) return null;
   const n = Number(String(res.stdout || '').trim());
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
 function isGitShallowRepository(repoRoot) {
-  const res = spawnSync('git', ['-C', repoRoot, 'rev-parse', '--is-shallow-repository'], { encoding: 'utf8', windowsHide: true });
+  const res = spawnSync('git', ['-C', repoRoot, 'rev-parse', '--is-shallow-repository'], { encoding: 'utf8', env: cleanGitEnv(), windowsHide: true });
   if (res.status !== 0) return false;
   return String(res.stdout || '').trim().toLowerCase() === 'true';
 }
@@ -346,7 +356,7 @@ function checkImm07NoShadowGraveyard(repoRoot, addFinding) {
 }
 
 function detectActiveTaskFromGit(repoRoot) {
-  const res = spawnSync('git', ['-C', repoRoot, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8', windowsHide: true });
+  const res = spawnSync('git', ['-C', repoRoot, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8', env: cleanGitEnv(), windowsHide: true });
   if (res.status !== 0) return '';
   const br = String(res.stdout || '').trim();
   const m = br.match(/^task\/(T-\d+)(?:-|$)/i);

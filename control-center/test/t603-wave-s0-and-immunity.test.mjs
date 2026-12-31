@@ -12,6 +12,7 @@ import {
 import { buildWaveAEconomyDiagnostics } from '../src/modules/usage-economics.mjs';
 import { buildWaveCMemoryDiagnostics } from '../src/modules/knowledge-base.mjs';
 import { buildWaveCCockpitDiagnostics } from '../src/modules/queue-workbenches.mjs';
+import { cleanGitEnv } from '../src/core/worktree-guard.mjs';
 
 const REPO_ROOT = process.env.DF_CONTROL_V2_ROOT
   ? path.resolve(process.env.DF_CONTROL_V2_ROOT)
@@ -87,8 +88,9 @@ test('T-603 Defect Immunity Engine passes on live repo with zero findings', () =
 
 test('T-603 IMM-04: shallow clone skips truncated commit-count drift while full clone enforces drift > 40', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'df-t603-imm04-'));
+  const gitEnv = cleanGitEnv();
   const runGit = (cwd, args) => {
-    const res = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', windowsHide: true });
+    const res = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: gitEnv, windowsHide: true });
     assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr || res.stdout}`);
     return String(res.stdout || '').trim();
   };
@@ -125,6 +127,7 @@ test('T-603 IMM-04: shallow clone skips truncated commit-count drift while full 
 
     const cloneRes = spawnSync('git', ['clone', '--depth', '1', pathToFileURL(src).href, shallow], {
       encoding: 'utf8',
+      env: gitEnv,
       windowsHide: true,
     });
     assert.equal(cloneRes.status, 0, `git clone --depth 1 failed: ${cloneRes.stderr || cloneRes.stdout}`);
