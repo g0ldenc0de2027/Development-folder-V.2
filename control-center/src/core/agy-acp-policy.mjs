@@ -17,9 +17,16 @@ const ALLOWED_GIT_SUB = new Set([
 ]);
 const BLOCKED_GIT_FLAGS = new Set([
   '--output', '-o', '-c', '--exec-path', '--git-dir', '--work-tree', '--config-env',
+  '--no-index', '--ext-diff', '--textconv', '--paginate',
 ]);
 const BLOCKED_FIND_FLAGS = new Set([
   '-fprintf', '-fls', '-fprint', '-fprint0', '-exec', '-execdir', '-ok', '-okdir', '-delete',
+]);
+const BLOCKED_RG_FLAGS = new Set([
+  '--pre', '--pre-glob', '--hostname-bin', '-z', '--config', '--config-file',
+]);
+const BLOCKED_GREP_FLAGS = new Set([
+  '-f', '--file',
 ]);
 const BLOCKED_BASE_ALWAYS = new Set([
   'awk', 'gawk', 'mawk', 'env', 'printenv', 'export', 'set', 'sh', 'bash', 'pwsh', 'cmd', 'curl', 'wget',
@@ -58,7 +65,7 @@ export function isPathInsideRoot(targetPath, allowedRoot) {
 /**
  * Strict fail-closed read-only command checker blocking known donor escape flags.
  */
-export function isStrictReadOnlyCommand(commandStr) {
+export function isStrictReadOnlyCommand(commandStr, { allowedRoot = '' } = {}) {
   const raw = String(commandStr || '').trim();
   if (!raw) return false;
   if (SHELL_META_RE.test(raw)) return false;
@@ -83,6 +90,29 @@ export function isStrictReadOnlyCommand(commandStr) {
     for (let i = 1; i < tokens.length; i += 1) {
       const tok = tokens[i].toLowerCase();
       if (BLOCKED_FIND_FLAGS.has(tok)) return false;
+    }
+  }
+  if (base === 'rg') {
+    for (let i = 1; i < tokens.length; i += 1) {
+      const tok = tokens[i].toLowerCase();
+      const flagName = tok.includes('=') ? tok.slice(0, tok.indexOf('=')) : tok;
+      if (BLOCKED_RG_FLAGS.has(flagName)) return false;
+    }
+  }
+  if (base === 'grep') {
+    for (let i = 1; i < tokens.length; i += 1) {
+      const tok = tokens[i].toLowerCase();
+      const flagName = tok.includes('=') ? tok.slice(0, tok.indexOf('=')) : tok;
+      if (BLOCKED_GREP_FLAGS.has(flagName) || /^-[a-z]*f.+/.test(tok)) return false;
+    }
+  }
+  if (allowedRoot) {
+    for (let i = 1; i < tokens.length; i += 1) {
+      const arg = tokens[i].replace(/^["']|["']$/g, '');
+      if (arg.startsWith('-')) continue;
+      if (arg.includes('..') || /^[a-z]:[\\/]/i.test(arg) || arg.startsWith('/') || arg.startsWith('\\')) {
+        if (!isPathInsideRoot(arg, allowedRoot)) return false;
+      }
     }
   }
   return true;
@@ -135,7 +165,7 @@ export function evaluateAcpPermissionRequest({
     if (safeKind === 'read') {
       return { decision: 'allow', reason: 'READ_ALLOWED', pauseIdleTimer: false, actionKey };
     }
-    if (safeKind === 'exec' && isStrictReadOnlyCommand(command)) {
+    if (safeKind === 'exec' && isStrictReadOnlyCommand(command, { allowedRoot })) {
       return { decision: 'allow', reason: 'READONLY_EXEC_ALLOWED', pauseIdleTimer: false, actionKey };
     }
     return { decision: 'deny', reason: 'READONLY_POLICY_DENIED', pauseIdleTimer: false, actionKey };
@@ -145,7 +175,7 @@ export function evaluateAcpPermissionRequest({
     if (safeKind === 'read' || safeKind === 'write') {
       return { decision: 'allow', reason: 'LIMITED_WORKSPACE_ALLOWED', pauseIdleTimer: false, actionKey };
     }
-    if (safeKind === 'exec' && isStrictReadOnlyCommand(command)) {
+    if (safeKind === 'exec' && isStrictReadOnlyCommand(command, { allowedRoot })) {
       return { decision: 'allow', reason: 'READONLY_EXEC_ALLOWED', pauseIdleTimer: false, actionKey };
     }
     return { decision: 'prompt', reason: 'HUMAN_APPROVAL_REQUIRED', pauseIdleTimer: true, actionKey };

@@ -259,6 +259,8 @@ export class ArbiterLedger {
     principalId,
     leaseEpoch,
     ttlSec = 60,
+    bootId = null,
+    pid = null,
     nowUtc = new Date().toISOString(),
     prevMonotonicMs = null,
     nowMonotonicMs = null,
@@ -277,6 +279,12 @@ export class ArbiterLedger {
           'Coordinator lease principal or epoch mismatch.',
           { expectedEpoch: existing.lease_epoch, suppliedEpoch: leaseEpoch }
         );
+      }
+      if (existing.boot_id && typeof bootId === 'string' && bootId && existing.boot_id !== bootId) {
+        throw new ArbiterError('ERR_STALE_LEASE_BOOT_ID', 409, 'Coordinator lease boot_id mismatch.');
+      }
+      if (existing.pid && Number.isInteger(pid) && pid > 0 && Number(existing.pid) !== pid) {
+        throw new ArbiterError('ERR_STALE_LEASE_PID', 409, 'Coordinator lease pid mismatch.');
       }
 
       const nowWallMs = Date.parse(nowUtc);
@@ -480,13 +488,14 @@ export class ArbiterLedger {
       }
 
       const permitRow = getPermit(this.db, permitId);
-      const resolvedCardHash = cardHash || permitRow?.card_hash || computeCardHash({
+      const computedCardHash = computeCardHash({
         taskId,
         projectId: task.project_id,
         specEpoch: task.spec_epoch,
         baseSha: task.base_sha,
         writeSet: parseJsonArrayStrict(task.write_set_json, `tasks(${taskId}).write_set_json`, { required: true })
       });
+      const resolvedCardHash = cardHash || permitRow?.card_hash || computedCardHash;
 
       const existingOutbox = this.db
         .prepare('SELECT * FROM dispatch_outbox WHERE operation_key = ?')
@@ -533,6 +542,14 @@ export class ArbiterLedger {
         };
       }
 
+      if (cardHash) {
+        const matchesPermit = Boolean(permitRow?.card_hash && cardHash === permitRow.card_hash);
+        const matchesComputed = cardHash === computedCardHash;
+        if (!matchesPermit && !matchesComputed) {
+          throw new ArbiterError('ERR_PERMIT_CARD_HASH_MISMATCH', 409, 'Supplied cardHash does not match permit or computed task card hash.');
+        }
+      }
+
       if (expectedVersion !== undefined && Number(task.expected_version) !== Number(expectedVersion)) {
         throw new ArbiterError(
           'ERR_CAS_CONFLICT',
@@ -563,7 +580,11 @@ export class ArbiterLedger {
           `).run(nowUtc, pr.run_id);
           const pausedOutbox = this.getOutboxByRun(pr.run_id);
           if (pausedOutbox?.reservation_id) {
-            releaseReservationNoEffectInTx(this.db, { reservationId: pausedOutbox.reservation_id, nowUtc });
+            if (pausedOutbox.effect_axis === 'NONE') {
+              releaseReservationNoEffectInTx(this.db, { reservationId: pausedOutbox.reservation_id, nowUtc });
+            } else {
+              settleReservationInTx(this.db, { reservationId: pausedOutbox.reservation_id, usageUnknown: true, nowUtc });
+            }
           }
           if (pausedOutbox) {
             this.db.prepare("UPDATE dispatch_outbox SET status = 'RESUMED_SUPERSEDED', updated_at_utc = ? WHERE outbox_id = ?")
@@ -999,6 +1020,9 @@ export class ArbiterLedger {
       if (!run) {
         throw new ArbiterError('ERR_RUN_NOT_FOUND', 404, `Run "${runId}" not found.`);
       }
+      if (!['STARTING', 'RUNNING'].includes(run.state)) {
+        throw new ArbiterError('ERR_INVALID_TRANSITION', 409, `Cannot timeout run "${runId}" from terminal/non-active state "${run.state}".`);
+      }
       const assignment = this.getAssignment(run.assignment_id);
       if (!assignment || assignment.status !== 'ACTIVE' || assignment.fencing_token !== fencingToken) {
         throw new ArbiterError('ERR_STALE_FENCING_TOKEN', 409, 'Stale fencing token on markExternalEffectTimeout.');
@@ -1266,11 +1290,6 @@ export class ArbiterLedger {
       `).run(nowUtc, taskId);
       this.db.prepare(`
         UPDATE reviews SET verdict = 'SUPERSEDED'
-        WHERE task_id = ? AND verdict = 'APPROVE'
-      `).run(taskId);
-      this.db.prepare(`
-        UPDATE reviews
-        SET verdict = 'SUPERSEDED'
         WHERE task_id = ? AND verdict = 'APPROVE'
       `).run(taskId);
 

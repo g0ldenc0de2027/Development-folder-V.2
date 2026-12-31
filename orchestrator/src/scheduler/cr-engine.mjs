@@ -18,6 +18,7 @@ export class CrEngine {
     this.nextCrNumber = Math.max(1, Number(nextCrNumber) || 1);
     this.archives = [];
     this.changeRequests = [];
+    this.seenCrKeys = new Map();
   }
 
   formatCrId(num = this.nextCrNumber) {
@@ -29,6 +30,7 @@ export class CrEngine {
    */
   applyChangeRequest({
     title,
+    crKey = null,
     changedPaths = [],
     breakingContract = false,
     externalEffectApplied = false,
@@ -39,8 +41,14 @@ export class CrEngine {
     if (!title || typeof title !== 'string') {
       throw new ArbiterError('ERR_CR_TITLE_REQUIRED', 400, 'Change request title is required.');
     }
+    if (!Array.isArray(changedPaths)) {
+      throw new ArbiterError('ERR_CR_INVALID_CHANGED_PATHS', 400, 'changedPaths must be an array.');
+    }
     if (!Array.isArray(activeTasks)) {
       throw new ArbiterError('ERR_CR_INVALID_TASKS', 400, 'activeTasks must be an array.');
+    }
+    if (crKey && this.seenCrKeys.has(crKey)) {
+      return { ...this.seenCrKeys.get(crKey), duplicate: true };
     }
     const previousEpoch = this.specEpoch;
     const newEpoch = previousEpoch + 1;
@@ -61,10 +69,10 @@ export class CrEngine {
       let action = 'CONTINUE';
       let archiveRef = null;
 
-      if (scopeViolation || task.scopeBreach) {
+      if (scopeViolation || task.scopeBreach || task.scopeViolation) {
         status = 'SCOPE_BREACH';
         action = 'HALT_AND_QUARANTINE';
-      } else if (externalEffectApplied && touchesScope) {
+      } else if ((task.externalEffectApplied ?? externalEffectApplied) && touchesScope) {
         status = 'COMPENSATION_NEEDED';
         action = 'STOP_AND_COMPENSATE_EFFECT';
       } else if (breakingContract && touchesScope) {
@@ -78,6 +86,7 @@ export class CrEngine {
           newEpoch,
           worktreeBranch: task.branch || `task/${task.taskId}`,
           preservedSha: task.headSha || null,
+          integrityStatus: task.headSha ? 'VERIFIED_SHA' : 'UNVERIFIABLE',
           archivedAtUtc: nowUtc,
         });
       } else if (touchesScope) {
@@ -114,6 +123,7 @@ export class CrEngine {
     this.nextCrNumber = crNumber + 1;
     this.archives.push(...stagedArchives);
     this.changeRequests.push(record);
+    if (crKey) this.seenCrKeys.set(crKey, record);
     return record;
   }
 }
