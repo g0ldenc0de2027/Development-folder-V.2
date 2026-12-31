@@ -1267,19 +1267,28 @@ export function estimateProjectEffort({
 }
 
 export function buildWaveAEconomyDiagnostics(input = {}) {
+  const hasMessages = Array.isArray(input.messages) && input.messages.length > 0;
+  const hasDecisions = Array.isArray(input.decisions) && input.decisions.length > 0;
+  const hasTask = Boolean(input.task && typeof input.task === 'object' && Object.keys(input.task).length > 0);
   return {
     cacheKeySample: deriveLengthFramedCacheKey('wave-a', [String(input.projectId || 'default')]),
-    promptCachePlan: injectPromptCacheBreakpoints({
-      config: input.promptCacheConfig || null,
-      messages: input.messages || [],
-      supportsCaching: Boolean(input.supportsCaching),
-    }),
-    routingPreview: evaluateMultiSignalRoute({
-      signals: input.signals || {},
-      decisions: input.decisions || [],
-      trace: true,
-      guardOverloaded: Boolean(input.guardOverloaded),
-    }),
-    taskFingerprint: computeSecretSafeTaskFingerprint(input.task || {}),
+    promptCachePlan: hasMessages
+      ? injectPromptCacheBreakpoints({
+          config: input.promptCacheConfig || null,
+          messages: input.messages,
+          supportsCaching: Boolean(input.supportsCaching),
+        })
+      : { status: 'NOT_EVALUATED', evaluated: false, reason: 'NO_MESSAGES_SUPPLIED', injectedCount: 0 },
+    routingPreview: hasDecisions
+      ? evaluateMultiSignalRoute({
+          signals: input.signals || {},
+          decisions: input.decisions,
+          trace: true,
+          guardOverloaded: Boolean(input.guardOverloaded),
+        })
+      : { status: 'NOT_EVALUATED', evaluated: false, reason: 'NO_DECISIONS_SUPPLIED', selected: null, decisionTraces: [] },
+    taskFingerprint: hasTask
+      ? computeSecretSafeTaskFingerprint(input.task)
+      : { status: 'NOT_EVALUATED', evaluated: false, reason: 'NO_TASK_SUPPLIED' },
   };
 }

@@ -150,6 +150,7 @@ test('T-571: runCdpVisualGate handles SSRF rejection, missing browser NOT_COVERE
 test('T-571: LIVE headless Chrome/Edge CDP E2E passes clean fixture and catches slop/overflow fixture', async (t) => {
   const browser = discoverLocalCdpBrowser();
   if (!browser.found) {
+    // reason: local Chrome/Edge binary unavailable on runner
     t.skip('No local Chrome/Edge available on runner');
     return;
   }

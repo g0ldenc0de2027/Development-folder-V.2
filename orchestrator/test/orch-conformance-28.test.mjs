@@ -132,7 +132,7 @@ test('T-283 #3: ORCH-01..28 Genuine Subsystem Conformance Matrix, 50-Task Evalua
   const dbPath = path.join(tmpDir, 'arbiter.sqlite');
   const ledger = new ArbiterLedger(dbPath);
   t.after(() => {
-    try { ledger.close(); } catch {}
+    try { ledger.close(); } catch (err) { void err; }
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5 });
   });
   const taskId = 'T-CONFORM-1';

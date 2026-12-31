@@ -22,7 +22,7 @@ const RATCHET_CONFIG_RE = /^config\/(?:test-oracle-baseline|gate-policy|architec
 const ASSERT_CALL_RE = /\b(?:assert\s*\.\s*(?:equal|strictEqual|deepEqual|deepStrictEqual|notEqual|notStrictEqual|throws|rejects|match|doesNotMatch|ok|fail)|expect\s*\([^)]*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual|toContain|toMatch|toThrow|toBeTruthy|toBeDefined|toBeNull|toBeGreaterThan|toBeLessThan)|Assert-|Should\s+-)\b/g;
 const STRICT_MATCHER_RE = /\b(?:assert\s*\.\s*(?:strictEqual|deepStrictEqual|deepEqual|equal|rejects|throws|match)|expect\s*\([^)]*\)\s*\.\s*(?:toStrictEqual|toEqual|toBe|toMatch|toThrow))\b/;
 const WEAK_MATCHER_RE = /\b(?:assert\s*\.\s*ok|expect\s*\([^)]*\)\s*\.\s*(?:toBeTruthy|toBeDefined))\s*\(/;
-const SKIP_ADDED_RE = /\b(?:it|test|describe)\.(?:skip|only)\s*\(|\b(?:xit|xdescribe)\s*\(|-Skip\b/i;
+const SKIP_ADDED_RE = /\b(?:it|test|describe|t)\.(?:skip|only)\s*\(|\b(?:xit|xdescribe)\s*\(|-Skip\b/i;
 const JUSTIFIED_SKIP_RE = /(?:reason|issue|ticket|T-\d{3,})\s*[:=]/i;
 const JSON_KV_NUM_RE = /^\s*"([^"]+)"\s*:\s*(-?\d+(?:\.\d+)?)\s*,?\s*$/;
 
@@ -232,6 +232,13 @@ export function scanDiffCheckwash(diffText) {
             severity: 'ERROR',
             file: target,
             detail: `Ratchet cap raised for "${key}": ${remMap.get(key)} -> ${nextVal}`,
+          });
+        } else if (!remMap.has(key) && Number.isFinite(nextVal) && nextVal > 0 && /test-oracle-baseline\.json$/i.test(target)) {
+          findings.push({
+            ruleId: 'CHECKWASH-BASELINE-RAISE',
+            severity: 'ERROR',
+            file: target,
+            detail: `New non-zero ratchet baseline entry added for "${key}": ${nextVal}`,
           });
         }
       }

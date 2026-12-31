@@ -1,6 +1,6 @@
 # T-594 — P0 Security, ARBITER Core & Reliability Remediation (Wave E0)
 
-- **Статус**: in_progress
+- **Статус**: done
 - **Ветка**: `task/T-594-p0-security-arbiter-core-fixes`
 - **Цель**: Закрыть подтверждённые P0/P1 дефекты аудита A3 (2026-12-30) в `orchestrator/` и `control-center/`, включая `AP-004` полную редакцию PEM, привязку `runId` и `x-df-proxy-auth`, защиту `state-machine`/`context-compiler`/`refinery`/`conformance-runner`/`cr-engine`, починку таймаута `runGitRead`, `agy-acp-policy`, `cleanChildEnv`, `llm-circuit-breaker`, `sqlite-wal-valve`, `usage-receipts`, `auto-calibrate-telemetry`/`token-craft-telemetry`, `DF-SEC-55` в `ai-dialog.mjs`, плюс постоянные антирегрессионные гейты `DF-SEC-45` и Unlisted-Test Gate.
 

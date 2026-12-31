@@ -1,6 +1,6 @@
 # T-602 — Expand Wire 8 Dead-Import Scan to `../` & Eliminate 28 `typeof === 'function'` Checks
 
-- **Статус**: in_progress
+- **Статус**: done
 - **Ветка**: `task/T-602-wire8-parent-dead-imports-orch-cli`
 - **Цель**: Расширить проверку dead-import в `scripts/verify-no-shelfware.mjs` (Wire 8) на относительные родительские пути `../`, заменить все 28 предсуществующих `typeof ... === 'function'` проверок готовности в `orchestrator/src/runtime/cli-subcommands.mjs` и `orchestrator/src/runtime/cli-subcommands-extra.mjs` на безопасные zero-side-effect вызовы / fail-closed пробы без сетевого и дискового I/O, и закрепить регрессионными тестами.
 

@@ -144,7 +144,7 @@ function Compare-SecurityWatchBaseline {
     $newlyUnapproved = [Collections.Generic.List[string]]::new()
     $newlyMissing = [Collections.Generic.List[string]]::new()
     $recovered = [Collections.Generic.List[string]]::new()
-    $greenStates = @('green', 'approved_ready', 'approved_hash_verified')
+    $greenStates = @('green', 'approved_dry_run')
 
     foreach ($label in ($curMap.Keys | Sort-Object)) {
         $curState = $curMap[$label]
@@ -282,8 +282,8 @@ foreach ($projDir in $projects) {
         $results.Add([ordered]@{ label = $label; state = 'config_drifted'; reason = 'CONFIG_SHA256_CHANGED' })
         continue
     }
-    $state = if ($DryRun) { 'approved_ready' } else { 'approved_hash_verified' }
-    $reason = if ($DryRun) { 'APPROVAL_AND_HASH_VERIFIED_DRY_RUN' } else { 'APPROVAL_AND_HASH_VERIFIED_NO_SCAN_EXECUTED' }
+    $state = if ($DryRun) { 'approved_dry_run' } else { 'unchecked_hash_only' }
+    $reason = if ($DryRun) { 'APPROVAL_AND_HASH_VERIFIED_DRY_RUN' } else { 'APPROVAL_AND_HASH_VERIFIED_SCAN_NOT_EXECUTED' }
     $results.Add([ordered]@{ label = $label; state = $state; reason = $reason })
 }
 
@@ -295,7 +295,8 @@ if (-not [string]::IsNullOrWhiteSpace($BaselineReportPath)) {
 $date = Get-Date -Format 'yyyy-MM-dd'
 $reportMdPath = Join-Path $reportDirFull "$date.md"
 $reportJsonPath = Join-Path $reportDirFull "$date.json"
-$attentionCount = @($results | Where-Object { $_.state -notin @('green', 'approved_ready', 'approved_hash_verified') }).Count
+$unscannedCount = @($results | Where-Object { $_.state -ceq 'unchecked_hash_only' }).Count
+$attentionCount = @($results | Where-Object { $_.state -notin @('green', 'approved_dry_run') }).Count
 
 Assert-NoReparseAncestors -TargetPath $reportDirFull -StopAt $rootFull
 [void][IO.Directory]::CreateDirectory($reportDirFull)
@@ -305,6 +306,7 @@ $payload = [ordered]@{
     date              = $date
     dryRun            = [bool]$DryRun
     projectsCount     = $results.Count
+    unscannedCount    = $unscannedCount
     attentionCount    = $attentionCount
     discoveryWarnings = $script:discoveryWarnings
     projects          = @($results)
