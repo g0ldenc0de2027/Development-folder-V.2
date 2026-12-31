@@ -9,21 +9,13 @@ import path from 'node:path';
 const DEFAULT_SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.index', '.worktrees']);
 
 /**
- * Build a child-process env with Git redirect variables stripped so nested `git` calls
- * launched inside `.githooks/*` or worktrees target `--repo-root` / `-C` instead of the caller's index.
+ * Build a child-process env with inherited Git controls stripped so nested `git` calls
+ * launched inside `.githooks/*` or worktrees target the explicit repository, not caller overrides.
  */
 export function cleanGitEnv(baseEnv = process.env) {
   const env = { ...baseEnv };
-  for (const key of [
-    'GIT_DIR',
-    'GIT_WORK_TREE',
-    'GIT_INDEX_FILE',
-    'GIT_OBJECT_DIRECTORY',
-    'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-    'GIT_COMMON_DIR',
-    'GIT_PREFIX',
-  ]) {
-    delete env[key];
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase().startsWith('GIT_')) delete env[key];
   }
   return env;
 }

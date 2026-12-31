@@ -590,7 +590,7 @@
 - `npm --prefix control-center run ds:generate` — PASS; затем `ds:check` — PASS, `ds:audit` — PASS (10/10, PREMIUM, 0 blockers), `build` — PASS.
 - `pwsh -NoProfile -File scripts/verify-anti-fake-green.ps1 -ScanRepoDefaults -IncludeStyleRules -Mode Block` — PASS, просканировано 412 файлов, 0 findings.
 - `pwsh -NoProfile -File scripts/verify-audit-registry.ps1` — PASS, 12 классов, 30 дефектов, 0 предупреждений/исключений.
-- `pwsh -NoProfile -File tests/df-audit-registry-checks.ps1` — PASS, включая проверку дрейфа `repoCommits`.
+- `pwsh -NoProfile -File tests/df-audit-registry-checks.ps1` — PASS, включая missing/null/type/negative/drift regressions для `repoCommits`.
 - `pwsh -NoProfile -File tests/df-docs-and-gc-regressions.ps1` — PASS, 6/6.
 - `pwsh -NoProfile -File tests/df-desk-checks.ps1 -V2Root .` — PASS.
 - `pwsh -NoProfile -File tests/t576-legacy-mining-wave2-checks.ps1` — PASS, 6/6.

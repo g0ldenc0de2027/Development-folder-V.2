@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +10,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = process.env.DF_CONTROL_V2_ROOT
   ? path.resolve(process.env.DF_CONTROL_V2_ROOT)
   : path.resolve(HERE, '..', '..');
+const HISTORICAL_TASK_BASE_SHA = 'e9c5e5881a3e95777c6a608d17e5ff3ad826cf8f';
 const gateUtils = await import(pathToFileURL(path.join(REPO_ROOT, 'scripts', 'lib', 'gate-utils.mjs')).href);
 const { cleanGitEnv, parseFlagValue, readJsonSafe, readUtf8StripBom, relPosix, walkRepoFiles } = gateUtils;
 
@@ -54,6 +56,7 @@ test('T-607 documentation links resolve through the archived task rollup', () =>
   );
   const staleLinks = [];
   const unresolvedRollupLinks = [];
+  const unverifiedHistoricalTaskLinks = [];
 
   for (const docPath of docs) {
     const markdown = fs.readFileSync(docPath, 'utf8');
@@ -66,16 +69,29 @@ test('T-607 documentation links resolve through the archived task rollup', () =>
       }
       const taskLink = /(?:^|\/)tasks\/T-(\d{3,})-[^/?#\s)]+\.md(?:[?#].*)?$/i.exec(href);
       if (taskLink && Number(taskLink[1]) <= 589) {
-        staleLinks.push({ doc: relPosix(REPO_ROOT, docPath), href });
+        const historicalSource = new RegExp(
+          `^https://github\\.com/g0ldenc0de2027/Development-folder-V\\.2/blob/${HISTORICAL_TASK_BASE_SHA}/(tasks/T-${taskLink[1]}-[^/?#\\s)]+\\.md)$`,
+          'i',
+        ).exec(href);
+        if (!historicalSource) {
+          staleLinks.push({ doc: relPosix(REPO_ROOT, docPath), href });
+        } else {
+          try {
+            execFileSync('git', ['-C', REPO_ROOT, 'cat-file', '-e', `${HISTORICAL_TASK_BASE_SHA}:${historicalSource[1]}`], { stdio: 'ignore' });
+          } catch {
+            unverifiedHistoricalTaskLinks.push({ doc: relPosix(REPO_ROOT, docPath), href });
+          }
+        }
       }
     }
   }
 
   assert.deepEqual(staleLinks, []);
   assert.deepEqual(unresolvedRollupLinks, []);
+  assert.deepEqual(unverifiedHistoricalTaskLinks, []);
 });
 
-test('cleanGitEnv removes Git redirection variables without changing the input', () => {
+test('cleanGitEnv removes all case-insensitive Git environment controls without changing the input', () => {
   const input = {
     PATH: 'fixture-path',
     GIT_DIR: 'fixture-dir',
@@ -85,6 +101,10 @@ test('cleanGitEnv removes Git redirection variables without changing the input',
     GIT_ALTERNATE_OBJECT_DIRECTORIES: 'fixture-alternates',
     GIT_COMMON_DIR: 'fixture-common',
     GIT_PREFIX: 'fixture-prefix',
+    GIT_CONFIG_COUNT: '1',
+    git_config_key_0: 'core.fsmonitor=true',
+    GIT_SHALLOW_FILE: 'fixture-shallow-file',
+    GIT_TERMINAL_PROMPT: '0',
   };
   const original = { ...input };
   const clean = cleanGitEnv(input);
