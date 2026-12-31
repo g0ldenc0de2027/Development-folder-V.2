@@ -2,6 +2,7 @@
   "schemaVersion": 3,
   "product": "DF Control Center",
   "version": "1.0.0-v3.27",
+  "packageVersion": "1.0.0",
   "modelOnlyTools": ["app_estimate_project_effort", "app_release_passport_action", "df_import_radarscout_blueprint"],
   "groups": [
     {

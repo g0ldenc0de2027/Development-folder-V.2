@@ -38,6 +38,44 @@ if (Test-Path -LiteralPath $capMapPath -PathType Leaf) {
 
 Import-Module (Join-Path $PSScriptRoot 'lib/DfMcp.psm1') -Force
 
+# Auto-bind CallerProjectId from .etalon.json (projectId/project_id) or knowledge/catalog.json only when omitted.
+if (-not $PSBoundParameters.ContainsKey('CallerProjectId')) {
+    $etalonCandidates = @(
+        (Join-Path $ProjectRoot '.etalon.json')
+    )
+    $parent1 = Split-Path -Parent $ProjectRoot
+    if (-not [string]::IsNullOrWhiteSpace($parent1) -and (Split-Path -Leaf $parent1) -ceq '.worktrees') {
+        $adminRoot = Split-Path -Parent $parent1
+        if (-not [string]::IsNullOrWhiteSpace($adminRoot)) {
+            $etalonCandidates += (Join-Path $adminRoot '.etalon.json')
+        }
+    }
+    foreach ($ep in $etalonCandidates) {
+        if (-not [IO.File]::Exists($ep)) { continue }
+        try {
+            $ed = [IO.File]::ReadAllText($ep, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
+            foreach ($propName in @('projectId', 'project_id')) {
+                if ($ed.PSObject.Properties[$propName] -and -not [string]::IsNullOrWhiteSpace([string]$ed.$propName)) {
+                    $CallerProjectId = ([string]$ed.$propName).Trim()
+                    break
+                }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($CallerProjectId)) { break }
+        } catch {}
+    }
+    if ([string]::IsNullOrWhiteSpace($CallerProjectId)) {
+        $catPath = Join-Path $ProjectRoot 'knowledge/catalog.json'
+        if ([IO.File]::Exists($catPath)) {
+            try {
+                $catDoc = [IO.File]::ReadAllText($catPath, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json
+                if ($catDoc.PSObject.Properties['projectId'] -and -not [string]::IsNullOrWhiteSpace([string]$catDoc.projectId)) {
+                    $CallerProjectId = ([string]$catDoc.projectId).Trim()
+                }
+            } catch {}
+        }
+    }
+}
+
 $utf8NoBom = [Text.UTF8Encoding]::new($false)
 [Console]::InputEncoding = $utf8NoBom
 [Console]::OutputEncoding = $utf8NoBom

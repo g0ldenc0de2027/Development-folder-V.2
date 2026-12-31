@@ -817,7 +817,7 @@ db.close();
         [IO.File]::WriteAllText($seedPath, $seedJs, $utf8)
         & $nodeExe --disable-warning=ExperimentalWarning $seedPath $arbDb
         if ($LASTEXITCODE -ne 0) { throw "SEED_ARBITER_DB_FAILED:$LASTEXITCODE" }
-        $arbCtx = @{ ProjectRoot = $lcMcpProj; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $projId }
+        $arbCtx = @{ ProjectRoot = $lcMcpProj; IndexPath = $indexFile; AuditLogPath = $auditFile; DefaultCallerProjectId = $projId; DefaultCallerRole = 'role:lead-ai' }
         $oSt = Read-ToolResult orch_status ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":706,"method":"tools/call","params":{"name":"orch_status","arguments":{}}}' -Context $arbCtx) | ConvertFrom-Json)
         Assert-ToolField orch_status $oSt activeRuns 1
         $oTk = Read-ToolResult orch_tasks ((Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":707,"method":"tools/call","params":{"name":"orch_tasks","arguments":{"limit":10}}}' -Context $arbCtx) | ConvertFrom-Json)

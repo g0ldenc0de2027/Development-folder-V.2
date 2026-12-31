@@ -3,7 +3,7 @@ param([Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][string]
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $ProjectRoot 'scripts/lib/DfMcp.psm1') -Force
-$context = @{ ProjectRoot = $ProjectRoot; AuditLogPath = $AuditFile; DefaultCallerRole = 'role:lead-ai' }
+$context = @{ ProjectRoot = $ProjectRoot; AuditLogPath = $AuditFile; DefaultCallerProjectId = 'sample-01'; DefaultCallerRole = 'role:lead-ai' }
 function Get-PreviewTree {
     $rows = foreach ($item in Get-ChildItem -LiteralPath $ProjectRoot -Force -Recurse | Sort-Object FullName) {
         $item.Refresh()

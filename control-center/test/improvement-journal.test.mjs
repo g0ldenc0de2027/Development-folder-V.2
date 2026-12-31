@@ -14,7 +14,7 @@ import {
   runKbMemoryFilter,
   selectInspectorPanel,
 } from '../src/core/improvement-journal-logic.mjs';
-import { ImprovementJournalStore } from '../src/core/improvement-journal-store.mjs';
+import { ImprovementJournalStore, openImprovementJournalStore } from '../src/core/improvement-journal-store.mjs';
 import {
   buildInspectorInvocation,
   defaultCliExecutor,
@@ -697,4 +697,21 @@ test('T-582: ported fleet hotfixes enforce free WorkBuddy model, hardened CLI fl
   const { fileURLToPath } = await import('node:url');
   const helpOut = execFileSync(process.execPath, [fileURLToPath(new URL('../scripts/fleet-run.mjs', import.meta.url)), '--help'], { encoding: 'utf8' });
   assert.match(helpOut, /strictly hy4\.1-flash free/);
+});
+
+test('T-598: openImprovementJournalStore refuses fallback to pluginRoot/cwd', () => {
+  const prev = process.env.DF_CONTROL_DATA_DIR;
+  delete process.env.DF_CONTROL_DATA_DIR;
+  try {
+    assert.throws(
+      () => openImprovementJournalStore({ pluginRoot: '/tmp/plugin-should-not-write' }),
+      /IJ_DATA_DIR_REQUIRED/,
+    );
+    assert.throws(
+      () => openImprovementJournalStore({}),
+      /IJ_DATA_DIR_REQUIRED/,
+    );
+  } finally {
+    if (prev !== undefined) process.env.DF_CONTROL_DATA_DIR = prev;
+  }
 });
