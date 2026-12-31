@@ -141,6 +141,32 @@ test('Improvement Journal exposes audit_shelfware and seeds deduplicated shelfwa
     assert.equal(secondSeed.deduplicatedCount, 0);
     assert.equal(secondSeed.autoClosedCount, 0);
 
+    // Real synthetic fixture with an unwired module proves seeding & deduplication (not vacuous 0/0!)
+    const synRoot = path.join(tmp, 'syn-repo');
+    await fs.mkdir(path.join(synRoot, 'control-center', 'src', 'core'), { recursive: true });
+    await fs.mkdir(path.join(synRoot, 'control-center', 'src', 'server'), { recursive: true });
+    await fs.mkdir(path.join(synRoot, 'control-center', 'src', 'ui'), { recursive: true });
+    await fs.mkdir(path.join(synRoot, 'scripts', 'lib'), { recursive: true });
+    await fs.mkdir(path.join(synRoot, 'config'), { recursive: true });
+    await fs.copyFile(path.join(REPO_ROOT, 'scripts', 'verify-no-shelfware.mjs'), path.join(synRoot, 'scripts', 'verify-no-shelfware.mjs'));
+    await fs.copyFile(path.join(REPO_ROOT, 'scripts', 'lib', 'dom-contract.mjs'), path.join(synRoot, 'scripts', 'lib', 'dom-contract.mjs'));
+    await fs.writeFile(path.join(synRoot, 'control-center', 'src', 'server', 'mcp-server.mjs'), "export const ok = true;\n", 'utf8');
+    await fs.writeFile(path.join(synRoot, 'control-center', 'src', 'core', 'orphan-demo.mjs'), "export const dead = 1;\n", 'utf8');
+    await fs.writeFile(path.join(synRoot, 'control-center', 'src', 'ui', 'app.mjs'), "export const ui = true;\n", 'utf8');
+    await fs.writeFile(path.join(synRoot, 'control-center', 'capabilities.json'), '{"modules":[]}\n', 'utf8');
+    await fs.writeFile(path.join(synRoot, 'config', 'shelfware-baseline.json'), '{"maxAllowedUnwired":0,"allowedUnwired":[]}\n', 'utf8');
+    const synCtx = {
+      roots: { dataDir: path.join(tmp, 'syn-data'), v2Root: synRoot, kbRoot: '', kbVaultStatus: 'disconnected' },
+      store: { async appendOperatorAudit() { return true; } },
+    };
+    const synSeed1 = await handler({ action: 'seed_shelfware_findings' }, synCtx);
+    assert.equal(synSeed1.ok, true);
+    assert.ok(synSeed1.createdCount >= 1, `Expected >=1 created finding on synthetic orphan repo, got ${synSeed1.createdCount}`);
+    const synSeed2 = await handler({ action: 'seed_shelfware_findings' }, synCtx);
+    assert.equal(synSeed2.ok, true);
+    assert.equal(synSeed2.createdCount, 0);
+    assert.ok(synSeed2.deduplicatedCount >= 1, `Expected >=1 deduplicated finding on second run, got ${synSeed2.deduplicatedCount}`);
+
     // T-548: stale open shelfware_audit finding is auto-closed when sleeping=0 & unwired=0
     const stale = await handler({
       action: 'add_finding',

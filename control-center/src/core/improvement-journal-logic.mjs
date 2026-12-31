@@ -359,7 +359,8 @@ export function evaluateSharedKbPromotionGates(item = {}) {
   const cat = normalizeCategory(item.category);
   const gate2RecurrenceOrImpact = repeatCount >= 2 || sev === 'P0' || sev === 'P1' || cat === 'security';
   const st = String(item.status || '').toLowerCase();
-  const gate3VerifiedFix = (st === 'fixed' || st === 'auto_fixed') && (guard.length >= 4 || Boolean(item.afterMetric));
+  const gate3VerifiedFix = (st === 'fixed' || st === 'auto_fixed')
+    && ((guard.length >= 10 && /(?:test|spec|check|verify|ps1|mjs|gate|assert|smoke)/i.test(guard)) || afterMetric.length >= 6);
 
   const gates = [
     { id: 'G1_CLEAN_PORTABLE', ok: gate1PortableClean, label: 'Без секретов и личных путей, ясный класс ошибки' },

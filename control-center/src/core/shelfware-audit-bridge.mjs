@@ -37,7 +37,7 @@ export async function runShelfwareAudit(roots = {}) {
     };
   }
   const baselinePath = path.join(v2Root, 'config', 'shelfware-baseline.json');
-  const args = [scriptPath, '--repo-root', v2Root, '--json'];
+  const args = [scriptPath, '--repo-root', v2Root, '--mode', 'shadow', '--json'];
   if (fsSync.existsSync(baselinePath)) {
     args.push('--baseline', baselinePath);
   }

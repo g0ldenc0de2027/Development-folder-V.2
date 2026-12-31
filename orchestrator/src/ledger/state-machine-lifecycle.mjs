@@ -15,7 +15,6 @@ import {
 import {
   defaultCheckWorktreeEffect,
   defaultIsProcessAlive,
-  defaultVerifyPidStartTime,
   verifyPidStartTimeStatus,
   hasFailureTelemetry,
   recordFailureTelemetry,

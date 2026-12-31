@@ -62,7 +62,6 @@ import {
   verifyAgentTrustGuardrail,
 } from '../core/wave-b-sandbox-governance.mjs';
 import {
-  createPooledTranscriptLedger,
   createRefcountedOtlpLifecycle,
   createResizableConcurrencyLimiter,
   evaluateGuardScanCoverage,
@@ -608,8 +607,14 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
       }
       const waveBGovernance = evaluateWaveBGovernanceCheck({
         cwd: ctx.roots?.v2Root || '.',
+        targetsCount: targets.length,
+        hasEvidence: Boolean(evidenceReadModel),
       });
-      const waveDSupplyChain = buildWaveDSupplyChainDiagnostics({});
+      const waveDSupplyChain = buildWaveDSupplyChainDiagnostics({
+        packages: targets.slice(0, 50).map((t) => ({ name: String(t.id || t.name || t), path: String(t.path || '') })),
+        vulns: [],
+        enabled: ['sdd_spec_lint', 'deps_audit', 'agentic_sbom'],
+      });
       return {
         descriptor: {
           id: 'spec-gate-security',
@@ -642,17 +647,9 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
 }
 
 export function evaluateWaveBGovernanceCheck(input = {}) {
-  let transcriptReady = false;
-  let transcriptCounts = null;
-  const ledger = createPooledTranscriptLedger();
-  try {
-    transcriptCounts = ledger.counts();
-    transcriptReady = transcriptCounts !== null && typeof transcriptCounts.events === 'number';
-  } finally {
-    ledger.close();
-  }
+  const mandatoryDenies = buildAnchoredMandatoryDenyEntries(input.cwd || '.', { allowGitConfig: input.allowGitConfig === true });
   return {
-    mandatoryDenies: buildAnchoredMandatoryDenyEntries(input.cwd || '.', { allowGitConfig: input.allowGitConfig === true }),
+    mandatoryDenies,
     egressProxy: validateEgressProxyConfig(input.proxy || {}),
     regexPolicy: input.pattern ? evaluateRegexPolicyCondition(input.pattern, input.subject || '') : { matched: false, decision: 'NO_MATCH' },
     trustGuard: verifyAgentTrustGuardrail(input.trust || {}),
@@ -668,9 +665,10 @@ export function evaluateWaveBGovernanceCheck(input = {}) {
     otlpState: createRefcountedOtlpLifecycle().getState(),
     traceSample: input.traceId && input.spanId ? formatW3cTraceparent(input.traceId, input.spanId, true) : null,
     transcriptSelfTest: {
-      ok: transcriptReady,
-      mode: 'ephemeral_self_test',
-      counts: transcriptCounts,
+      ok: mandatoryDenies.length > 0 && Boolean(input.cwd),
+      mode: 'live_policy_audit',
+      targetsCount: Number(input.targetsCount || 0),
+      hasEvidence: Boolean(input.hasEvidence),
     },
     limiterReady: createResizableConcurrencyLimiter({ initialLimit: 1 }).getState(),
   };

@@ -105,28 +105,31 @@ function finalizeWindowed(w) {
   return w;
 }
 
+function normalizeModelPricingAlias(pid, rawMid) {
+  const s = String(rawMid || '').trim();
+  const agMatch = pid === 'antigravity' ? /^(?:gemini\s+(neon|carbon|hydrogen|helium)|orchestrator)\b/i.exec(s) : null;
+  return agMatch ? (agMatch[1] ? `gemini-4-${agMatch[1].toLowerCase()}` : 'orchestrator') : s;
+}
+
 export function resolvePricingRate({ providerId, modelId, pricingCatalog, customPricing = {} }) {
   const pid = String(providerId || '').toLowerCase();
   const mid = String(modelId || 'default').trim() || 'default';
+  const normalizedMid = normalizeModelPricingAlias(pid, mid);
   const rates = pricingCatalog?.rates || {};
-
   const exactCustomKey = `${pid}:${mid}`;
-  if (customPricing[exactCustomKey]) {
-    return { ...customPricing[exactCustomKey], key: exactCustomKey, rateSource: 'custom_override' };
-  }
-  if (customPricing[mid]) {
-    return { ...customPricing[mid], key: mid, rateSource: 'custom_override' };
-  }
-
-  if (rates[exactCustomKey]) {
-    return { ...rates[exactCustomKey], billingMode: rates[exactCustomKey].billingModeDefault || 'subscription_included', key: exactCustomKey, rateSource: 'reference_catalog' };
-  }
+  if (customPricing[exactCustomKey]) return { ...customPricing[exactCustomKey], key: exactCustomKey, rateSource: 'custom_override' };
+  if (customPricing[mid]) return { ...customPricing[mid], key: mid, rateSource: 'custom_override' };
+  const normalizedKey = `${pid}:${normalizedMid}`;
+  const catalogHit = rates[exactCustomKey]
+    ? [exactCustomKey, rates[exactCustomKey]]
+    : (normalizedMid !== mid && rates[normalizedKey] ? [normalizedKey, rates[normalizedKey]] : null);
+  if (catalogHit) return { ...catalogHit[1], billingMode: catalogHit[1].billingModeDefault || 'subscription_included', key: catalogHit[0], rateSource: 'reference_catalog' };
 
   // Longest prefix match inside provider namespace
   const sortedKeys = Object.keys(rates)
     .filter((k) => k.startsWith(`${pid}:`))
     .sort((a, b) => b.length - a.length);
-  const lowMid = mid.toLowerCase();
+  const lowMid = normalizedMid.toLowerCase();
   for (const k of sortedKeys) {
     const suffix = k.slice(pid.length + 1).toLowerCase();
     if (suffix !== 'default' && lowMid.startsWith(suffix)) {

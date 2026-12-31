@@ -243,7 +243,12 @@ test('store deduplicates findings, tracks timeline, and module enforces auth + L
 
     const localKb = await handler({ action: 'save_to_local_kb', id: sec.item.id }, ctx);
     assert.equal(localKb.ok, true);
+    assert.match(localKb.ref, /^data\/knowledge\/inbox\/imp-.*\.json$/);
     assert.equal(fsSync.existsSync(path.join(v2Root, localKb.ref)), true);
+    const localDraft = JSON.parse(await fs.readFile(path.join(v2Root, localKb.ref), 'utf8'));
+    assert.equal(localDraft.schemaVersion, 2);
+    assert.equal(localDraft.scope, 'local');
+    assert.equal(localDraft.sourceItemId, sec.item.id);
 
     const failPromo = await handler({ action: 'promote_to_shared_kb', id: sec.item.id }, ctx);
     assert.equal(failPromo.recoverable, true);
@@ -259,6 +264,19 @@ test('store deduplicates findings, tracks timeline, and module enforces auth + L
     assert.equal(qDoc.status, 'draft');
     assert.equal(qDoc.scope, 'shared');
     assert.ok(qDoc.projectId && qDoc.text && qDoc.author && qDoc.runtime && qDoc.createdAt);
+
+    // T-599: reconcile_shared_kb transitions accepted catalog items to shared_kb_promoted
+    await fs.mkdir(path.join(kbRoot, 'knowledge'), { recursive: true });
+    await fs.writeFile(
+      path.join(kbRoot, 'knowledge', 'catalog.json'),
+      JSON.stringify({ schemaVersion: 2, records: [{ id: qDoc.id, status: 'accepted', improvementId: sec.item.id }] }),
+      'utf8',
+    );
+    const rec = await handler({ action: 'reconcile_shared_kb' }, ctx);
+    assert.equal(rec.ok, true);
+    assert.equal(rec.promotedCount, 1);
+    const afterRec = await handler({ action: 'get', id: sec.item.id }, ctx);
+    assert.equal(afterRec.item.kbTier, 'shared_kb_promoted');
 
     const summary = await mod.getSummary(ctx);
     assert.equal(summary.data.stats.total, 2);

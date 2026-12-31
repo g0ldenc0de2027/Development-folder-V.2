@@ -640,7 +640,11 @@ export function createDesignSystemModule() {
           tokenListingCount: listing?.count || 0,
           tokensSample: (listing?.tokens || []).filter((t) => t.layer !== 'primitive'),
           doesNotDo: DOES_NOT_DO,
-          waveDVisual: buildWaveDDesignVisualDiagnostics({}),
+          waveDVisual: buildWaveDDesignVisualDiagnostics({
+            tokens: (listing?.tokens || []).filter((t) => t.layer !== 'primitive'),
+            diff: { entries: (upgradeFindings || []).slice(0, 20).map((f) => ({ id: f.id || f.code || 'finding', kind: f.severity || 'info', message: f.message || f.title || '' })) },
+            artifactDigest: (typeof cssOut === 'string' ? cssOut : cssOut?.sha256) || '',
+          }),
         },
       };
     },

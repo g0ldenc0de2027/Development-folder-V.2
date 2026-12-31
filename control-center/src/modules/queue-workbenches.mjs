@@ -818,7 +818,11 @@ export function createQueueWorkbenchesModule() {
       }
 
       const reviewCount = allTickets.filter((t) => t.status === 'READY_FOR_CROSS_VENDOR_REVIEW').length;
-      const waveCCockpit = buildWaveCCockpitDiagnostics({ nowMs: Date.now() });
+      const waveCCockpit = buildWaveCCockpitDiagnostics({
+        nowMs: Date.now(),
+        workflows: allTickets.slice(0, 50).map((t) => ({ id: t.id, status: t.status, title: t.title })),
+        branch: { ticketsCount: allTickets.length, collisionsCount: collisions.length },
+      });
 
       return {
         descriptor: {

@@ -22,7 +22,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(HERE, '..');
 
 function parseArgs(argv) {
-  const opts = { repoRoot: DEFAULT_REPO_ROOT, baseline: '', mode: 'shadow', json: false };
+  const opts = { repoRoot: DEFAULT_REPO_ROOT, baseline: '', mode: 'block', json: false };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--repo-root') {
@@ -72,12 +72,149 @@ function stripComments(src) {
     .replace(/(^|[^:\\])\/\/.*$/gm, '$1');
 }
 
+const REGEX_PREV_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'yield', 'await', 'of', 'in', 'new', 'typeof', 'void', 'delete', 'else', 'do', 'export', 'default',
+]);
+
+function stripCommentsAndStrings(src) {
+  const s = String(src || '');
+  const n = s.length;
+  let i = 0;
+  let out = '';
+  let canStartRegex = true;
+
+  const isIdentStart = (ch) => /[A-Za-z_$]/.test(ch);
+  const isIdentPart = (ch) => /[A-Za-z0-9_$]/.test(ch);
+
+  const scanTemplate = () => {
+    // Opening backtick already consumed
+    out += ' ';
+    while (i < n) {
+      const ch = s[i];
+      if (ch === '\\') { i += 2; continue; }
+      if (ch === '`') {
+        i += 1;
+        out += ' ';
+        canStartRegex = false;
+        return;
+      }
+      if (ch === '$' && s[i + 1] === '{') {
+        i += 2;
+        out += ' (';
+        canStartRegex = true;
+        scanCode(true);
+        out += ') ';
+        continue;
+      }
+      if (ch === '\n') out += '\n';
+      i += 1;
+    }
+    out += ' ';
+    canStartRegex = false;
+  };
+
+  const scanCode = (stopAtBrace) => {
+    let braceDepth = 0;
+    while (i < n) {
+      const ch = s[i];
+      const next = s[i + 1];
+
+      if (ch === '/' && next === '/') {
+        i += 2;
+        while (i < n && s[i] !== '\n') i += 1;
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        i += 2;
+        while (i < n && !(s[i] === '*' && s[i + 1] === '/')) i += 1;
+        i += 2;
+        out += ' ';
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        const q = ch;
+        i += 1;
+        while (i < n && s[i] !== q) {
+          if (s[i] === '\\') i += 2;
+          else if (s[i] === '\n') break;
+          else i += 1;
+        }
+        if (i < n && s[i] === q) i += 1;
+        out += `${q}${q}`;
+        canStartRegex = false;
+        continue;
+      }
+      if (ch === '`') {
+        i += 1;
+        scanTemplate();
+        continue;
+      }
+      if (ch === '/' && canStartRegex) {
+        i += 1;
+        let inCharClass = false;
+        while (i < n) {
+          const rc = s[i];
+          if (rc === '\\') { i += 2; continue; }
+          if (rc === '\n') break;
+          if (rc === '[') { inCharClass = true; i += 1; continue; }
+          if (rc === ']' && inCharClass) { inCharClass = false; i += 1; continue; }
+          if (rc === '/' && !inCharClass) {
+            i += 1;
+            while (i < n && /[a-z]/i.test(s[i])) i += 1;
+            break;
+          }
+          i += 1;
+        }
+        out += '/(?:)/';
+        canStartRegex = false;
+        continue;
+      }
+      if (isIdentStart(ch)) {
+        const start = i;
+        i += 1;
+        while (i < n && isIdentPart(s[i])) i += 1;
+        const word = s.slice(start, i);
+        out += word;
+        canStartRegex = REGEX_PREV_KEYWORDS.has(word);
+        continue;
+      }
+      if (/[0-9]/.test(ch)) {
+        const start = i;
+        i += 1;
+        while (i < n && /[0-9A-Za-z_.]/.test(s[i])) i += 1;
+        out += s.slice(start, i);
+        canStartRegex = false;
+        continue;
+      }
+      if (stopAtBrace && ch === '}') {
+        if (braceDepth === 0) {
+          i += 1;
+          return;
+        }
+        braceDepth -= 1;
+      } else if (stopAtBrace && ch === '{') {
+        braceDepth += 1;
+      }
+      out += ch;
+      if (!/\s/.test(ch)) {
+        canStartRegex = '=([{:;,!?&|^~+-*%<>'.includes(ch) || ch === '}';
+      }
+      i += 1;
+    }
+  };
+
+  scanCode(false);
+  return out;
+}
+
 function stripImportAndTypeofLines(src) {
-  return stripComments(src)
-    .replace(/^\s*import\s+['"][^'"]+['"]\s*;?\s*$/gm, '')
-    .replace(/^\s*(?:import|export)\s+(?:type\s+)?[^;]*?\bfrom\s+['"][^'"]+['"]\s*;?/gm, '')
-    .replace(/typeof\s+[A-Za-z0-9_$.]+\s*[!=]==?\s*['"]function['"]/g, 'false')
-    .replace(/['"]function['"]\s*[!=]==?\s*typeof\s+[A-Za-z0-9_$.]+/g, 'false');
+  return stripCommentsAndStrings(
+    stripComments(src)
+      .replace(/^\s*import\s+['"][^'"]+['"]\s*;?\s*$/gm, '')
+      .replace(/^\s*(?:import|export)\s+(?:type\s+)?[^;]*?\bfrom\s+['"][^'"]+['"]\s*;?/gm, '')
+      .replace(/typeof\s+[A-Za-z0-9_$.]+\s*[!=]==?\s*['"]function['"]/g, 'false')
+      .replace(/['"]function['"]\s*[!=]==?\s*typeof\s+[A-Za-z0-9_$.]+/g, 'false'),
+  );
 }
 
 function extractExportedSymbols(src) {
@@ -383,6 +520,8 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
   }
   const ccCoreDir = path.join(ccRoot, 'src', 'core');
   let semanticUnwired = 0;
+  let coreExportTotal = 0;
+  let coreExportUsed = 0;
   for (const cf of ccAll) {
     if (!ccReach.has(cf)) continue;
     if (!cf.startsWith(ccCoreDir + path.sep)) continue;
@@ -390,15 +529,18 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
     if (syms.length === 0) continue;
     let anyCalled = false;
     for (const sym of syms) {
+      coreExportTotal += 1;
       const re = new RegExp(`\\b${escapeRegex(sym)}\\b`);
+      let symCalled = false;
       for (const [otherFile, txt] of strippedSemanticMap) {
         if (otherFile === cf) continue;
         if (re.test(txt)) {
+          symCalled = true;
           anyCalled = true;
           break;
         }
       }
-      if (anyCalled) break;
+      if (symCalled) coreExportUsed += 1;
     }
     if (!anyCalled) {
       semanticUnwired += 1;
@@ -408,6 +550,40 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
         kind: 'semantic_wiring',
         status: 'unwired',
       });
+    }
+  }
+  const unusedExportsCount = Math.max(0, coreExportTotal - coreExportUsed);
+  const coreExportCoveragePct = coreExportTotal > 0
+    ? Math.round((coreExportUsed / coreExportTotal) * 1000) / 10
+    : 100;
+  // Expand dead-import checks across orchestrator/src and desktop/src as well.
+  const extraDeadImportDirs = [
+    { files: orchAll.filter((f) => orchReach.has(f)), subsystem: 'orchestrator' },
+    { files: deskAll.filter((f) => deskReach.has(f)), subsystem: 'desktop' },
+  ];
+  for (const group of extraDeadImportDirs) {
+    for (const ef of group.files) {
+      const raw = stripComments(fs.readFileSync(ef, 'utf8'));
+      const body = stripImportAndTypeofLines(raw);
+      for (const m of raw.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"]\.\/[^'"]+['"]/g)) {
+        for (const part of m[1].split(',')) {
+          const clean = part.trim();
+          if (!clean) continue;
+          const asParts = clean.split(/\s+as\s+/);
+          const localName = (asParts[1] || asParts[0]).trim();
+          if (!localName) continue;
+          const re = new RegExp(`\\b${escapeRegex(localName)}\\b`);
+          if (!re.test(body)) {
+            semanticUnwired += 1;
+            items.push({
+              id: `dead-import:${relPosix(repoRoot, ef)}:${localName}`,
+              subsystem: group.subsystem,
+              kind: 'semantic_wiring',
+              status: 'unwired',
+            });
+          }
+        }
+      }
     }
   }
   const ccServerDir = path.join(ccRoot, 'src', 'server');
@@ -498,6 +674,8 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
       missingViews: missingViews.length,
       unwiredTools,
       semanticUnwired,
+      unusedExportsCount,
+      coreExportCoveragePct,
       installerShipsSrc,
     },
     bySubsystem,

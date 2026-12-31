@@ -1011,7 +1011,22 @@ export function createKnowledgeBaseModule() {
             inboxItems: inboxPage.items,
           },
           lastKbResult,
-          waveCMemory: buildWaveCMemoryDiagnostics({}),
+          waveCMemory: buildWaveCMemoryDiagnostics({
+            search: {
+              rows: (inboxPage?.items || []).slice(0, 50).map((it) => ({
+                id: String(it.draftId || it.id || ''),
+                kind: 'inbox_draft',
+                title: String(it.title || it.draftId || ''),
+                createdAtMs: Date.parse(it.createdAt || '') || 0,
+              })),
+              limit: 20,
+              stage: 'index',
+            },
+            results: (inboxPage?.items || []).slice(0, 20).map((it) => ({
+              id: String(it.draftId || it.id || ''),
+              body: String(it.title || it.summary || ''),
+            })),
+          }),
         },
       };
     },

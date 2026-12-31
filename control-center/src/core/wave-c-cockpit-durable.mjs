@@ -260,8 +260,11 @@ export function deriveDeterministicChildWorkflowId({ parentWorkflowId = '', step
  */
 export function evaluateReplaySafeEnqueue({
   inStep = false,
-  recordedStep = null,
   requestedName = '',
+  recordedStep = null,
+  expectedChildWorkflowId = '',
+  parentWorkflowId = '',
+  stepSeq = undefined,
   parentDeadlineMs = null,
   explicitTimeoutMs = undefined,
   nowMs = null,
@@ -283,9 +286,21 @@ export function evaluateReplaySafeEnqueue({
     if (recordedStep.functionName !== String(requestedName ?? '')) {
       return { ok: false, errorCode: 'UNEXPECTED_STEP_REPLAY_MISMATCH' };
     }
-    const persistedDeadline = (typeof recordedStep.deadlineMs === 'number' && Number.isFinite(recordedStep.deadlineMs))
-      ? recordedStep.deadlineMs
-      : null;
+    const derivedExpected = expectedChildWorkflowId
+      ? String(expectedChildWorkflowId)
+      : (parentWorkflowId && stepSeq !== undefined
+        ? deriveDeterministicChildWorkflowId({ parentWorkflowId, stepSeq })
+        : '');
+    if (derivedExpected && recordedStep.childWorkflowId !== derivedExpected) {
+      return { ok: false, errorCode: 'REPLAY_CHILD_WORKFLOW_ID_MISMATCH' };
+    }
+    let persistedDeadline = null;
+    if (recordedStep.deadlineMs !== null && recordedStep.deadlineMs !== undefined) {
+      if (typeof recordedStep.deadlineMs !== 'number' || !Number.isFinite(recordedStep.deadlineMs) || recordedStep.deadlineMs <= 0) {
+        return { ok: false, errorCode: 'INVALID_REPLAY_DEADLINE_MS' };
+      }
+      persistedDeadline = recordedStep.deadlineMs;
+    }
     return {
       ok: true,
       replayed: true,

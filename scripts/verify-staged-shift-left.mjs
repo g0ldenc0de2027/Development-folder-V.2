@@ -22,9 +22,10 @@ const TEXT_EXTS = new Set([
 ]);
 
 const CONFLICT_MARKER_RE = /^(?:<{7}|>{7}) /;
+const CODE_CONFLICT_MARKER_RE = /^\s*(?:<{7}|>{7})\s|^\s*={7}(?:\s|$)/;
 const INLINE_STYLE_ATTR_RE = /\sstyle\s*=\s*["']/i;
 const INLINE_HANDLER_ATTR_RE = /\son[a-z]+\s*=\s*["']/i;
-const EMOJI_RE = /[\u{1F300}-\u{1FAFF}]/u;
+const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
 
 function cleanGitEnvPreserveIndex(baseEnv = process.env) {
   const env = {};
@@ -91,6 +92,7 @@ function readHeadBlobFromGit(repoRoot, relPath, env) {
     return execFileSync('git', ['show', `HEAD:${relPath}`], {
       cwd: repoRoot,
       env,
+      stdio: ['ignore', 'pipe', 'ignore'],
       maxBuffer: 32 * 1024 * 1024,
     });
   } catch {
@@ -179,7 +181,14 @@ export function runStagedShiftLeftChecks(repoRoot, options = {}) {
     for (const relPath of stagedFiles) {
       const ext = path.extname(relPath).toLowerCase();
       const rawBuf = readBlob(relPath);
-      if (rawBuf === null || rawBuf === undefined) continue;
+      if (rawBuf === null || rawBuf === undefined) {
+        findings.push({
+          check: 'staged_blob_unreadable',
+          file: relPath,
+          message: 'Failed to read staged blob from Git index (fail-closed)',
+        });
+        continue;
+      }
       const buf = Buffer.isBuffer(rawBuf) ? rawBuf : Buffer.from(String(rawBuf), 'utf8');
       const isBinary = buf.includes(0);
       if (isBinary) continue;
@@ -191,8 +200,9 @@ export function runStagedShiftLeftChecks(repoRoot, options = {}) {
           findings.push({ check: 'eol_crlf', file: relPath, message: 'CRLF line endings detected; repository requires LF' });
         }
         const lines = text.split(/\r?\n/);
+        const markerRe = ext === '.md' ? CONFLICT_MARKER_RE : CODE_CONFLICT_MARKER_RE;
         for (let ln = 0; ln < lines.length; ln += 1) {
-          if (CONFLICT_MARKER_RE.test(lines[ln])) {
+          if (markerRe.test(lines[ln])) {
             findings.push({ check: 'conflict_marker', file: relPath, line: ln + 1, message: 'Unresolved Git conflict marker detected' });
             break;
           }
@@ -219,21 +229,30 @@ export function runStagedShiftLeftChecks(repoRoot, options = {}) {
         psBatch.push({ relPath, tmpPath: tmpFile });
       }
 
-      // Check 4: UI Craft shift-left guard for control-center/src/ui/**/*.mjs
-      if (
-        relPath.startsWith('control-center/src/ui/')
-        && ext === '.mjs'
-        && !relPath.endsWith('.test.mjs')
-      ) {
-        const clean = stripJsComments(text);
+      // Check 4: UI Craft shift-left guard for control-center/src/ui/**/*.{mjs,html} and desktop/src/**/*.mjs
+      const isCcUiMjs = relPath.startsWith('control-center/src/ui/') && ext === '.mjs' && !relPath.endsWith('.test.mjs');
+      const isCcUiHtml = relPath.startsWith('control-center/src/ui/') && ext === '.html';
+      const isDesktopMjs = relPath.startsWith('desktop/src/') && ext === '.mjs';
+      if (isCcUiMjs || isCcUiHtml || isDesktopMjs) {
+        const clean = isCcUiHtml ? text.replace(/<!--[\s\S]*?-->/g, '') : stripJsComments(text);
         if (INLINE_STYLE_ATTR_RE.test(clean)) {
           findings.push({ check: 'ui_inline_style', file: relPath, message: 'Inline style= attribute is forbidden; use --df-* CSS classes' });
         }
         if (INLINE_HANDLER_ATTR_RE.test(clean)) {
           findings.push({ check: 'ui_inline_handler', file: relPath, message: 'Raw inline DOM event handler (on*=) is forbidden' });
         }
-        if (EMOJI_RE.test(clean)) {
-          findings.push({ check: 'ui_emoji', file: relPath, message: 'Emoji glyph detected in UI source; use df-stroke-24 SVG icons' });
+        // Check emoji/dingbats on added lines vs HEAD (so legacy UI icons don't block unrelated edits)
+        if (isCcUiMjs || isCcUiHtml) {
+          const prevRaw = readFallbackHead(relPath);
+          const prevSet = new Set(
+            prevRaw !== null && prevRaw !== undefined
+              ? (Buffer.isBuffer(prevRaw) ? prevRaw.toString('utf8') : String(prevRaw)).split(/\r?\n/)
+              : [],
+          );
+          const hasNewEmoji = clean.split(/\r?\n/).some((line) => EMOJI_RE.test(line) && !prevSet.has(line));
+          if (hasNewEmoji) {
+            findings.push({ check: 'ui_emoji', file: relPath, message: 'Newly added emoji/dingbat glyph detected in UI source; use df-stroke-24 SVG icons' });
+          }
         }
       }
 
