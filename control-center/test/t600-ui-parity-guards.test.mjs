@@ -34,12 +34,16 @@ test('T-600 app-click-handler: defers revokeObjectURL, guards tool errors, reset
   assert.ok(src.includes('state.signalsDrawerOpen = false; state.sharedKbModalOpen = false;'));
 });
 
-test('T-600 styles.css: eliminates DS-SLOP-09, DS-SLOP-10, and .cc-logo purple gradient/shadow', () => {
+test('T-601 styles.css: achieves 10.0/10 PREMIUM in validate.mjs and is enforced by ds:audit', () => {
   const css = fs.readFileSync(path.join(CC_ROOT, 'src/ui/styles.css'), 'utf8');
+  const pkg = JSON.parse(fs.readFileSync(path.join(CC_ROOT, 'package.json'), 'utf8'));
   const report = lintSource(css, 'src/ui/styles.css');
-  const rules = new Set(report.findings.map((f) => f.rule));
-  assert.equal(rules.has('DS-SLOP-09'), false, 'backdrop-filter reduced-transparency fallback required');
-  assert.equal(rules.has('DS-SLOP-10'), false, 'Physical left/right properties must be replaced with logical ones');
-  assert.equal(css.includes('linear-gradient(135deg, #38bdf8'), false, '.cc-logo purple gradient must be removed');
+  assert.equal(report.score, 10, `Expected score 10, got ${report.score}`);
+  assert.equal(report.blockerCount, 0, `Expected 0 blockers, got ${report.blockerCount}`);
+  assert.equal(report.verdict, 'PREMIUM', `Expected PREMIUM, got ${report.verdict}`);
+  assert.equal(report.findings.length, 0, `Expected 0 findings, got ${JSON.stringify(report.findings)}`);
   assert.equal(css.includes('prefers-reduced-transparency: reduce'), true, 'reduced-transparency media fallback must exist');
+  assert.equal(css.includes('[data-color="#38bdf8"]'), true, 'To-Do color preset selectors must match LIST_COLOR_PRESETS');
+  assert.equal(css.includes('[data-color="var(--'), false, 'Attribute selectors must not contain var(--...)');
+  assert.ok(String(pkg.scripts?.['ds:audit'] || '').includes('src/ui/styles.css'), 'ds:audit must include src/ui/styles.css');
 });
