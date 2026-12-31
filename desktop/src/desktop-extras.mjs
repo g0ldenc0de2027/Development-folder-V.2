@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,32 @@ function isSameOrInsideDir(candidatePath, rootDir) {
   if (normCand === normRoot) return false;
   const prefix = normRoot.endsWith(path.sep) ? normRoot : `${normRoot}${path.sep}`;
   return normCand.startsWith(prefix);
+}
+
+const DESKTOP_HEAD_TAG_RE = /<head\b[^>]*>/i;
+const DESKTOP_CSP_META_RE = /<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*>\s*/gi;
+const DESKTOP_SCRIPT_TAG_RE = /<script\b(?![^>]*\bnonce=)([^>]*)>/gi;
+const DESKTOP_STYLE_TAG_RE = /<style\b(?![^>]*\bnonce=)([^>]*)>/gi;
+
+/**
+ * Apply a per-response nonce-based Content-Security-Policy with zero `'unsafe-inline'`
+ * to served Desktop HTML responses without mutating on-disk dist bundles.
+ */
+export function applyDesktopNonceCsp(html, { csrfToken = '', isBundled = true } = {}) {
+  const nonce = randomBytes(16).toString('base64');
+  let outHtml = String(html ?? '').replace(DESKTOP_CSP_META_RE, '');
+  outHtml = outHtml.replace(DESKTOP_SCRIPT_TAG_RE, `<script nonce="${nonce}"$1>`);
+  outHtml = outHtml.replace(DESKTOP_STYLE_TAG_RE, `<style nonce="${nonce}"$1>`);
+  if (csrfToken) {
+    const tags = `<meta name="df-desktop-runtime" content="1"><meta name="df-desktop-csrf" content="${csrfToken}">`;
+    outHtml = DESKTOP_HEAD_TAG_RE.test(outHtml)
+      ? outHtml.replace(DESKTOP_HEAD_TAG_RE, (m) => `${m}${tags}`)
+      : `${tags}${outHtml}`;
+  }
+  const csp = isBundled
+    ? `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'nonce-${nonce}'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`
+    : `default-src 'none'; style-src 'nonce-${nonce}'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+  return { html: outHtml, csp, nonce };
 }
 
 /**

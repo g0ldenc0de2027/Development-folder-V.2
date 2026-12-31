@@ -6,6 +6,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
+import { hardenNtfsDaclSync } from './win-safe-io.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { redactSecrets } from './redaction.mjs';
 import { validateCmdArgv, validateEnvAllowlist } from './kernel-primitives.mjs';
@@ -181,6 +182,7 @@ export function writeNewFileExclusive(rootDir, relativeInput, content, { encodin
   const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
     | (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
   const fd = fs.openSync(toInternalWinLongPath(resolvedPath), flags, 0o600);
+  let writtenResult = null;
   try {
     const fdStat = fs.fstatSync(fd);
     const pathStat = fs.lstatSync(toInternalWinLongPath(resolvedPath));
@@ -196,10 +198,12 @@ export function writeNewFileExclusive(rootDir, relativeInput, content, { encodin
       offset += fs.writeSync(fd, buf, offset, buf.length - offset);
     }
     fs.fsyncSync(fd);
-    return { path: preWriteReal, bytesWritten: buf.length, dev: fdStat.dev, ino: fdStat.ino };
+    writtenResult = { path: preWriteReal, bytesWritten: buf.length, dev: fdStat.dev, ino: fdStat.ino };
   } finally {
     fs.closeSync(fd);
   }
+  hardenNtfsDaclSync(writtenResult.path);
+  return writtenResult;
 }
 
 // ============================================================================

@@ -13,6 +13,7 @@ import test from 'node:test';
 import { createDesktopServer, invokeBridgeChannel, renderFallbackShellHtml } from '../src/main.mjs';
 import { DESKTOP_KB_ACTIONS_ALL, DESKTOP_KB_ACTIONS_SHARED_FULL } from '../src/kb-runtime.mjs';
 import { DESKTOP_WORKSPACE_ACTIONS_FULL } from '../src/workspace-runtime.mjs';
+import { applyDesktopNonceCsp } from '../src/desktop-extras.mjs';
 
 const unavailableSearch = { ok: false, channel: 'kb:search', error: 'KB_SEARCH_NOT_IMPLEMENTED' };
 
@@ -1671,4 +1672,41 @@ test('T-603 DF-AUD-08: DESKTOP_WORKSPACE_ACTIONS_FULL covers all wizard_* action
       `DESKTOP_WORKSPACE_ACTIONS_FULL missing wizard action: ${act}`,
     );
   }
+});
+
+test('T-605 Desktop Nonce-CSP: GET /, GET /token-watch, and shell-only emit nonce CSP with zero unsafe-inline', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-t605-csp-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const uiPath = path.join(dir, 'app.html');
+  const twPath = path.join(dir, 'token-watch.html');
+  const sampleHtml = '<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'"><style>body{margin:0}</style></head><body><script type="module">window.__ok=1;</script></body></html>';
+  await fs.writeFile(uiPath, sampleHtml, 'utf8');
+  await fs.writeFile(twPath, sampleHtml, 'utf8');
+
+  const srv = createDesktopServer({ dataRoot: path.join(dir, 'data-bundled'), uiBundlePath: uiPath, tokenWatchBundlePath: twPath });
+  await srv.listen();
+  t.after(() => srv.close());
+
+  for (const route of ['/', '/token-watch']) {
+    const res = await fetch(`http://${srv.host}:${srv.port}${route}`, {
+      headers: { Authorization: `Bearer ${srv.token}` },
+    });
+    assert.equal(res.status, 200, `expected 200 for ${route}`);
+    const csp = res.headers.get('content-security-policy') || '';
+    assert.ok(csp.includes("'nonce-"), `${route} CSP must contain nonce: ${csp}`);
+    assert.equal(csp.includes("'unsafe-inline'"), false, `${route} CSP must not allow unsafe-inline: ${csp}`);
+    assert.ok(csp.includes("object-src 'none'"), `${route} CSP must set object-src 'none'`);
+    const nonceMatch = csp.match(/'nonce-([^']+)'/);
+    assert.ok(nonceMatch, `${route} nonce token must be parseable`);
+    const body = await res.text();
+    assert.equal(body.includes('http-equiv="Content-Security-Policy"'), false, `${route} must strip static meta CSP in served response`);
+    assert.ok(body.includes(`<script nonce="${nonceMatch[1]}"`), `${route} script tag must carry matching nonce`);
+    assert.ok(body.includes(`<style nonce="${nonceMatch[1]}"`), `${route} style tag must carry matching nonce`);
+  }
+
+  // Shell-only fallback (no UI bundle) also has zero unsafe-inline
+  const shellSecured = applyDesktopNonceCsp(renderFallbackShellHtml({ status: 'ok' }), { csrfToken: '', isBundled: false });
+  assert.equal(shellSecured.csp.includes("'unsafe-inline'"), false, `shell-only CSP must not allow unsafe-inline: ${shellSecured.csp}`);
+  assert.ok(shellSecured.csp.includes("style-src 'nonce-"), `shell-only CSP must use nonce style-src: ${shellSecured.csp}`);
+  assert.ok(shellSecured.csp.includes("object-src 'none'"), `shell-only CSP must set object-src 'none'`);
 });

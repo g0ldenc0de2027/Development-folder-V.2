@@ -257,6 +257,21 @@ function Assert-SeparateDesktopRoots([string]$InstallRoot, [string]$DataDirector
     }
 }
 
+function Invoke-WithDesktopInstallMutex([string]$InstallRoot, [scriptblock]$ScriptBlock) {
+    $t = 30000; if ($env:DF_DESKTOP_INSTALL_MUTEX_TIMEOUT_MS -match '\A\d+\z') { $t = [Math]::Max(100, [int]$env:DF_DESKTOP_INSTALL_MUTEX_TIMEOUT_MS) }
+    $h = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($InstallRoot.ToLowerInvariant()))).Substring(0, 24)
+    $m = [Threading.Mutex]::new($false, "Local\DFStudioDesktopInstall_$h")
+    $acq = $false
+    try {
+        try { $acq = $m.WaitOne($t) } catch [Threading.AbandonedMutexException] { $acq = $true }
+        if (-not $acq) { throw 'DESKTOP_INSTALL_MUTEX_TIMEOUT' }
+        & $ScriptBlock
+    } finally {
+        if ($acq) { try { $m.ReleaseMutex() } catch {} }
+        $m.Dispose()
+    }
+}
+
 function Read-DesktopJsonFile([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force
     if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -gt 65536) {
@@ -696,6 +711,7 @@ if ($fullData -match '(?i)(?:^|[\\/])(OneDrive|Dropbox|Google Drive|iCloudDrive|
     throw 'UNSAFE_CLOUD_SYNC_ROOT'
 }
 Assert-SeparateDesktopRoots $fullInst $fullData
+Invoke-WithDesktopInstallMutex $fullInst {
 $previous = $null
 $installationId = [guid]::NewGuid().ToString('N')
 if ((Test-Path -LiteralPath $fullInst -PathType Container) -and
@@ -887,6 +903,7 @@ foreach ($slot in @(Get-ChildItem -LiteralPath $versionsDir -Directory -Force -E
     }
 }
 Write-Output ([pscustomobject][ordered]@{ status='installed'; installDir=$fullInst; dataRoot=$fullData } | ConvertTo-Json -Compress)
+}
 '@
     [IO.File]::WriteAllBytes((Join-Path $stagingDir 'install.ps1'), $utf8.GetBytes(($installPs1.Replace('# DESKTOP_PATH_HELPERS', $desktopPathHelpers) -replace "`r`n", "`n")))
 
@@ -909,6 +926,7 @@ if (-not $PurgeData -and -not (Test-Path -LiteralPath $fullInst)) {
     } | ConvertTo-Json -Compress)
     return
 }
+Invoke-WithDesktopInstallMutex $fullInst {
 if (Test-Path -LiteralPath $fullInst -PathType Container) {
     Invoke-DesktopJournalRecovery $fullInst
 }
@@ -990,6 +1008,7 @@ Write-Output ([pscustomobject][ordered]@{
     status='uninstalled'; installDir=$fullInst; dataPreserved=(-not $PurgeData)
     installDirPreserved=(Test-Path -LiteralPath $fullInst)
 } | ConvertTo-Json -Compress)
+}
 '@
     [IO.File]::WriteAllBytes((Join-Path $stagingDir 'uninstall.ps1'), $utf8.GetBytes(($uninstallPs1.Replace('# DESKTOP_PATH_HELPERS', $desktopPathHelpers) -replace "`r`n", "`n")))
 

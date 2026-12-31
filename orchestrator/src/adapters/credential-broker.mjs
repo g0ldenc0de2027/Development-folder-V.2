@@ -104,6 +104,8 @@ export class CredentialBroker {
     this.listenPort = null;
     this.proxyAuthToken = crypto.randomBytes(32).toString('hex');
     this.domainZdrMap = new Map(); // hostname -> boolean
+    this._startPromise = null;
+    this._stopPromise = null;
     if (arguments[0]?.domainZdrMap && typeof arguments[0].domainZdrMap === 'object') {
       for (const [h, ok] of Object.entries(arguments[0].domainZdrMap)) {
         this.domainZdrMap.set(String(h).toLowerCase(), Boolean(ok));
@@ -351,167 +353,269 @@ export class CredentialBroker {
   /**
    * Optional localhost HTTP proxy wrapper for end-to-end tests returning HTTP 403 on blocked DLP/SSRF/ZDR.
    */
-  async startEgressProxy({ forwardUpstream = false, upstreamFetch = null, timeoutMs = 15000, requireProxyAuth = true } = {}) {
-    if (this.server) return this.listenPort;
+  async startEgressProxy({ forwardUpstream = false, upstreamFetch = null, timeoutMs = 15000, requireProxyAuth = true, listenFn = null } = {}) {
+    if (this._stopPromise) await this._stopPromise.catch(() => {});
+    if (this.server && this.listenPort) return this.listenPort;
+    if (this._startPromise) return this._startPromise;
+
+    const effectiveTimeoutMs = Math.max(1, Number(timeoutMs) || 15000);
     const hopByHop = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'authorization']);
     const maxBytes = 5 * 1024 * 1024;
     const expectedAuthBuf = Buffer.from(this.proxyAuthToken, 'utf8');
-    this.server = http.createServer(async (req, res) => {
-      if (requireProxyAuth) {
-        const supplied = String(req.headers['x-df-proxy-auth'] || '');
-        const suppliedBuf = Buffer.from(supplied, 'utf8');
-        if (suppliedBuf.length !== expectedAuthBuf.length || !crypto.timingSafeEqual(suppliedBuf, expectedAuthBuf)) {
-          res.writeHead(401, { 'content-type': 'application/json', connection: 'close' });
-          res.end(JSON.stringify({ ok: false, code: 'ERR_PROXY_AUTH_REQUIRED', message: 'Missing or invalid x-df-proxy-auth token.' }));
-          return;
-        }
-      }
-      const chunks = [];
-      let bytes = 0;
-      try {
-        for await (const ch of req.iterator({ destroyOnReturn: false })) {
-          bytes += ch.length;
-          if (bytes > maxBytes) {
-            res.writeHead(413, { 'content-type': 'application/json', connection: 'close' });
-            res.end(JSON.stringify({ ok: false, code: 'ERR_PAYLOAD_TOO_LARGE' }), () => req.destroy());
+
+    const startRun = (async () => {
+      const server = http.createServer(async (req, res) => {
+        if (requireProxyAuth) {
+          const supplied = String(req.headers['x-df-proxy-auth'] || '');
+          const suppliedBuf = Buffer.from(supplied, 'utf8');
+          if (suppliedBuf.length !== expectedAuthBuf.length || !crypto.timingSafeEqual(suppliedBuf, expectedAuthBuf)) {
+            res.writeHead(401, { 'content-type': 'application/json', connection: 'close' });
+            res.end(JSON.stringify({ ok: false, code: 'ERR_PROXY_AUTH_REQUIRED', message: 'Missing or invalid x-df-proxy-auth token.' }));
             return;
           }
-          chunks.push(ch);
         }
-      } catch {
-        res.destroy();
-        return;
-      }
-      const rawBody = Buffer.concat(chunks).toString('utf8');
-      const targetUrl = String(req.headers['x-df-target-url'] || '');
-      try {
-        const prepared = await this.evaluateAndPrepareEgress({
-          targetUrl,
-          headers: req.headers,
-          body: rawBody,
-          leaseHeader: String(req.headers['x-df-lease'] || ''),
-          runId: req.headers['x-df-run-id'] ? String(req.headers['x-df-run-id']) : null,
-          dataClass: String(req.headers['x-df-data-class'] || 'INTERNAL'),
-          channel: String(req.headers['x-df-channel'] || 'API'),
-          consumerOauthProxy: req.headers['x-df-oauth-proxy'] === '1',
-        });
-        if (!forwardUpstream) {
-          res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ ok: true, pinnedIps: prepared.pinnedIps }));
+        const chunks = [];
+        let bytes = 0;
+        try {
+          for await (const ch of req.iterator({ destroyOnReturn: false })) {
+            bytes += ch.length;
+            if (bytes > maxBytes) {
+              res.writeHead(413, { 'content-type': 'application/json', connection: 'close' });
+              res.end(JSON.stringify({ ok: false, code: 'ERR_PAYLOAD_TOO_LARGE' }), () => req.destroy());
+              return;
+            }
+            chunks.push(ch);
+          }
+        } catch {
+          res.destroy();
           return;
         }
-        const outboundHeaders = {};
-        for (const [k, v] of Object.entries(req.headers || {})) {
-          const lk = k.toLowerCase();
-          if (hopByHop.has(lk) || lk.startsWith('x-df-') || v === undefined) continue;
-          outboundHeaders[lk] = Array.isArray(v) ? v.join(', ') : String(v);
-        }
-        if (prepared.injectedAuthHeader) {
-          outboundHeaders.authorization = prepared.injectedAuthHeader;
-        }
-        const method = String(req.method || 'POST').toUpperCase();
-        const pinnedIp = prepared.pinnedIps?.[0];
-        if (!pinnedIp) {
-          throw new ArbiterError('ERR_DNS_RESOLUTION_EMPTY', 403, 'Pinned IP required for upstream egress.');
-        }
+        const rawBody = Buffer.concat(chunks).toString('utf8');
+        const targetUrl = String(req.headers['x-df-target-url'] || '');
+        const deadlineAt = Date.now() + effectiveTimeoutMs;
         try {
-          let upStatus = 0;
-          let upContentType = 'application/json';
-          let respText = '';
-          if (typeof upstreamFetch === 'function') {
-            const upRes = await upstreamFetch(targetUrl, {
-              method,
-              headers: outboundHeaders,
-              body: (method === 'GET' || method === 'HEAD') ? undefined : rawBody,
-              redirect: 'manual',
-              pinnedIps: prepared.pinnedIps,
-              signal: AbortSignal.timeout(timeoutMs),
-            });
-            upStatus = upRes.status;
-            upContentType = upRes.headers?.get?.('content-type') || 'application/json';
-            if (upRes.body?.[Symbol.asyncIterator]) {
-              let total = 0;
-              const parts = [];
-              for await (const chunk of upRes.body) {
-                total += Buffer.byteLength(chunk);
-                if (total > maxBytes) throw new Error('ERR_UPSTREAM_PAYLOAD_TOO_LARGE');
-                parts.push(Buffer.from(chunk));
-              }
-              respText = Buffer.concat(parts).toString('utf8');
-            } else {
-              respText = await upRes.text();
-              if (Buffer.byteLength(respText) > maxBytes) throw new Error('ERR_UPSTREAM_PAYLOAD_TOO_LARGE');
-            }
-          } else {
-            const parsed = new URL(targetUrl);
-            const isHttps = parsed.protocol === 'https:';
-            const family = net.isIPv6(pinnedIp) ? 6 : 4;
-            const mod = isHttps ? https : http;
-            const pinnedResult = await new Promise((resolve, reject) => {
-              const upReq = mod.request({
-                protocol: parsed.protocol,
-                hostname: parsed.hostname,
-                port: parsed.port || (isHttps ? 443 : 80),
-                path: `${parsed.pathname}${parsed.search}`,
-                method,
-                headers: { ...outboundHeaders, host: parsed.host },
-                servername: isHttps ? parsed.hostname : undefined,
-                timeout: timeoutMs,
-                lookup: (_h, opts, cb) => {
-                  if (opts && opts.all) cb(null, [{ address: pinnedIp, family }]);
-                  else cb(null, pinnedIp, family);
-                },
-              }, (upRes) => {
-                const parts = [];
-                let total = 0;
-                upRes.on('error', reject);
-                upRes.on('data', (c) => {
-                  total += c.length;
-                  if (total > maxBytes) {
-                    const err = new Error('ERR_UPSTREAM_PAYLOAD_TOO_LARGE');
-                    reject(err);
-                    upRes.destroy(err);
-                    return;
-                  }
-                  parts.push(c);
-                });
-                upRes.on('end', () => resolve({
-                  status: upRes.statusCode || 502,
-                  contentType: String(upRes.headers?.['content-type'] || 'application/json'),
-                  text: Buffer.concat(parts).toString('utf8'),
-                }));
-              });
-              upReq.on('timeout', () => upReq.destroy(new Error('UPSTREAM_TIMEOUT')));
-              upReq.on('error', reject);
-              if (method !== 'GET' && method !== 'HEAD' && rawBody) upReq.write(rawBody);
-              upReq.end();
-            });
-            upStatus = pinnedResult.status;
-            upContentType = pinnedResult.contentType;
-            respText = pinnedResult.text;
+          const prepared = await this.evaluateAndPrepareEgress({
+            targetUrl,
+            headers: req.headers,
+            body: rawBody,
+            leaseHeader: String(req.headers['x-df-lease'] || ''),
+            runId: req.headers['x-df-run-id'] ? String(req.headers['x-df-run-id']) : null,
+            dataClass: String(req.headers['x-df-data-class'] || 'INTERNAL'),
+            channel: String(req.headers['x-df-channel'] || 'API'),
+            consumerOauthProxy: req.headers['x-df-oauth-proxy'] === '1',
+          });
+          if (!forwardUpstream) {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, pinnedIps: prepared.pinnedIps }));
+            return;
           }
-          res.writeHead(upStatus, { 'content-type': upContentType });
-          res.end(this.redactSecrets(respText));
-        } catch (upErr) {
-          res.writeHead(502, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ ok: false, code: 'ERR_UPSTREAM_EGRESS_FAILED', message: this.redactSecrets(upErr?.message || 'Upstream failed') }));
+          const outboundHeaders = {};
+          for (const [k, v] of Object.entries(req.headers || {})) {
+            const lk = k.toLowerCase();
+            if (hopByHop.has(lk) || lk.startsWith('x-df-') || v === undefined) continue;
+            outboundHeaders[lk] = Array.isArray(v) ? v.join(', ') : String(v);
+          }
+          if (prepared.injectedAuthHeader) {
+            outboundHeaders.authorization = prepared.injectedAuthHeader;
+          }
+          const method = String(req.method || 'POST').toUpperCase();
+          const pinnedIp = prepared.pinnedIps?.[0];
+          if (!pinnedIp) {
+            throw new ArbiterError('ERR_DNS_RESOLUTION_EMPTY', 403, 'Pinned IP required for upstream egress.');
+          }
+          try {
+            let upStatus = 0;
+            let upContentType = 'application/json';
+            let respText = '';
+            const remainingMs = () => Math.max(1, deadlineAt - Date.now());
+            if (Date.now() >= deadlineAt) throw new Error('UPSTREAM_TIMEOUT');
+            if (typeof upstreamFetch === 'function') {
+              const upRes = await upstreamFetch(targetUrl, {
+                method,
+                headers: outboundHeaders,
+                body: (method === 'GET' || method === 'HEAD') ? undefined : rawBody,
+                redirect: 'manual',
+                pinnedIps: prepared.pinnedIps,
+                signal: AbortSignal.timeout(remainingMs()),
+              });
+              upStatus = upRes.status;
+              upContentType = upRes.headers?.get?.('content-type') || 'application/json';
+              const declaredLen = Number(upRes.headers?.get?.('content-length') || 0);
+              if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+                if (typeof upRes.body?.cancel === 'function') await upRes.body.cancel().catch(() => {});
+                throw new Error('ERR_UPSTREAM_PAYLOAD_TOO_LARGE');
+              }
+              if (upRes.body?.[Symbol.asyncIterator]) {
+                let total = 0;
+                const parts = [];
+                for await (const chunk of upRes.body) {
+                  total += Buffer.byteLength(chunk);
+                  if (total > maxBytes) throw new Error('ERR_UPSTREAM_PAYLOAD_TOO_LARGE');
+                  parts.push(Buffer.from(chunk));
+                }
+                respText = Buffer.concat(parts).toString('utf8');
+              } else if (typeof upRes.body?.getReader === 'function') {
+                const reader = upRes.body.getReader();
+                let total = 0;
+                const parts = [];
+                while (true) {
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  const buf = Buffer.from(value);
+                  total += buf.length;
+                  if (total > maxBytes) {
+                    await reader.cancel().catch(() => {});
+                    throw new Error('ERR_UPSTREAM_PAYLOAD_TOO_LARGE');
+                  }
+                  parts.push(buf);
+                }
+                respText = Buffer.concat(parts).toString('utf8');
+              } else {
+                respText = await upRes.text();
+                if (Buffer.byteLength(respText) > maxBytes) throw new Error('ERR_UPSTREAM_PAYLOAD_TOO_LARGE');
+              }
+            } else {
+              const parsed = new URL(targetUrl);
+              const isHttps = parsed.protocol === 'https:';
+              const family = net.isIPv6(pinnedIp) ? 6 : 4;
+              const mod = isHttps ? https : http;
+              const pinnedResult = await new Promise((resolve, reject) => {
+                let settled = false;
+                const finishResolve = (val) => {
+                  if (settled) return;
+                  settled = true;
+                  clearTimeout(deadlineTimer);
+                  resolve(val);
+                };
+                const finishReject = (err) => {
+                  if (settled) return;
+                  settled = true;
+                  clearTimeout(deadlineTimer);
+                  reject(err);
+                };
+                const upReq = mod.request({
+                  protocol: parsed.protocol,
+                  hostname: parsed.hostname,
+                  port: parsed.port || (isHttps ? 443 : 80),
+                  path: `${parsed.pathname}${parsed.search}`,
+                  method,
+                  headers: { ...outboundHeaders, host: parsed.host },
+                  servername: isHttps ? parsed.hostname : undefined,
+                  timeout: remainingMs(),
+                  lookup: (_h, opts, cb) => {
+                    if (opts && opts.all) cb(null, [{ address: pinnedIp, family }]);
+                    else cb(null, pinnedIp, family);
+                  },
+                }, (upRes) => {
+                  const parts = [];
+                  let total = 0;
+                  upRes.on('error', finishReject);
+                  upRes.on('data', (c) => {
+                    total += c.length;
+                    if (total > maxBytes) {
+                      const err = new Error('ERR_UPSTREAM_PAYLOAD_TOO_LARGE');
+                      finishReject(err);
+                      upRes.destroy(err);
+                      return;
+                    }
+                    parts.push(c);
+                  });
+                  upRes.on('end', () => finishResolve({
+                    status: upRes.statusCode || 502,
+                    contentType: String(upRes.headers?.['content-type'] || 'application/json'),
+                    text: Buffer.concat(parts).toString('utf8'),
+                  }));
+                });
+                const deadlineTimer = setTimeout(() => {
+                  const err = new Error('UPSTREAM_TIMEOUT');
+                  finishReject(err);
+                  upReq.destroy(err);
+                }, remainingMs());
+                deadlineTimer.unref?.();
+                upReq.on('timeout', () => {
+                  const err = new Error('UPSTREAM_TIMEOUT');
+                  finishReject(err);
+                  upReq.destroy(err);
+                });
+                upReq.on('error', finishReject);
+                if (method !== 'GET' && method !== 'HEAD' && rawBody) upReq.write(rawBody);
+                upReq.end();
+              });
+              upStatus = pinnedResult.status;
+              upContentType = pinnedResult.contentType;
+              respText = pinnedResult.text;
+            }
+            res.writeHead(upStatus, { 'content-type': upContentType });
+            res.end(this.redactSecrets(respText));
+          } catch (upErr) {
+            res.writeHead(502, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, code: 'ERR_UPSTREAM_EGRESS_FAILED', message: this.redactSecrets(upErr?.message || 'Upstream failed') }));
+          }
+        } catch (err) {
+          const status = err instanceof ArbiterError ? (err.statusCode || 403) : 500;
+          const code = err instanceof ArbiterError ? (err.code || 'ERR_EGRESS_BLOCKED') : 'ERR_INTERNAL_PROXY_ERROR';
+          res.writeHead(status, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, code, message: this.redactSecrets(err?.message || 'Blocked') }));
         }
-      } catch (err) {
-        const status = err instanceof ArbiterError ? (err.statusCode || 403) : 500;
-        const code = err instanceof ArbiterError ? (err.code || 'ERR_EGRESS_BLOCKED') : 'ERR_INTERNAL_PROXY_ERROR';
-        res.writeHead(status, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ ok: false, code, message: this.redactSecrets(err?.message || 'Blocked') }));
-      }
-    });
-    await new Promise((resolve) => this.server.listen(0, '127.0.0.1', resolve));
-    this.listenPort = this.server.address().port;
-    return this.listenPort;
+      });
+
+      this.server = server;
+      await new Promise((resolve, reject) => {
+        const onErr = (err) => {
+          server.removeListener('listening', onListen);
+          reject(err);
+        };
+        const onListen = () => {
+          server.removeListener('error', onErr);
+          resolve();
+        };
+        server.once('error', onErr);
+        server.once('listening', onListen);
+        if (typeof listenFn === 'function') listenFn(server);
+        else server.listen(0, '127.0.0.1');
+      });
+      this.listenPort = server.address().port;
+      return this.listenPort;
+    })();
+
+    this._startPromise = startRun;
+    try {
+      const port = await startRun;
+      this._startPromise = null;
+      return port;
+    } catch (err) {
+      this.server = null;
+      this.listenPort = null;
+      this._startPromise = null;
+      throw err;
+    }
   }
 
   async stopEgressProxy() {
-    if (!this.server) return;
-    await new Promise((resolve) => this.server.close(resolve));
-    this.server = null;
-    this.listenPort = null;
+    if (this._stopPromise) return this._stopPromise;
+    const stopRun = (async () => {
+      if (this._startPromise) {
+        await this._startPromise.catch(() => {});
+      }
+      if (!this.server) return;
+      const srv = this.server;
+      try {
+        await new Promise((resolve, reject) => {
+          srv.close((err) => {
+            if (err && err.code !== 'ERR_SERVER_NOT_RUNNING') reject(err);
+            else resolve();
+          });
+        });
+      } finally {
+        this.server = null;
+        this.listenPort = null;
+      }
+    })();
+    this._stopPromise = stopRun;
+    try {
+      await stopRun;
+    } finally {
+      this._stopPromise = null;
+    }
   }
 }

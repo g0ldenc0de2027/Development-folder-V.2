@@ -18,7 +18,12 @@ import {
   scoreDomGeometrySnapshot,
   validateLoopbackTargetUrl,
 } from './visual-gate-v2-logic.mjs';
+import { lintSource } from './validate.mjs';
 import { runFleetPrompt } from '../src/core/fleet-prompt-runner.mjs';
+
+const MAX_HTML_SNIPPET_BYTES = 2 * 1024 * 1024;
+const CSP_META_RE = /<meta\s+http-equiv=["']Content-Security-Policy["'][^>]*>\s*/gi;
+const SCRIPT_NO_NONCE_RE = /<script\b(?![^>]*\bnonce=)([^>]*)>/gi;
 
 const BROWSER_CACHE_TTL_MS = 60_000;
 let cachedBrowserInfo = null;
@@ -75,9 +80,18 @@ export function discoverLocalCdpBrowser({ env = process.env, existsFn = fs.exist
   return info;
 }
 
-function startLoopbackHtmlServer(html) {
+function startLoopbackHtmlServer(html, { allowScripts = false } = {}) {
   return new Promise((resolve, reject) => {
-    const body = Buffer.from(String(html), 'utf8');
+    const nonce = crypto.randomBytes(16).toString('base64');
+    let served = String(html ?? '').replace(CSP_META_RE, '');
+    if (allowScripts) {
+      served = served.replace(SCRIPT_NO_NONCE_RE, `<script nonce="${nonce}"$1>`);
+    }
+    const body = Buffer.from(served, 'utf8');
+    // Note: never combine a nonce with 'unsafe-inline' in style-src (CSP3 disables 'unsafe-inline').
+    const csp = allowScripts
+      ? `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none';`
+      : `default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none';`;
     const server = http.createServer((req, res) => {
       const reqPath = (req.url || '/').split('?')[0];
       if (reqPath !== '/') {
@@ -88,7 +102,7 @@ function startLoopbackHtmlServer(html) {
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Content-Length': body.length,
-        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none';",
+        'Content-Security-Policy': csp,
         'Cache-Control': 'no-store',
         Connection: 'close',
       });
@@ -278,17 +292,6 @@ const DOM_AUDIT_EXPR = `(() => {
   }
   const textSample = (document.body?.innerText || '').toLowerCase();
   const hasLoremOrPlaceholder = /lorem\\s+ipsum|dolor\\s+sit\\s+amet|todo:\\s*replace|\\bplaceholder\\b/.test(textSample);
-  const firstFocusable = document.querySelector('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])');
-  let focusReached = false;
-  let focusVisible = false;
-  if (firstFocusable && typeof firstFocusable.focus === 'function') {
-    firstFocusable.focus();
-    focusReached = document.activeElement === firstFocusable;
-    const fcs = getComputedStyle(firstFocusable);
-    const hasOutline = fcs.outlineStyle !== 'none' && parseFloat(fcs.outlineWidth || '0') > 0;
-    const hasShadow = fcs.boxShadow && fcs.boxShadow !== 'none';
-    focusVisible = Boolean(hasOutline || hasShadow);
-  }
   const docLang = (docEl.getAttribute('lang') || '').trim().toLowerCase();
   const docDir = (docEl.getAttribute('dir') || getComputedStyle(docEl).direction || 'ltr').trim().toLowerCase();
   const bodyCs = getComputedStyle(document.body || docEl);
@@ -346,8 +349,6 @@ const DOM_AUDIT_EXPR = `(() => {
     fontFamilyCount: fonts.size,
     blurBlobCount,
     hasLoremOrPlaceholder,
-    focusReached,
-    focusVisible,
     docLang,
     docDir,
     bodyLineHeightRatio,
@@ -356,20 +357,85 @@ const DOM_AUDIT_EXPR = `(() => {
   };
 })()`;
 
-async function waitForDocumentReady(client, sessionId, maxWaitMs = 4000) {
+async function waitForDocumentReady(client, sessionId, maxWaitMs = 4000, waitForSelector = '') {
   const deadline = Date.now() + maxWaitMs;
+  const selectorExpr = waitForSelector ? JSON.stringify(String(waitForSelector)) : '';
   while (Date.now() < deadline) {
+    const expr = selectorExpr
+      ? `({ readyState: document.readyState, contentType: document.contentType || '', bodyText: (document.body?.innerText || '').slice(0, 300), selectorReady: Boolean(document.querySelector(${selectorExpr})) })`
+      : `({ readyState: document.readyState, contentType: document.contentType || '', bodyText: (document.body?.innerText || '').slice(0, 300), selectorReady: true })`;
     const rs = await client.send('Runtime.evaluate', {
-      expression: 'document.readyState',
+      expression: expr,
       returnByValue: true,
       awaitPromise: false,
     }, sessionId);
-    if (rs?.result?.value === 'complete' || rs?.result?.value === 'interactive') {
+    const state = rs?.result?.value;
+    if (state && /application\/json/i.test(String(state.contentType || '')) && /UNAUTHORIZED|SOURCE_LOCKED_OUT/i.test(String(state.bodyText || ''))) {
+      throw new Error('CDP_TARGET_UNAUTHORIZED');
+    }
+    if (state?.readyState === 'complete' && state?.selectorReady) {
       return;
     }
     await new Promise((r) => setTimeout(r, 40));
   }
   throw new Error('CDP_DOCUMENT_READY_TIMEOUT');
+}
+
+async function probeRealKeyboardNavigation(client, sessionId) {
+  let tabFocusCount = 0;
+  let focusReached = false;
+  let focusVisible = false;
+  for (let i = 0; i < 3; i += 1) {
+    await client.send('Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      key: 'Tab',
+      code: 'Tab',
+      windowsVirtualKeyCode: 9,
+      nativeVirtualKeyCode: 9,
+    }, sessionId);
+    await client.send('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: 'Tab',
+      code: 'Tab',
+      windowsVirtualKeyCode: 9,
+      nativeVirtualKeyCode: 9,
+    }, sessionId);
+    const focusEval = await client.send('Runtime.evaluate', {
+      expression: `(() => {
+        const ae = document.activeElement;
+        if (!ae || ae === document.body || ae === document.documentElement) {
+          return { reached: false, visible: false };
+        }
+        const cs = getComputedStyle(ae);
+        const hasOutline = cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth || '0') > 0;
+        const hasShadow = Boolean(cs.boxShadow && cs.boxShadow !== 'none');
+        return { reached: true, visible: Boolean(hasOutline || hasShadow) };
+      })()`,
+      returnByValue: true,
+      awaitPromise: false,
+    }, sessionId);
+    const val = focusEval?.result?.value;
+    if (val?.reached) {
+      tabFocusCount += 1;
+      focusReached = true;
+      if (val.visible) focusVisible = true;
+    }
+  }
+  await client.send('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+    nativeVirtualKeyCode: 27,
+  }, sessionId);
+  await client.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+    nativeVirtualKeyCode: 27,
+  }, sessionId);
+  return { tabFocusCount, focusReached, focusVisible, escapeKeyDispatched: true };
 }
 
 function killProcessTreeAndWait(child) {
@@ -416,7 +482,7 @@ function killProcessTreeAndWait(child) {
   });
 }
 
-async function defaultCdpExecutor({ targetUrl, viewports, browserPath, captureScreenshots, outDir, timeoutMs }) {
+async function defaultCdpExecutor({ targetUrl, viewports, browserPath, captureScreenshots, outDir, timeoutMs, authHeaders = null, waitForSelector = '' }) {
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'df-cdp-vg2-'));
   let child = null;
   let client = null;
@@ -428,6 +494,10 @@ async function defaultCdpExecutor({ targetUrl, viewports, browserPath, captureSc
     const { sessionId } = await client.send('Target.attachToTarget', { targetId, flatten: true });
     await client.send('Page.enable', {}, sessionId);
     await client.send('Runtime.enable', {}, sessionId);
+    if (authHeaders && typeof authHeaders === 'object' && Object.keys(authHeaders).length > 0) {
+      await client.send('Network.enable', {}, sessionId);
+      await client.send('Network.setExtraHTTPHeaders', { headers: authHeaders }, sessionId);
+    }
 
     const snapshots = [];
     const screenshots = [];
@@ -442,7 +512,8 @@ async function defaultCdpExecutor({ targetUrl, viewports, browserPath, captureSc
       if (navRes?.errorText) {
         throw new Error(`CDP_NAVIGATE_FAILED:${navRes.errorText}`);
       }
-      await waitForDocumentReady(client, sessionId, Math.min(5000, timeoutMs));
+      await waitForDocumentReady(client, sessionId, Math.min(8000, timeoutMs), waitForSelector);
+      const kbd = await probeRealKeyboardNavigation(client, sessionId);
       const evalRes = await client.send('Runtime.evaluate', {
         expression: DOM_AUDIT_EXPR,
         returnByValue: true,
@@ -451,7 +522,7 @@ async function defaultCdpExecutor({ targetUrl, viewports, browserPath, captureSc
       if (evalRes?.exceptionDetails) {
         throw new Error(`CDP_EVAL_FAILED:${evalRes.exceptionDetails.text || 'exception'}`);
       }
-      snapshots.push({ viewport: vp, snapshot: evalRes?.result?.value || {} });
+      snapshots.push({ viewport: vp, snapshot: { ...(evalRes?.result?.value || {}), ...kbd } });
 
       if (captureScreenshots && outDir && (vp.width === 390 || vp.width === 1440)) {
         fs.mkdirSync(outDir, { recursive: true });
@@ -495,6 +566,10 @@ export async function runCdpVisualGate({
   browserPath = '',
   cdpExecutor = null,
   timeoutMs = 30000,
+  allowScripts = false,
+  authHeaders = null,
+  waitForSelector = '',
+  tokenAudit = null,
 } = {}) {
   const safeMatrix = matrixMode === 'full8' ? 'full8' : 'quick';
   const viewports = safeMatrix === 'full8' ? VIEWPORT_MATRIX_8 : VIEWPORT_MATRIX_QUICK;
@@ -503,7 +578,7 @@ export async function runCdpVisualGate({
   if (!hasHtml && !hasUrl) {
     return { ok: false, status: 'FAIL', error: 'TARGET_REQUIRED' };
   }
-  if (hasHtml && html.length > 65536) {
+  if (hasHtml && Buffer.byteLength(html, 'utf8') > MAX_HTML_SNIPPET_BYTES) {
     return { ok: false, status: 'FAIL', error: 'HTML_SNIPPET_TOO_LARGE' };
   }
   let targetUrl = '';
@@ -535,7 +610,7 @@ export async function runCdpVisualGate({
   let server = null;
   try {
     if (hasHtml && !hasUrl) {
-      server = await startLoopbackHtmlServer(html);
+      server = await startLoopbackHtmlServer(html, { allowScripts });
       targetUrl = server.url;
     }
     const execFn = typeof cdpExecutor === 'function' ? cdpExecutor : defaultCdpExecutor;
@@ -546,7 +621,27 @@ export async function runCdpVisualGate({
       captureScreenshots: Boolean(captureScreenshots),
       outDir,
       timeoutMs,
+      authHeaders,
+      waitForSelector,
     });
+    let resolvedTokenAudit = tokenAudit && typeof tokenAudit === 'object' ? tokenAudit : { executed: false };
+    if (!tokenAudit && hasHtml) {
+      try {
+        const lint = lintSource(html, targetLabel);
+        const findings = Array.isArray(lint?.findings) ? lint.findings : [];
+        const blockerCount = typeof lint?.blockerCount === 'number'
+          ? lint.blockerCount
+          : findings.filter((f) => f?.blocker === true || f?.severity === 'blocker' || f?.severity === 'error').length;
+        resolvedTokenAudit = {
+          executed: true,
+          score: typeof lint?.score === 'number' ? lint.score : null,
+          blockerCount,
+          findingCount: findings.length,
+        };
+      } catch {
+        resolvedTokenAudit = { executed: false };
+      }
+    }
     const widthReports = (raw?.snapshots || []).map(({ viewport, snapshot }) =>
       scoreDomGeometrySnapshot(snapshot, { viewport, surfaceMode }));
     return aggregateVisualGateV2Report({
@@ -558,6 +653,7 @@ export async function runCdpVisualGate({
       browserInfo: { found: browserInfo.found, name: browserInfo.name },
       widthReports,
       screenshots: raw?.screenshots || [],
+      tokenAudit: resolvedTokenAudit,
     });
   } catch (err) {
     return {

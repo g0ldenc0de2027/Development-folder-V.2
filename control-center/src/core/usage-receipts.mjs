@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { hardenNtfsDaclSync } from './win-safe-io.mjs';
 import { redactSecrets } from './redaction.mjs';
 
 /**
@@ -134,6 +135,7 @@ export function writeUsageReceiptAtomic(dir, receipt) {
   try {
     fs.writeFileSync(tmp, payload, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
     created = true;
+    hardenNtfsDaclSync(tmp);
     fs.renameSync(tmp, target);
     created = false;
     return { written: true, deduplicated: false, path: target, receiptId: receipt.receiptId };

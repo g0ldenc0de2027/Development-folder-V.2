@@ -903,44 +903,44 @@ registerView({
           <div class="kpi-value">${activeTotal}</div>
           <div class="kpi-sub">Управляемых: ${activeJobs.length} · Внешних CLI: ${extProcs.length}</div>
         </div>
-        <div class="kpi-card interactive" data-action="switch-tab" data-tab="usage-economics">
+        <button type="button" class="kpi-card interactive" data-action="switch-tab" data-tab="usage-economics">
           <div class="kpi-label"><span>Токены сегодня / 30д</span></div>
           <div class="kpi-value">${fmtCompact(totToday.totalTokens)} <span class="section-sub">/ ${fmtCompact(totMonth.totalTokens)}</span></div>
           <div class="kpi-sub">Оценка: ${fmtUsd(totToday.estimatedApiCostUsd)} / ${fmtUsd(totMonth.estimatedApiCostUsd)} · Кэш сберёг ${fmtUsd(totMonth.cacheSavingsUsd)}</div>
-        </div>
-        <div class="kpi-card interactive" data-action="switch-tab" data-tab="usage-economics">
+        </button>
+        <button type="button" class="kpi-card interactive" data-action="switch-tab" data-tab="usage-economics">
           <div class="kpi-label"><span>Token Craft (Сжатие)</span><span class="pill ${volume.reduction ? 'pill-ok' : ''}">${tc.available && tc.runs > 0 ? esc(volume.percent) : '—'}</span></div>
           <div class="kpi-value">${tc.available && tc.runs > 0 ? `${craftCount(tc.rawTokens, fmtCompact)} → ${craftCount(tc.compactTokens, fmtCompact)}` : '—'}</div>
           <div class="kpi-sub">${tc.available && tc.runs > 0 ? `Локальный объём: ${esc(volume.count)} ток. · ${esc(tc.runs)} зап. · ${esc(volume.cost)} (${esc(volume.assumption)}, не списание)` : esc(craftIssue(tc) || (tc.available ? 'Запусков не было.' : 'Нет данных.'))}</div>
-        </div>
-        <div class="kpi-card interactive" data-action="switch-tab" data-tab="usage-economics">
+        </button>
+        <button type="button" class="kpi-card interactive" data-action="switch-tab" data-tab="usage-economics">
           <div class="kpi-label"><span>Квоты (Antigravity / Codex)</span></div>
           <div class="inline-actions u-gap-3 u-mt-1">
             ${renderRadialGaugeSvg(agQuota, 36)}
             ${renderRadialGaugeSvg(codexRem, 36)}
           </div>
           <div class="kpi-sub">Мин. модель IDE · Свободно в окне Codex</div>
-        </div>
-        <div class="kpi-card interactive" data-action="switch-tab" data-tab="queue-workbenches">
+        </button>
+        <button type="button" class="kpi-card interactive" data-action="switch-tab" data-tab="queue-workbenches">
           <div class="kpi-label"><span>Очередь и Ревью</span></div>
           <div class="kpi-value">${reviewCount} <span class="section-sub">на ревью из ${tickets.length}</span></div>
           <div class="kpi-sub">Коллизий WriteSet: ${(queue.collisions || []).length}</div>
-        </div>
-        <div class="kpi-card interactive" data-action="switch-tab" data-tab="pr-release-gate">
+        </button>
+        <button type="button" class="kpi-card interactive" data-action="switch-tab" data-tab="pr-release-gate">
           <div class="kpi-label"><span>GitHub PR Gate</span></div>
           <div class="kpi-value">${prs.totalReady || 0} <span class="section-sub">готовы из ${prs.totalOpen || 0}</span></div>
           <div class="kpi-sub">V2 + Knowledge_Base (CI Green & CLEAN)</div>
-        </div>
-        <div class="kpi-card interactive" data-action="switch-tab" data-tab="backup-handover">
+        </button>
+        <button type="button" class="kpi-card interactive" data-action="switch-tab" data-tab="backup-handover">
           <div class="kpi-label"><span>Сохранность и Бэкапы</span>${latestZip?.modifiedUtc ? `<span class="pill ${(Date.now() - Date.parse(latestZip.modifiedUtc)) > 48 * 3600000 ? 'pill-warn' : 'pill-ok'}">${fmtElapsed(latestZip.modifiedUtc)}</span>` : ''}</div>
           <div class="kpi-value">${(backups.archives || []).length} <span class="section-sub">арх.</span></div>
           <div class="kpi-sub">${latestZip ? esc(latestZip.name) : 'Архивы не найдены'}</div>
-        </div>
-        <div class="kpi-card interactive" data-action="switch-tab" data-tab="spec-gate-security">
+        </button>
+        <button type="button" class="kpi-card interactive" data-action="switch-tab" data-tab="spec-gate-security">
           <div class="kpi-label"><span>Supply-Chain (CVE)</span><span class="pill ${mc.supplyChain?.trivyDbPresent ? 'pill-ok' : 'pill-warn'}">${mc.supplyChain?.trivyDbPresent ? 'DB OK' : 'NO DB'}</span></div>
           <div class="kpi-value">${mc.supplyChain?.trivy ? 'Trivy' : '—'} <span class="section-sub">+ ${mc.supplyChain?.syft ? 'Syft' : '—'}</span></div>
           <div class="kpi-sub">${mc.supplyChain?.trivyDbPresent ? `Оффлайн-БД: ${mc.supplyChain.trivyDbSizeMb ?? '?'} МБ` : 'Trivy БД не загружена'}</div>
-        </div>
+        </button>
       </div>
 
       ${renderFreeModelsRadarPanel(d.summaries['fleet-models'] || {}, state, { showFleetLink: true })}
@@ -1175,11 +1175,11 @@ registerView({
             ${periods.map((p) => {
               const b = tot[p.key] || {};
               return `
-                <div class="kpi-card interactive ${curPeriod === p.key ? 'selected' : ''}" data-action="set-usage-period" data-period="${esc(p.key)}">
+                <button type="button" class="kpi-card interactive ${curPeriod === p.key ? 'selected' : ''}" data-action="set-usage-period" data-period="${esc(p.key)}">
                   <div class="kpi-label"><span>${esc(p.label)}</span><span>${b.sessions || 0} сесс.</span></div>
                   <div class="kpi-value">${fmtCompact(b.totalTokens)} <span class="section-sub">ток.</span></div>
                   <div class="kpi-sub">API эквив.: <strong>${fmtUsd(b.estimatedApiCostUsd)}</strong> · Сберёг кэш (${b.cacheHitPercent || 0}%): <strong class="u-ok">${fmtUsd(b.cacheSavingsUsd)}</strong></div>
-                </div>`;
+                </button>`;
             }).join('')}
           </div>
 

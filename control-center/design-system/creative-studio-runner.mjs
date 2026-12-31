@@ -5,6 +5,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { hardenNtfsDaclSync } from './ntfs-acl.mjs';
 import { probeLocalMediaRuntime } from './look-ledger.mjs';
 import { runCdpVisualGate } from './cdp-visual-gate.mjs';
 
@@ -70,6 +71,7 @@ function writeAtomicUtf8(filePath, content) {
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = null;
+    hardenNtfsDaclSync(tmp, { fresh: true });
     fs.renameSync(tmp, filePath);
     return crypto.createHash('sha256').update(buf).digest('hex');
   } catch (err) {

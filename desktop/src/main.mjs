@@ -16,7 +16,7 @@ import {
   readDesktopCommercialIdeasFromDisk as readIdeasLite,
   readDesktopJournalFromDisk as readJournalLite,
 } from './lite-readers.mjs';
-import { openDesktopWorkspaceFile, resolveDesktopTokenWatchBundle } from './desktop-extras.mjs';
+import { applyDesktopNonceCsp, openDesktopWorkspaceFile, resolveDesktopTokenWatchBundle } from './desktop-extras.mjs';
 
 export const BRIDGE_CHANNELS = Object.freeze([
   'cockpit:status', 'arbiter:summary', 'telemetry:read', 'kb:search', 'control:ping',
@@ -54,7 +54,6 @@ const maxAuthFailureSources = 4096;
 const MAX_CACHED_CATALOGS = 16;
 const desktopCatalogCache = new Map();
 const loopbackHostHeaderPattern = /^(localhost|127\.0\.0\.1|\[::1\])(?::([1-9][0-9]{0,4}))?$/i;
-const desktopHeadTagPattern = /<head(?:\s[^>]*)?\/?>/i;
 
 function isAllowedLoopbackHostHeader(value) {
   if (typeof value !== 'string') return false;
@@ -626,14 +625,6 @@ function parseCookieValue(cookieHeader, name) {
   return '';
 }
 
-function injectDesktopRuntimeMeta(html, csrfToken) {
-  const tags = `<meta name="df-desktop-runtime" content="1"><meta name="df-desktop-csrf" content="${csrfToken}">`;
-  if (desktopHeadTagPattern.test(html)) {
-    return html.replace(desktopHeadTagPattern, (m) => `${m}${tags}`);
-  }
-  return `${tags}${html}`;
-}
-
 function readDesktopConfigProjects(dataRoot, arbiterProjects) {
   if (Array.isArray(arbiterProjects) && arbiterProjects.length > 0) return arbiterProjects;
   if (!dataRoot) return [];
@@ -1041,22 +1032,21 @@ export function createDesktopServer({
       if (request.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
         const kbRoots = kbRuntime.getRoots();
         const bundle = resolveDesktopUiBundle(uiBundlePath, { dataRoot, arbiterDbPath, sharedKbStatus: kbRoots.kbVaultStatus });
-        const csp = bundle.uiBundled
-          ? "default-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'"
-          : "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+        const secured = applyDesktopNonceCsp(bundle.html, {
+          csrfToken: bundle.uiBundled ? csrfToken : '',
+          isBundled: bundle.uiBundled,
+        });
         const headers = {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',
-          'Content-Security-Policy': csp,
+          'Content-Security-Policy': secured.csp,
         };
-        let html = bundle.html;
         if (bundle.uiBundled) {
-          html = injectDesktopRuntimeMeta(html, csrfToken);
           headers['Set-Cookie'] = `${SESSION_COOKIE_NAME}=${sessionCookieValue}; HttpOnly; SameSite=Strict; Path=/`;
         }
         response.writeHead(200, headers);
-        response.end(html);
+        response.end(secured.html);
         return;
       }
 
@@ -1067,15 +1057,15 @@ export function createDesktopServer({
           sendJson(response, 404, { ok: false, error: 'TOKEN_WATCH_BUNDLE_MISSING' });
           return;
         }
-        const html = injectDesktopRuntimeMeta(tw.html, csrfToken);
+        const secured = applyDesktopNonceCsp(tw.html, { csrfToken, isBundled: true });
         response.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',
-          'Content-Security-Policy': "default-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'",
+          'Content-Security-Policy': secured.csp,
           'Set-Cookie': `${SESSION_COOKIE_NAME}=${sessionCookieValue}; HttpOnly; SameSite=Strict; Path=/`,
         });
-        response.end(html);
+        response.end(secured.html);
         return;
       }
 
