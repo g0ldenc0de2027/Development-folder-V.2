@@ -588,7 +588,7 @@
 - `npm --prefix control-center test` — PASS, 687/687 (полный повтор после финальных правок регрессионного теста).
 - `npm --prefix orchestrator test` — PASS, 152/152.
 - `npm --prefix control-center run ds:generate` — PASS; затем `ds:check` — PASS, `ds:audit` — PASS (10/10, PREMIUM, 0 blockers), `build` — PASS.
-- `pwsh -NoProfile -File scripts/verify-anti-fake-green.ps1 -ScanRepoDefaults -IncludeStyleRules -Mode Block` — PASS, 412 проверок, 0 findings.
+- `pwsh -NoProfile -File scripts/verify-anti-fake-green.ps1 -ScanRepoDefaults -IncludeStyleRules -Mode Block` — PASS, просканировано 412 файлов, 0 findings.
 - `pwsh -NoProfile -File scripts/verify-audit-registry.ps1` — PASS, 12 классов, 30 дефектов, 0 предупреждений/исключений.
 - `pwsh -NoProfile -File tests/df-audit-registry-checks.ps1` — PASS, включая проверку дрейфа `repoCommits`.
 - `pwsh -NoProfile -File tests/df-docs-and-gc-regressions.ps1` — PASS, 6/6.
@@ -596,7 +596,7 @@
 - `pwsh -NoProfile -File tests/t576-legacy-mining-wave2-checks.ps1` — PASS, 6/6.
 - `pwsh -NoProfile -File tests/df-workflow-checks.ps1 -V2Root .` — PASS.
 - `pwsh -NoProfile -File tests/ide-cache-regressions.ps1` — PASS, 3/3.
-- `pwsh -NoProfile -File tests/quality-gate-regressions.ps1` — PASS; privacy scan охватил 123 Markdown-файла и исходники, hygiene — 345 текстовых файлов.
+- `pwsh -NoProfile -File tests/quality-gate-regressions.ps1` — PASS; privacy checks охватили 123 Markdown-файла и `tests/quality-gate-regressions.ps1`; hygiene — 345 текстовых файлов.
 - `node --test --test-timeout=60000 control-center/test/t607-wave-s4-subtraction.test.mjs` — PASS, 9/9.
 - `node scripts/df-defect-immunity.mjs --self-test` — PASS; 7 правил / 21 инъецированная находка.
 - `node scripts/df-defect-immunity.mjs --repo-root . --mode block --active-task T-607` — PASS, 0 findings.
