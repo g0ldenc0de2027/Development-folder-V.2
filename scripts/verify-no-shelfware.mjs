@@ -18,6 +18,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertNoRawScriptOrHandler } from './lib/dom-contract.mjs';
 import { buildEsmExportGraph } from './lib/esm-export-graph.mjs';
+import { readJsonSafe, relPosix, walkRepoFiles } from './lib/gate-utils.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(HERE, '..');
@@ -53,18 +54,8 @@ function parseArgs(argv) {
   return opts;
 }
 
-const relPosix = (root, p) => path.relative(root, p).replace(/\\/g, '/');
-
 function walkFiles(dir, exts) {
-  if (!fs.existsSync(dir)) return [];
-  const out = [];
-  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (['node_modules', 'dist', '.git', '.worktrees'].includes(ent.name)) continue;
-    const full = path.join(dir, ent.name);
-    if (ent.isDirectory()) out.push(...walkFiles(full, exts));
-    else if (ent.isFile() && exts.some((x) => ent.name.endsWith(x))) out.push(path.resolve(full));
-  }
-  return out;
+  return walkRepoFiles(dir, (_full, name) => exts.some((x) => name.endsWith(x))).map((p) => path.resolve(p));
 }
 
 function stripComments(src) {
@@ -238,14 +229,6 @@ function resolveImportGraph(entryFiles) {
     }
   }
   return visited;
-}
-
-function readJsonSafe(filePath, fallback) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
-  } catch {
-    return fallback;
-  }
 }
 
 function stripSelfTestOnlyLines(src) {

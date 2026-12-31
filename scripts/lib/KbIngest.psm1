@@ -323,8 +323,8 @@ function Invoke-KbSafeIngest {
         throw 'KB_INGEST_CRON_FORBIDDEN'
     }
 
-    $projFull = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
-    $fileFull = Assert-KbLocalPath -Path $Path -MustExist $true
+    $projFull = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
+    $fileFull = Assert-KbLocalPath -Path $Path -MustExist:$true
     if (-not [IO.File]::Exists($fileFull)) {
         throw 'KB_INGEST_FILE_NOT_FOUND'
     }

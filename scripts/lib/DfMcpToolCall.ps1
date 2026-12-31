@@ -113,7 +113,7 @@ function Invoke-McpToolCall {
                 throw 'MCP_TOOL_CATALOG_DRIFT'
             }
         }
-        $projectRoot = Assert-KbLocalPath -Path $Context.ProjectRoot -MustExist $true
+        $projectRoot = Assert-KbLocalPath -Path $Context.ProjectRoot -MustExist:$true
         $indexPath = if ($Context.ContainsKey('IndexPath') -and -not [string]::IsNullOrWhiteSpace($Context.IndexPath)) {
             [string]$Context.IndexPath
         } else { Join-Path $projectRoot '.index/kb.sqlite' }
@@ -350,13 +350,13 @@ function Invoke-McpToolCall {
             'task_get_context' {
                 $taskId = [string]$argsDict['taskId']
                 if ($taskId -cnotmatch '\AT-[0-9]{3,}\z') { throw 'MCP_INVALID_TASK_ID' }
-                $tasksDir = Assert-KbLocalPath -Path (Join-Path $projectRoot 'tasks') -MustExist $true
+                $tasksDir = Assert-KbLocalPath -Path (Join-Path $projectRoot 'tasks') -MustExist:$true
                 $cardFile = @(Get-ChildItem -LiteralPath $tasksDir -File -Filter "$taskId-*.md" | Sort-Object Name) | Select-Object -First 1
                 if ($null -eq $cardFile) {
                     $cardFile = Get-ChildItem -LiteralPath $tasksDir -File -Filter "$taskId.md" | Select-Object -First 1
                 }
                 if ($null -eq $cardFile) { throw 'MCP_TASK_NOT_FOUND' }
-                $safeFile = Assert-KbLocalPath -Path $cardFile.FullName -MustExist $true
+                $safeFile = Assert-KbLocalPath -Path $cardFile.FullName -MustExist:$true
                 $raw = [IO.File]::ReadAllText($safeFile, $script:McpUtf8)
                 $titleMatch = [regex]::Match($raw, '(?m)^#\s+(.+)$')
                 $statusMatch = [regex]::Match($raw, '(?m)^Статус:\s*(\S+)')
@@ -433,7 +433,7 @@ function Invoke-McpToolCall {
                                         $kbPass = $false
                                         break
                                     }
-                                    $recFull = Assert-McpProjectContainedPath -Path (Join-Path $projectRoot ([string]$rec['path'])) -ProjectRoot $projectRoot -MustExist $true
+                                    $recFull = Assert-McpProjectContainedPath -Path (Join-Path $projectRoot ([string]$rec['path'])) -ProjectRoot $projectRoot -MustExist:$true
                                     if (-not [string]::IsNullOrWhiteSpace([string]$rec['contentSha256'])) {
                                         $recSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($recFull))).ToLowerInvariant()
                                         if ($recSha -cne ([string]$rec['contentSha256']).ToLowerInvariant()) {
@@ -464,7 +464,7 @@ function Invoke-McpToolCall {
                                             $policyLockValid = $false
                                             break
                                         }
-                                        $targetRule = Assert-McpProjectContainedPath -Path (Join-Path $projectRoot ([string]$entry['path'])) -ProjectRoot $projectRoot -MustExist $true
+                                        $targetRule = Assert-McpProjectContainedPath -Path (Join-Path $projectRoot ([string]$entry['path'])) -ProjectRoot $projectRoot -MustExist:$true
                                         $actualHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($targetRule))).ToLowerInvariant()
                                         $expectedHash = ([string]$entry['sha256']).ToLowerInvariant()
                                         if ($actualHash -cne $expectedHash) { $policyLockValid = $false }
@@ -565,7 +565,7 @@ function Invoke-McpToolCall {
                 if (-not $argsDict.Contains('vaultPath') -or [string]::IsNullOrWhiteSpace([string]$argsDict['vaultPath'])) {
                     throw 'MCP_VAULT_PATH_REQUIRED'
                 }
-                $vaultPath = Assert-McpAllowedPath -Path ([string]$argsDict['vaultPath']) -ProjectRoot $projectRoot -Context $Context -MustExist $false
+                $vaultPath = Assert-McpAllowedPath -Path ([string]$argsDict['vaultPath']) -ProjectRoot $projectRoot -Context $Context -MustExist:$false
                 Get-DfStudioProfiles -VaultPath $vaultPath
                 break
             }
@@ -632,7 +632,7 @@ function Invoke-McpToolCall {
                 if (-not $argsDict.Contains('archivePath') -or [string]::IsNullOrWhiteSpace([string]$argsDict['archivePath'])) {
                     throw 'MCP_ARCHIVE_PATH_REQUIRED'
                 }
-                $archivePath = Assert-McpAllowedPath -Path ([string]$argsDict['archivePath']) -ProjectRoot $projectRoot -Context $Context -MustExist $true
+                $archivePath = Assert-McpAllowedPath -Path ([string]$argsDict['archivePath']) -ProjectRoot $projectRoot -Context $Context -MustExist:$true
                 $bv = Test-DfBackupArchive -ArchivePath $archivePath
                 [ordered]@{
                     status        = [string]$bv.status
@@ -727,7 +727,7 @@ function Invoke-McpToolCall {
                 if ($argsDict.Contains('sharedRoot') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['sharedRoot'])) {
                     $configuredShared = Resolve-KbSharedRoot -ProjectRoot $projectRoot
                     $extraShared = if ([string]::IsNullOrWhiteSpace($configuredShared)) { @() } else { @($configuredShared) }
-                    $promArgs['SharedRoot'] = Assert-McpAllowedPath -Path ([string]$argsDict['sharedRoot']) -ProjectRoot $projectRoot -Context $Context -MustExist $true -AllowProjectRoot $false -ExtraAllowedRoots $extraShared
+                    $promArgs['SharedRoot'] = Assert-McpAllowedPath -Path ([string]$argsDict['sharedRoot']) -ProjectRoot $projectRoot -Context $Context -MustExist:$true -AllowProjectRoot:$false -ExtraAllowedRoots $extraShared
                 }
                 if ($argsDict.Contains('targetAudience') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['targetAudience'])) {
                     $aud = ([string]$argsDict['targetAudience']).Trim().ToLowerInvariant()
@@ -741,15 +741,15 @@ function Invoke-McpToolCall {
             'artifact_verify_signature' {
                 $artRaw = if ($argsDict.Contains('artifactPath')) { [string]$argsDict['artifactPath'] } else { '' }
                 if ([string]::IsNullOrWhiteSpace($artRaw)) { throw 'MCP_MISSING_ARTIFACT_PATH' }
-                $artPath = Assert-McpAllowedPath -Path $artRaw -ProjectRoot $projectRoot -Context $Context -MustExist $true
+                $artPath = Assert-McpAllowedPath -Path $artRaw -ProjectRoot $projectRoot -Context $Context -MustExist:$true
                 $sigRaw = if ($argsDict.Contains('signaturePath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['signaturePath'])) { [string]$argsDict['signaturePath'] } else { "$artPath.sig.json" }
-                $sigPath = Assert-McpAllowedPath -Path $sigRaw -ProjectRoot $projectRoot -Context $Context -MustExist $false
+                $sigPath = Assert-McpAllowedPath -Path $sigRaw -ProjectRoot $projectRoot -Context $Context -MustExist:$false
                 $vsArgs = @{
                     ArtifactPath  = $artPath
                     SignaturePath = $sigPath
                 }
                 if ($argsDict.Contains('publicKeyPath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['publicKeyPath'])) {
-                    $vsArgs['ExpectedPublicKeyPath'] = Assert-McpAllowedPath -Path ([string]$argsDict['publicKeyPath']) -ProjectRoot $projectRoot -Context $Context -MustExist $true
+                    $vsArgs['ExpectedPublicKeyPath'] = Assert-McpAllowedPath -Path ([string]$argsDict['publicKeyPath']) -ProjectRoot $projectRoot -Context $Context -MustExist:$true
                 }
                 Test-DfArtifactSignature @vsArgs
                 break
@@ -814,7 +814,7 @@ function Invoke-McpToolCall {
                 }
                 if ($argsDict.Contains('trustedApprovalKeysPath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['trustedApprovalKeysPath'])) {
                     if ($callerRole -cne 'role:owner') { throw 'MCP_TRUSTED_KEYS_OWNER_REQUIRED' }
-                    $lcArgs['TrustedApprovalKeysPath'] = Assert-McpAllowedPath -Path ([string]$argsDict['trustedApprovalKeysPath']) -ProjectRoot $projectRoot -Context $Context -MustExist $true
+                    $lcArgs['TrustedApprovalKeysPath'] = Assert-McpAllowedPath -Path ([string]$argsDict['trustedApprovalKeysPath']) -ProjectRoot $projectRoot -Context $Context -MustExist:$true
                 }
                 Get-DfLifecycleStatus @lcArgs
                 break
@@ -862,10 +862,10 @@ function Invoke-McpToolCall {
                 if (-not $argsDict.Contains('archivePath') -or [string]::IsNullOrWhiteSpace([string]$argsDict['archivePath'])) {
                     throw 'MCP_ARCHIVE_PATH_REQUIRED'
                 }
-                $archivePath = Assert-McpAllowedPath -Path ([string]$argsDict['archivePath']) -ProjectRoot $projectRoot -Context $Context -MustExist $true
+                $archivePath = Assert-McpAllowedPath -Path ([string]$argsDict['archivePath']) -ProjectRoot $projectRoot -Context $Context -MustExist:$true
                 $crArgs = @{ ArchivePath = $archivePath }
                 if ($argsDict.Contains('publicKeyPath') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['publicKeyPath'])) {
-                    $crArgs['PublicKeyPath'] = Assert-McpAllowedPath -Path ([string]$argsDict['publicKeyPath']) -ProjectRoot $projectRoot -Context $Context -MustExist $true
+                    $crArgs['PublicKeyPath'] = Assert-McpAllowedPath -Path ([string]$argsDict['publicKeyPath']) -ProjectRoot $projectRoot -Context $Context -MustExist:$true
                 }
                 if ($argsDict.Contains('deliveryMode') -and -not [string]::IsNullOrWhiteSpace([string]$argsDict['deliveryMode'])) {
                     $dm = [string]$argsDict['deliveryMode']

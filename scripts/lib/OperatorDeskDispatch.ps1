@@ -9,12 +9,12 @@ function Invoke-DfDeskKbRecall {
         [string]$ProjectId,
         [Parameter(Mandatory)][string]$Query,
         [string]$SharedRoot,
-        [bool]$IncludeShared = $true,
+        [switch]$IncludeShared = $true,
         [string[]]$AllowedDataClasses = @('portfolio-general', 'internal', 'project-confidential', 'restricted'),
         [int]$Limit = 10,
         [hashtable]$PinnedSharedHashes = @{},
         [string]$CallerRole = 'role:owner',
-        [bool]$AllowRestricted
+        [switch]$AllowRestricted
     )
 
     $effCallerRole = if ([string]::IsNullOrWhiteSpace($CallerRole)) {
@@ -494,10 +494,10 @@ function Invoke-DfDeskDispatch {
             -ProjectId $proj.projectId `
             -Query $effectivePrompt `
             -SharedRoot $SharedKbRoot `
-            -IncludeShared $true `
+            -IncludeShared:$true `
             -AllowedDataClasses $allowedSet `
             -CallerRole $agentRole `
-            -AllowRestricted $agentAllowRestricted `
+            -AllowRestricted:$agentAllowRestricted `
             -PinnedSharedHashes $PinnedSharedHashes
         if ($agentRecall.shared_status -ceq 'KB_SHARED_UNAVAILABLE') {
             $kbSharedStatus = 'KB_SHARED_UNAVAILABLE'

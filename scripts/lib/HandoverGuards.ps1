@@ -21,7 +21,7 @@ function Read-HandoverJsonObjectFile {
         [Parameter(Mandatory)][string]$Path,
         [Parameter(Mandatory)][string]$ErrorCode
     )
-    $resolved = Assert-HandoverLocalPath -Path $Path -MustExist $true
+    $resolved = Assert-HandoverLocalPath -Path $Path -MustExist:$true
     try {
         $raw = [IO.File]::ReadAllText($resolved, $script:HandoverUtf8)
         $doc = [System.Text.Json.JsonDocument]::Parse($raw)
@@ -195,7 +195,7 @@ function Test-DfDeliveryClaimsGuard {
     $hasArchivePath = $PSBoundParameters.ContainsKey('ArchivePath') -and -not [string]::IsNullOrWhiteSpace($ArchivePath)
     if ($hasArchivePath) {
         try {
-            $localArchive = Assert-HandoverLocalPath -Path $ArchivePath -MustExist $true
+            $localArchive = Assert-HandoverLocalPath -Path $ArchivePath -MustExist:$true
             $stream = [IO.File]::OpenRead($localArchive)
             try {
                 $archiveDigest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant()
@@ -543,10 +543,10 @@ function Test-DfFourWayAcceptanceSplit {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][ValidateSet('TASK_ACCEPTED', 'MERGED', 'DELIVERED', 'CUSTOMER_ACCEPTED')][string]$Stage,
-        [bool]$OwnerSigned = $false,
+        [switch]$OwnerSigned,
         [string]$SignerIdentity = '',
         [string]$ArtifactSha256 = '',
-        [bool]$AutoTimerExpired = $false,
+        [switch]$AutoTimerExpired,
         [string]$IrreversibleAction = ''
     )
 
@@ -578,7 +578,7 @@ function Test-DfDecommissioningReadiness {
         [string]$BackupArchivePath = ''
     )
 
-    $root = Assert-HandoverLocalPath -Path $ProjectRoot -MustExist $true
+    $root = Assert-HandoverLocalPath -Path $ProjectRoot -MustExist:$true
     if (-not [IO.Directory]::Exists($root)) { throw 'DECOMM_PROJECT_NOT_DIR' }
 
     $findings = [Collections.Generic.List[object]]::new()
@@ -597,7 +597,7 @@ function Test-DfDecommissioningReadiness {
     }
 
     if (-not [string]::IsNullOrWhiteSpace($CleanRoomReportPath)) {
-        $safeCr = Assert-HandoverLocalPath -Path $CleanRoomReportPath -MustExist $false
+        $safeCr = Assert-HandoverLocalPath -Path $CleanRoomReportPath -MustExist:$false
         if (-not [IO.File]::Exists($safeCr)) {
             Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_CLEANROOM_NOT_VERIFIED' -Target 'cleanroom' -Message 'Clean-room report file not found.'
         } else {
@@ -618,7 +618,7 @@ function Test-DfDecommissioningReadiness {
     }
 
     if (-not [string]::IsNullOrWhiteSpace($BackupManifestPath)) {
-        $safeBak = Assert-HandoverLocalPath -Path $BackupManifestPath -MustExist $false
+        $safeBak = Assert-HandoverLocalPath -Path $BackupManifestPath -MustExist:$false
         if (-not [IO.File]::Exists($safeBak)) {
             Add-CleanRoomFinding -Findings $findings -Severity 'ERROR' -Code 'DECOMM_BACKUP_MISSING' -Target 'backup' -Message 'Backup manifest file not found.'
         } else {
@@ -637,7 +637,7 @@ function Test-DfDecommissioningReadiness {
                     $resolvedZip = $null
                     $bakDir = Split-Path -Parent $safeBak
                     if (-not [string]::IsNullOrWhiteSpace($BackupArchivePath)) {
-                        $cand = Assert-HandoverLocalPath -Path $BackupArchivePath -MustExist $false
+                        $cand = Assert-HandoverLocalPath -Path $BackupArchivePath -MustExist:$false
                         if ([IO.File]::Exists($cand)) { $resolvedZip = $cand }
                     } else {
                         $declaredArch = ''
@@ -649,7 +649,7 @@ function Test-DfDecommissioningReadiness {
                         if (-not [string]::IsNullOrWhiteSpace($declaredArch)) {
                             $leafName = [IO.Path]::GetFileName($declaredArch)
                             if ($leafName -ceq $declaredArch -or (-not $declaredArch.Contains('..') -and -not [IO.Path]::IsPathRooted($declaredArch))) {
-                                $cand = Assert-HandoverLocalPath -Path (Join-Path $bakDir $declaredArch) -MustExist $false
+                                $cand = Assert-HandoverLocalPath -Path (Join-Path $bakDir $declaredArch) -MustExist:$false
                                 if ([IO.File]::Exists($cand)) { $resolvedZip = $cand }
                             }
                         }

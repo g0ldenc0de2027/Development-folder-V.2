@@ -589,16 +589,21 @@ foreach ($propertyName in $expectedPullRequestRule.Keys) {
         throw "Ruleset manifest has unexpected value for $propertyName"
     }
 }
-$taskCloseout = Get-Content -LiteralPath (Join-Path $repoRoot 'tasks/T-001-sync-required-status-check.md') -Raw
-if ($taskCloseout -notmatch '(?m)^\*\*Статус:\*\*\s*merged\b') {
-    throw 'T-001 closeout must record merged status'
-}
-$taskTwoCloseout = Get-Content -LiteralPath (Join-Path $repoRoot 'tasks/T-002-reconcile-github-settings-and-closeout.md') -Raw
+$taskArchive = Get-Content -LiteralPath (Join-Path $repoRoot 'tasks/archive/rollup-T-001-T-589.md') -Raw
+$taskOneCloseout = [regex]::Match($taskArchive, '(?ms)^### T-001\b.*?(?=^### |\z)').Value
 if (
-    $taskTwoCloseout -notmatch '(?m)^\*\*Статус:\*\*\s*merged\s*$' -or
+    $taskOneCloseout -notmatch '(?m)^\*\*Status:\*\*\s*merged\b' -or
+    $taskOneCloseout -notmatch '(?i)historical review evidence gap'
+) {
+    throw 'T-001 archived closeout must record merged status and the review evidence gap'
+}
+$taskTwoCloseout = [regex]::Match($taskArchive, '(?ms)^### T-002\b.*?(?=^### |\z)').Value
+if (
+    $taskTwoCloseout -notmatch '(?m)^\*\*Status:\*\*\s*merged\s*$' -or
     $taskTwoCloseout -notmatch '(?m)^\*\*PR:\*\*\s*#2\b' -or
     $taskTwoCloseout -notmatch '[0-9a-f]{40}' -or
-    $taskTwoCloseout -notmatch '(?m)^\*\*Merge SHA:\*\*\s*[0-9a-f]{40}$'
+    $taskTwoCloseout -notmatch '(?m)^\*\*Merge SHA:\*\*\s*[0-9a-f]{40}$' -or
+    $taskTwoCloseout -notmatch '(?i)Gemini 4 Argon.*APPROVE'
 ) {
     throw 'T-002 must record merged status, PR #2, and 40-hex commit SHAs'
 }
@@ -624,12 +629,13 @@ if (
 ) {
     throw 'No-App owner-root-of-trust decision and non-enforced gate residual risk must be explicit in workflow'
 }
-$taskThree = Get-Content -LiteralPath (Join-Path $repoRoot 'tasks/T-003-closeout-and-email-privacy-plan.md') -Raw
+$taskThree = [regex]::Match($taskArchive, '(?ms)^### T-003\b.*?(?=^### |\z)').Value
 if (
     $taskThree -notmatch '[0-9a-f]{40}' -or
-    $taskThree -notmatch '(?i)review|Copilot|Antigravity'
+    $taskThree -notmatch '(?i)review|Copilot|Antigravity' -or
+    $taskThree -notmatch '(?i)PR #3'
 ) {
-    throw 'T-003 must preserve review and commit SHA provenance'
+    throw 'T-003 archived closeout must preserve review and commit SHA provenance'
 }
 
 
@@ -1419,8 +1425,7 @@ $requiredPrivacyPaths = @(
     'docs/handoff.md',
     'docs/github-research.md',
     'docs/roadmap.md',
-    'tasks/T-002-reconcile-github-settings-and-closeout.md',
-    'tasks/T-003-closeout-and-email-privacy-plan.md',
+    'tasks/archive/rollup-T-001-T-589.md',
     'tests/quality-gate-regressions.ps1'
 )
 $missingPrivacyPaths = @($requiredPrivacyPaths | Where-Object { $_ -notin $privacyScanRelativePaths })

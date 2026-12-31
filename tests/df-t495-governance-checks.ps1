@@ -18,15 +18,22 @@ function Write-CheckResult([bool]$Condition, [string]$Name, [string]$Detail = ''
     }
 }
 
-# G02: every relative Markdown link in tasks/T-424..T-430 resolves to an existing file
+# G02: every relative Markdown link in tasks/T-424..T-430 resolves to an existing file (or archived rollup after Wave S4)
 $taskIds = @('T-424', 'T-425', 'T-426', 'T-427', 'T-428', 'T-429', 'T-430')
 $tasksDir = Join-Path $repoRoot 'tasks'
+$rollupPath = Join-Path $tasksDir 'archive/rollup-T-001-T-589.md'
+$rollupRaw = if ([IO.File]::Exists($rollupPath)) { [IO.File]::ReadAllText($rollupPath, $utf8) } else { '' }
 $linkRe = [regex]::new('\[[^\]]*\]\(([^)\s]+)\)')
 $totalLinks = 0
+$archivedHits = 0
 $brokenLinks = [Collections.Generic.List[string]]::new()
 $missingCards = [Collections.Generic.List[string]]::new()
 foreach ($id in $taskIds) {
     $cards = @(Get-ChildItem -LiteralPath $tasksDir -Filter "$id-*.md" -File)
+    if ($cards.Count -eq 0 -and $rollupRaw -and $rollupRaw -match "(?m)^\|\s*$([regex]::Escape($id))\s*\|") {
+        $archivedHits++
+        continue
+    }
     if ($cards.Count -ne 1) { $missingCards.Add($id); continue }
     $card = $cards[0]
     $text = [IO.File]::ReadAllText($card.FullName, $utf8)
@@ -46,12 +53,12 @@ foreach ($id in $taskIds) {
         }
     }
 }
-$g02Detail = "links=$totalLinks broken=$($brokenLinks.Count)"
+$g02Detail = "links=$totalLinks archived=$archivedHits broken=$($brokenLinks.Count)"
 if ($missingCards.Count -gt 0) { $g02Detail += " missingCards=$($missingCards -join ',')" }
 if ($brokenLinks.Count -gt 0) { $g02Detail += " first=$((@($brokenLinks | Select-Object -First 5)) -join '; ')" }
 Write-CheckResult (
-    $missingCards.Count -eq 0 -and $brokenLinks.Count -eq 0 -and $totalLinks -ge 18
-) 'G02: all relative Markdown links in tasks/T-424..T-430 resolve (0 broken)' $g02Detail
+    $missingCards.Count -eq 0 -and $brokenLinks.Count -eq 0 -and ($archivedHits -eq $taskIds.Count -or $totalLinks -ge 18)
+) 'G02: all relative Markdown links in tasks/T-424..T-430 resolve or are archived in rollup (0 broken)' $g02Detail
 
 # G03: studio registry counts and rules-coverage version/counter sync
 $regPath = Join-Path $repoRoot 'config/studio-registry.json'

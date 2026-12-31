@@ -324,7 +324,7 @@ function Get-DepsAudit {
         [ref]$LockInventoryResult
     )
 
-    $root = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $root = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
     if (-not [IO.Directory]::Exists($root)) { throw 'DEPS_PROJECT_ROOT_NOT_DIR' }
 
     $licenseAllowListSet = [Collections.Generic.List[string]]::new()
@@ -334,7 +334,7 @@ function Get-DepsAudit {
         }
     }
     if (-not [string]::IsNullOrWhiteSpace($ControlPlanePolicyPath)) {
-        $cpPolicyResolved = Assert-KbLocalPath -Path $ControlPlanePolicyPath -MustExist $true
+        $cpPolicyResolved = Assert-KbLocalPath -Path $ControlPlanePolicyPath -MustExist:$true
         $cpPolicyObj = Read-DepsJsonObject $cpPolicyResolved 'DEPS_CONTROL_PLANE_POLICY_INVALID'
         if ($cpPolicyObj['spdxLicenseAllowlist'] -is [array]) {
             foreach ($lic in $cpPolicyObj['spdxLicenseAllowlist']) {
@@ -918,7 +918,7 @@ function New-DfSbom {
         [string]$ControlPlanePolicyPath
     )
 
-    $root = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $root = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
     if (-not [IO.Directory]::Exists($root)) { throw 'DEPS_PROJECT_ROOT_NOT_DIR' }
 
     $appName = Split-Path -Leaf $root
@@ -1262,7 +1262,7 @@ function New-DfSbom {
 
     $writtenPath = $null
     if (-not [string]::IsNullOrWhiteSpace($OutPath)) {
-        $resolvedOut = Assert-KbLocalPath -Path $OutPath -MustExist $false
+        $resolvedOut = Assert-KbLocalPath -Path $OutPath -MustExist:$false
         $outDir = Split-Path -Parent $resolvedOut
         if (-not [string]::IsNullOrWhiteSpace($outDir) -and -not [IO.Directory]::Exists($outDir)) {
             [void][IO.Directory]::CreateDirectory($outDir)
@@ -1419,7 +1419,7 @@ function ConvertTo-DfSarifReport {
 
     $writtenPath = $null
     if (-not [string]::IsNullOrWhiteSpace($OutPath)) {
-        $resolvedOut = Assert-KbLocalPath -Path $OutPath -MustExist $false
+        $resolvedOut = Assert-KbLocalPath -Path $OutPath -MustExist:$false
         $outDir = Split-Path -Parent $resolvedOut
         if (-not [string]::IsNullOrWhiteSpace($outDir) -and -not [IO.Directory]::Exists($outDir)) {
             [void][IO.Directory]::CreateDirectory($outDir)

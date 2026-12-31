@@ -122,7 +122,7 @@ $script:HandoverSecretPatterns = @(
 function Assert-HandoverLocalPath {
     param(
         [AllowEmptyString()][string]$Path,
-        [bool]$MustExist = $false
+        [switch]$MustExist
     )
 
     if ([string]::IsNullOrWhiteSpace($Path) -or $Path.IndexOf([char]0) -ge 0) {
@@ -362,7 +362,7 @@ function Decode-HandoverSecretChunk {
         [Parameter(Mandatory)][string]$EncodingKind,
         [Parameter(Mandatory)][byte[]]$ChunkBytes,
         [int]$Count,
-        [bool]$IsFirstChunk
+        [switch]$IsFirstChunk
     )
     if ($Count -le 0) { return '' }
     switch ($EncodingKind) {
@@ -423,7 +423,7 @@ function Assert-HandoverFileNoSecrets {
                 $encKind = Get-HandoverTextEncodingKind -SampleBytes $sample
                 if ($encKind -ceq 'binary' -or $encKind -ceq 'empty') { return }
             }
-            $txt = Decode-HandoverSecretChunk -EncodingKind $encKind -ChunkBytes $buf -Count $total -IsFirstChunk $isFirst
+            $txt = Decode-HandoverSecretChunk -EncodingKind $encKind -ChunkBytes $buf -Count $total -IsFirstChunk:$isFirst
             Assert-HandoverTextNoSecrets -RelPath $RelPath -Text $txt
             $isFirst = $false
             if ($read -lt $chunkSize) { break }
@@ -446,7 +446,7 @@ function Assert-HandoverNoSecrets {
     if ($Bytes.Length -eq 0) { return }
     $encKind = Get-HandoverTextEncodingKind -SampleBytes $Bytes
     if ($encKind -ceq 'binary' -or $encKind -ceq 'empty') { return }
-    $text = Decode-HandoverSecretChunk -EncodingKind $encKind -ChunkBytes $Bytes -Count $Bytes.Length -IsFirstChunk $true
+    $text = Decode-HandoverSecretChunk -EncodingKind $encKind -ChunkBytes $Bytes -Count $Bytes.Length -IsFirstChunk:$true
     Assert-HandoverTextNoSecrets -RelPath $RelPath -Text $text
 }
 
@@ -505,7 +505,7 @@ function Invoke-HandoverStreamInspectAndCopy {
                 $encKind = Get-HandoverTextEncodingKind -SampleBytes $sample
             }
             if ($encKind -cne 'binary' -and $encKind -cne 'empty') {
-                $txt = Decode-HandoverSecretChunk -EncodingKind $encKind -ChunkBytes $buf -Count $totalChunk -IsFirstChunk $isFirst
+                $txt = Decode-HandoverSecretChunk -EncodingKind $encKind -ChunkBytes $buf -Count $totalChunk -IsFirstChunk:$isFirst
                 Assert-HandoverTextNoSecrets -RelPath $RelPath -Text $txt
             }
             $isFirst = $false
@@ -531,7 +531,7 @@ function Get-HandoverPrunedFilesystemCandidates {
     param(
         [Parameter(Mandatory)][string]$SourceRoot,
         [Parameter(Mandatory)][string]$DeliveryMode,
-        [bool]$IncludeSourceInSaaS,
+        [switch]$IncludeSourceInSaaS,
         [long]$MaxFileBytes,
         [AllowNull()]$AllowlistSet
     )
@@ -623,7 +623,7 @@ function Get-HandoverGitTreeCandidates {
         [Parameter(Mandatory)][string]$SourceRoot,
         [Parameter(Mandatory)][string]$CommitSha,
         [Parameter(Mandatory)][string]$DeliveryMode,
-        [bool]$IncludeSourceInSaaS,
+        [switch]$IncludeSourceInSaaS,
         [long]$MaxFileBytes,
         [AllowNull()]$AllowlistSet
     )
@@ -875,10 +875,10 @@ function Export-DfHandoverPack {
         throw 'HANDOVER_CONFLICTING_FLAGS'
     }
 
-    $srcRoot = Assert-HandoverLocalPath -Path $ProjectRoot -MustExist $true
+    $srcRoot = Assert-HandoverLocalPath -Path $ProjectRoot -MustExist:$true
     if (-not [IO.Directory]::Exists($srcRoot)) { throw 'HANDOVER_SOURCE_NOT_DIR' }
 
-    $destDir = Assert-HandoverLocalPath -Path $OutDir -MustExist $false
+    $destDir = Assert-HandoverLocalPath -Path $OutDir -MustExist:$false
     $srcNorm = $srcRoot.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
     $destNorm = $destDir.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
     if ($destNorm.StartsWith($srcNorm, [StringComparison]::OrdinalIgnoreCase)) {
@@ -893,7 +893,7 @@ function Export-DfHandoverPack {
     }
 
     if (-not [string]::IsNullOrWhiteSpace($SigningKeyPath)) {
-        $null = Assert-HandoverLocalPath -Path $SigningKeyPath -MustExist $true
+        $null = Assert-HandoverLocalPath -Path $SigningKeyPath -MustExist:$true
     }
 
     $allowSet = $null
@@ -956,14 +956,14 @@ function Export-DfHandoverPack {
             -SourceRoot $srcRoot `
             -CommitSha $resolvedCommitSha `
             -DeliveryMode $DeliveryMode `
-            -IncludeSourceInSaaS ([bool]$IncludeSourceInSaaS) `
+            -IncludeSourceInSaaS:([bool]$IncludeSourceInSaaS) `
             -MaxFileBytes $MaxFileBytes `
             -AllowlistSet $allowSet
     } else {
         Get-HandoverPrunedFilesystemCandidates `
             -SourceRoot $srcRoot `
             -DeliveryMode $DeliveryMode `
-            -IncludeSourceInSaaS ([bool]$IncludeSourceInSaaS) `
+            -IncludeSourceInSaaS:([bool]$IncludeSourceInSaaS) `
             -MaxFileBytes $MaxFileBytes `
             -AllowlistSet $allowSet
     }
@@ -1184,12 +1184,12 @@ function Export-DfHandoverPack {
                         -NdaLevel $ndaLevel `
                         -DeliveryMode $DeliveryMode `
                         -Profiles $profiles `
-                        -HasMise $hasMise `
+                        -HasMise:$hasMise `
                         -FileCount $exportedRecordsList.Count `
                         -TotalBytes $totalBytes `
-                        -IncludeUat ([bool]$IncludeUat) `
-                        -IncludeReleaseNotes ([bool]$IncludeReleaseNotes) `
-                        -IncludeRetiredChecklist ([bool]$IncludeRetiredChecklist) `
+                        -IncludeUat:([bool]$IncludeUat) `
+                        -IncludeReleaseNotes:([bool]$IncludeReleaseNotes) `
+                        -IncludeRetiredChecklist:([bool]$IncludeRetiredChecklist) `
                         -CommitSha $resolvedCommitSha `
                         -SourceMode $sourceMode `
                         -SourceNotice $sourceNotice

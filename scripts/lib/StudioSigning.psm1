@@ -62,7 +62,7 @@ function Assert-DfNotReparsePoint([string]$Path) {
 }
 
 function Write-DfKeyPairAtomic {
-    param([string]$PrivatePath, [byte[]]$PrivateBytes, [string]$PublicPath, [byte[]]$PublicBytes, [bool]$Force)
+    param([string]$PrivatePath, [byte[]]$PrivateBytes, [string]$PublicPath, [byte[]]$PublicBytes, [switch]$Force)
 
     $id = [guid]::NewGuid().ToString('N')
     $privStage = "$PrivatePath.$id.tmp"
@@ -144,7 +144,7 @@ function New-DfSigningKeyPair {
         throw 'SIGNING_INVALID_KEY_ID'
     }
 
-    $destDir = Assert-KbLocalPath -Path $OutDir -MustExist $false
+    $destDir = Assert-KbLocalPath -Path $OutDir -MustExist:$false
     if (Test-PathInsideGitRepository -FullPath $destDir) {
         throw 'SIGNING_KEY_INSIDE_REPO'
     }
@@ -170,7 +170,7 @@ function New-DfSigningKeyPair {
         $spkiBytes = $ec.ExportSubjectPublicKeyInfo()
         $fingerprint = Get-SigningSha256Hex -Bytes $spkiBytes
 
-        Write-DfKeyPairAtomic -PrivatePath $privPath -PrivateBytes $script:SigningUtf8.GetBytes($privPem) -PublicPath $pubPath -PublicBytes $script:SigningUtf8.GetBytes($pubPem) -Force $Force.IsPresent
+        Write-DfKeyPairAtomic -PrivatePath $privPath -PrivateBytes $script:SigningUtf8.GetBytes($privPem) -PublicPath $pubPath -PublicBytes $script:SigningUtf8.GetBytes($pubPem) -Force:$Force.IsPresent
 
         return [pscustomobject][ordered]@{
             status               = 'created'
@@ -202,13 +202,13 @@ function New-DfArtifactSignature {
 
     if ([string]::IsNullOrWhiteSpace($Signer)) { $Signer = 'operator' }
 
-    $artPath = Assert-KbLocalPath -Path $ArtifactPath -MustExist $true
+    $artPath = Assert-KbLocalPath -Path $ArtifactPath -MustExist:$true
     if (-not [IO.File]::Exists($artPath)) { throw 'SIGNING_ARTIFACT_MISSING' }
-    $keyPath = Assert-KbLocalPath -Path $PrivateKeyPath -MustExist $true
+    $keyPath = Assert-KbLocalPath -Path $PrivateKeyPath -MustExist:$true
     if (-not [IO.File]::Exists($keyPath)) { throw 'SIGNING_PRIVATE_KEY_MISSING' }
 
     $sigOut = if (-not [string]::IsNullOrWhiteSpace($OutPath)) {
-        Assert-KbLocalPath -Path $OutPath -MustExist $false
+        Assert-KbLocalPath -Path $OutPath -MustExist:$false
     } else {
         "$artPath.sig.json"
     }
@@ -314,9 +314,9 @@ function Test-DfArtifactSignature {
         [switch]$RequirePinnedKey
     )
 
-    $artPath = Assert-KbLocalPath -Path $ArtifactPath -MustExist $true
+    $artPath = Assert-KbLocalPath -Path $ArtifactPath -MustExist:$true
     if (-not [IO.File]::Exists($artPath)) { throw 'SIGNING_ARTIFACT_MISSING' }
-    $sigPath = Assert-KbLocalPath -Path $SignaturePath -MustExist $true
+    $sigPath = Assert-KbLocalPath -Path $SignaturePath -MustExist:$true
     if (-not [IO.File]::Exists($sigPath)) { throw 'SIGNING_SIGNATURE_MISSING' }
 
     $hasPubKeyPin = $PSBoundParameters.ContainsKey('ExpectedPublicKeyPath')
@@ -393,7 +393,7 @@ function Test-DfArtifactSignature {
         }
 
         if ($hasPubKeyPin) {
-            $expKeyPath = Assert-KbLocalPath -Path $ExpectedPublicKeyPath -MustExist $true
+            $expKeyPath = Assert-KbLocalPath -Path $ExpectedPublicKeyPath -MustExist:$true
             if (-not [IO.File]::Exists($expKeyPath)) { throw 'SIGNING_EXPECTED_KEY_MISSING' }
             $expEc = [Security.Cryptography.ECDsa]::Create()
             try {

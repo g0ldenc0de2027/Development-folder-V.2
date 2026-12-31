@@ -6,7 +6,7 @@ $script:GitWorklogCache = @{}
 function Assert-VelocityPlainPath {
     param(
         [Parameter(Mandatory)][string]$Path,
-        [bool]$Directory = $false
+        [switch]$Directory
     )
 
     $cursor = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
@@ -22,7 +22,7 @@ function Assert-VelocityPlainPath {
 function Read-VelocityStrictJson {
     param([Parameter(Mandatory)][string]$Path)
 
-    $null = Assert-VelocityPlainPath -Path $Path -Directory $false
+    $null = Assert-VelocityPlainPath -Path $Path -Directory:$false
     $share = [IO.FileShare]::Read -bor [IO.FileShare]::Delete
     $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
     try {

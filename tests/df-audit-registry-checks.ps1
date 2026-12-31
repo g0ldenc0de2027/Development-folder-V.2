@@ -60,6 +60,14 @@ try {
     Test-Mutated 'proof-without-test' { param($r) $r.defects[0].regressionProof = 'fixture'; $r.defects[0].regressionTestId = $null } 'MISSING_REQUIRED_TEST_FOR_PROOF'
     Test-Mutated 'fake-test-readme' { param($r) $r.defects[0].regressionProof = 'fixture'; $r.defects[0].regressionTestId = 'README.md' } 'INVALID_TEST_PATH'
     Test-Mutated 'merge-group-drift' { param($r) $r.preflight.mergeGroupTriggerPresentInMain = $false } 'PREFLIGHT_MERGE_GROUP_DRIFT'
+    $gitExe = Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $isShallow = (& $gitExe.Source -C $repoRoot rev-parse --is-shallow-repository 2>$null | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'Could not determine whether the audit-registry test checkout is shallow' }
+    if ($isShallow -ceq 'true') {
+        Write-Host 'SKIP: repo-commits drift is intentionally not evaluated in a shallow checkout'
+    } else {
+        Test-Mutated 'repo-commits-drift' { param($r) $r.preflight.repoCommits = 10 } 'PREFLIGHT_REPO_COMMITS_DRIFT'
+    }
     Test-Mutated 'ratchet-exceeded' {
         param($r)
         $r.exceptionsRatchetCap = 0

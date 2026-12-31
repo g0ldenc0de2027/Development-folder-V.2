@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 function Assert-KbLocalPath {
     param(
         [Parameter(Mandatory)][string]$Path,
-        [bool]$MustExist = $false
+        [switch]$MustExist
     )
     if ([string]::IsNullOrWhiteSpace($Path) -or $Path -match '^[\\/]{2}' -or $Path -match '^\\\\\?\\') {
         throw 'KB2_INVALID_PATH'
@@ -53,7 +53,7 @@ function Resolve-KbRelFile {
     if (-not $joined.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'KB2_PATH_ESCAPE'
     }
-    return (Assert-KbLocalPath -Path $joined -MustExist $true)
+    return (Assert-KbLocalPath -Path $joined -MustExist:$true)
 }
 
 function ConvertTo-CanonicalUtc {
@@ -80,7 +80,7 @@ function Assert-KbNoSecret([string]$Text) {
 
 function Test-KbCronContext {
     param(
-        [bool]$RetainCron = $false,
+        [switch]$RetainCron,
         [AllowEmptyString()][string]$CallerRole = '',
         [AllowEmptyString()][string]$Runtime = ''
     )
@@ -99,7 +99,7 @@ function Test-KbCronContext {
 
 function Read-KbCatalogNormalized {
     param([Parameter(Mandatory)][string]$Root, [byte[]]$CatalogBytes)
-    $fullRoot = Assert-KbLocalPath -Path $Root -MustExist $true
+    $fullRoot = Assert-KbLocalPath -Path $Root -MustExist:$true
     $catalogPath = Resolve-KbRelFile -Root $fullRoot -RelativePath 'knowledge/catalog.json'
     if ($null -eq $CatalogBytes) { $CatalogBytes = [IO.File]::ReadAllBytes($catalogPath) }
     $catalogSha = Get-BytesSha256 $catalogBytes

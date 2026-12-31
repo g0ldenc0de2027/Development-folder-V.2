@@ -16,24 +16,40 @@ function safeParseJson(raw, fallback) {
   }
 }
 
+export function openReadOnlySqliteSafe(dbFile, validateSafeLocalFile) {
+  if (!dbFile || typeof validateSafeLocalFile !== 'function') {
+    return { ok: false, reason: 'missing', db: null };
+  }
+  let safeDb = '';
+  try {
+    if (!existsSync(dbFile)) return { ok: false, reason: 'missing', db: null };
+    safeDb = validateSafeLocalFile(dbFile);
+  } catch {
+    return { ok: false, reason: 'unsafe_path_blocked', db: null };
+  }
+  if (!safeDb) return { ok: false, reason: 'missing', db: null };
+  try {
+    return { ok: true, reason: 'ok', db: new DatabaseSync(safeDb, { readOnly: true }) };
+  } catch {
+    return { ok: false, reason: 'read_error', db: null };
+  }
+}
+
+export function sqliteTableExists(db, tableName) {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(String(tableName || '')));
+}
+
 export function readDesktopJournalFromDisk(dataRoot, { detailId = '', validateSafeLocalFile } = {}) {
   const emptyStats = { total: 0, fastFixed: 0, awaitingDecision: 0, inspectionsCount: 0, totalRepeatsPrevented: 0, byKbTier: {}, projects: [] };
   const emptyMissing = { available: false, reason: 'missing', stats: emptyStats, items: [], detail: null };
   const emptyErr = { available: false, reason: 'read_error', stats: emptyStats, items: [], detail: null };
   if (!dataRoot || typeof validateSafeLocalFile !== 'function') return emptyMissing;
   const dbFile = path.join(dataRoot, 'improvement-journal.sqlite');
-  let safeDb = '';
+  const opened = openReadOnlySqliteSafe(dbFile, validateSafeLocalFile);
+  if (!opened.ok) return opened.reason === 'missing' ? emptyMissing : emptyErr;
+  const db = opened.db;
   try {
-    if (!existsSync(dbFile)) return emptyMissing;
-    safeDb = validateSafeLocalFile(dbFile);
-  } catch {
-    return emptyErr;
-  }
-  if (!safeDb) return emptyMissing;
-  let db = null;
-  try {
-    db = new DatabaseSync(safeDb, { readOnly: true });
-    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='improvements'").get()) return emptyMissing;
+    if (!sqliteTableExists(db, 'improvements')) return emptyMissing;
     const rows = db.prepare('SELECT * FROM improvements ORDER BY seq DESC LIMIT 100').all();
     const aggRow = db.prepare(`
       SELECT
@@ -70,8 +86,8 @@ export function readDesktopJournalFromDisk(dataRoot, { detailId = '', validateSa
       updatedAtUtc: String(r.updated_at_utc || ''),
     });
     const items = rows.map(mapRow);
-    const hasInsp = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='improvement_inspections'").get());
-    const hasTl = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='improvement_timeline'").get());
+    const hasInsp = sqliteTableExists(db, 'improvement_inspections');
+    const hasTl = sqliteTableExists(db, 'improvement_timeline');
     const inspectionsCount = hasInsp ? Number(db.prepare('SELECT COUNT(*) AS c FROM improvement_inspections').get()?.c || 0) : 0;
     let detail = null;
     if (detailId) {
@@ -134,18 +150,11 @@ export function readDesktopCommercialIdeasFromDisk(dataRoot, { detailId = '', va
   const emptyErr = { available: false, reason: 'read_error', stats: emptyStats, items: [], detail: null };
   if (!dataRoot || typeof validateSafeLocalFile !== 'function') return emptyMissing;
   const dbFile = path.join(dataRoot, 'commercial-ideas.sqlite');
-  let safeDb = '';
+  const opened = openReadOnlySqliteSafe(dbFile, validateSafeLocalFile);
+  if (!opened.ok) return opened.reason === 'read_error' ? emptyErr : emptyMissing;
+  const db = opened.db;
   try {
-    if (!existsSync(dbFile)) return emptyMissing;
-    safeDb = validateSafeLocalFile(dbFile);
-  } catch {
-    return emptyErr;
-  }
-  if (!safeDb) return emptyMissing;
-  let db = null;
-  try {
-    db = new DatabaseSync(safeDb, { readOnly: true });
-    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='commercial_ideas'").get()) return emptyMissing;
+    if (!sqliteTableExists(db, 'commercial_ideas')) return emptyMissing;
     const rows = db.prepare('SELECT * FROM commercial_ideas ORDER BY seq DESC LIMIT 100').all();
     const aggRow = db.prepare(`
       SELECT

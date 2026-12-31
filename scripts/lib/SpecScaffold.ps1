@@ -252,7 +252,7 @@ function Test-DfS2AutoBreaker {
 
     $combinedText = $SpecText
     if (-not [string]::IsNullOrWhiteSpace($SpecPath)) {
-        $resolvedSpec = Assert-SpecLocalPath -Path $SpecPath -MustExist $true
+        $resolvedSpec = Assert-SpecLocalPath -Path $SpecPath -MustExist:$true
         $fileContent = [IO.File]::ReadAllText($resolvedSpec, $script:SpecUtf8)
         $combinedText = if ([string]::IsNullOrWhiteSpace($combinedText)) { $fileContent } else { "$combinedText`n$fileContent" }
     }
@@ -337,7 +337,7 @@ function New-DfContextBudgetManifest {
         [string]$OutPath = ''
     )
 
-    $root = Assert-SpecLocalPath -Path $ProjectRoot -MustExist $true
+    $root = Assert-SpecLocalPath -Path $ProjectRoot -MustExist:$true
     $catRanks = @{
         rules    = 100
         task     = 100
@@ -461,7 +461,7 @@ function New-DfContextBudgetManifest {
 
     $writtenPath = $null
     if (-not [string]::IsNullOrWhiteSpace($OutPath)) {
-        $resolvedOut = Assert-SpecLocalPath -Path $OutPath -MustExist $false
+        $resolvedOut = Assert-SpecLocalPath -Path $OutPath -MustExist:$false
         $outDir = Split-Path -Parent $resolvedOut
         if (-not [string]::IsNullOrWhiteSpace($outDir) -and -not [IO.Directory]::Exists($outDir)) {
             [void][IO.Directory]::CreateDirectory($outDir)

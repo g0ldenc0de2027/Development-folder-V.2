@@ -380,7 +380,7 @@ function Write-Utf8Stdout {
 function Write-OutputResult {
     param(
         [Parameter(Mandatory)]$Data,
-        [bool]$AsJson = $false,
+        [switch]$AsJson,
         [scriptblock]$HumanFormatter = $null,
         [int]$JsonDepth = 12
     )
@@ -468,14 +468,14 @@ function Get-DfQuarantinedBranches {
 }
 
 function Write-DoctorReport {
-    param($Report, [bool]$AsJson)
+    param($Report, [switch]$AsJson)
 
     $jsonDepth = 12
     if ($Report.status -ceq 'timeout') {
         $jsonDepth = 100
         $WarningPreference = 'SilentlyContinue'
     }
-    Write-OutputResult -Data $Report -AsJson $AsJson -JsonDepth $jsonDepth -HumanFormatter {
+    Write-OutputResult -Data $Report -AsJson:$AsJson -JsonDepth $jsonDepth -HumanFormatter {
         param($data)
         Write-Output ("df doctor ({0}) — {1}" -f $data.mode, $data.status.ToUpperInvariant())
         foreach ($key in $data.checks.Keys) {

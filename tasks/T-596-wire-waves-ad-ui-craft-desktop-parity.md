@@ -1,6 +1,6 @@
 # T-596 — Wire Waves A–D, Linear/Raycast UI Craft, Desktop Parity & Handoff Immunity
 
-Статус: in_progress
+Статус: done
 
 ## Цель
 Подключить все модули волн A–D в живой контур `getSummary()`, убрать фейковые `typeof === 'function'` проверки готовности, внедрить UI/UX-улучшения P0/P1 (a11y, клавиатура, модалки, toast-stack, capability gating, таймауты), обеспечить паритет Desktop lite-readers, зафиксировать антирегрессионный чеклист в `docs/handoff.md` и добавить Semantic Shelfware Gate.

@@ -61,7 +61,7 @@ $script:RiskProfileCatalog = [ordered]@{
 function Assert-SpecLocalPath {
     param(
         [Parameter(Mandatory)][string]$Path,
-        [bool]$MustExist = $false
+        [switch]$MustExist
     )
     if ([string]::IsNullOrWhiteSpace($Path) -or $Path -match '^[\\/]{2}' -or $Path -match '^\\\\\?\\') {
         throw 'SPEC_INVALID_PATH'
@@ -108,7 +108,7 @@ function Resolve-SpecScopedPath {
         throw 'SPEC_PATH_OUTSIDE_ROOT'
     }
 
-    $rootFull = Assert-SpecLocalPath -Path $ProjectRoot -MustExist $true
+    $rootFull = Assert-SpecLocalPath -Path $ProjectRoot -MustExist:$true
     $combined = [IO.Path]::GetFullPath($cleanRel, $rootFull)
     $rootNorm = $rootFull.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
     $candDirCheck = $combined.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
@@ -116,7 +116,7 @@ function Resolve-SpecScopedPath {
         throw 'SPEC_PATH_OUTSIDE_ROOT'
     }
 
-    $null = Assert-SpecLocalPath -Path $combined -MustExist $false
+    $null = Assert-SpecLocalPath -Path $combined -MustExist:$false
     $relOut = [IO.Path]::GetRelativePath($rootFull, $combined).Replace('\', '/')
     return [pscustomobject]@{
         RootFull = $rootFull
@@ -1215,7 +1215,7 @@ function Test-SpecLifecycleApproval {
 function Read-SpecTrustedApprovalKeys {
     param([Parameter(Mandatory)][string]$KeysPath)
 
-    $resolved = Assert-SpecLocalPath -Path $KeysPath -MustExist $true
+    $resolved = Assert-SpecLocalPath -Path $KeysPath -MustExist:$true
     if (-not [IO.File]::Exists($resolved)) { throw 'LIFECYCLE_TRUSTED_KEYS_INVALID' }
     try {
         $raw = [IO.File]::ReadAllText($resolved, $script:SpecUtf8)

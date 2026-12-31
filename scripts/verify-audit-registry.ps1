@@ -5,6 +5,7 @@ param(
     [string]$RepoRoot,
     [string]$AsOfUtc,
     [switch]$AllowTestClock,
+    [switch]$SkipGitCommitDriftCheck,
     [switch]$Json
 )
 Set-StrictMode -Version Latest
@@ -184,6 +185,26 @@ if ($null -ne $reg.preflight) {
                 $errors.Add("PREFLIGHT_MERGE_GROUP_INVALID_TYPE: expected JSON boolean, got $($claimedProp.Value.GetType().Name)")
             } elseif ([bool]$claimedProp.Value -ne $actualMergeGroup) {
                 $errors.Add("PREFLIGHT_MERGE_GROUP_DRIFT: registry=$($claimedProp.Value) actual=$actualMergeGroup")
+            }
+        }
+    }
+    $recordedCommitsProp = $reg.preflight.PSObject.Properties['repoCommits']
+    if (-not $SkipGitCommitDriftCheck -and $null -ne $recordedCommitsProp -and $null -ne $recordedCommitsProp.Value) {
+        $recordedCommits = 0
+        if ([int]::TryParse([string]$recordedCommitsProp.Value, [ref]$recordedCommits) -and $recordedCommits -ge 0) {
+            $gitExe = Get-Command git -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($null -ne $gitExe) {
+                $shallowOut = (& $gitExe.Source -C $RepoRoot rev-parse --is-shallow-repository 2>$null | Out-String).Trim()
+                if ($LASTEXITCODE -eq 0 -and $shallowOut -cne 'true') {
+                    $actualCommitsRaw = (& $gitExe.Source -C $RepoRoot rev-list --count HEAD 2>$null | Out-String).Trim()
+                    $actualCommits = 0
+                    if ($LASTEXITCODE -eq 0 -and [int]::TryParse($actualCommitsRaw, [ref]$actualCommits)) {
+                        $commitDrift = [Math]::Abs($actualCommits - $recordedCommits)
+                        if ($commitDrift -gt 40) {
+                            $errors.Add("PREFLIGHT_REPO_COMMITS_DRIFT: registry=$recordedCommits actual=$actualCommits drift=$commitDrift (>40)")
+                        }
+                    }
+                }
             }
         }
     }

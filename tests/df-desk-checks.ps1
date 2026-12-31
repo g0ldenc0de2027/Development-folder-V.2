@@ -138,6 +138,26 @@ try {
     $rosterRaw = $utf8.GetString($rosterBytes)
     Assert-DeskThat (-not $rosterHasBom -and -not $rosterRaw.Contains("`r")) 'AT-01: ai-roster.json is UTF-8 no-BOM LF'
 
+    # 1a. T-607: [switch] values must be persisted as JSON booleans through the normal CLI path.
+    $rosterSwitchRoot = Join-Path $tempBase 'roster-switch-probe'
+    $rosterEnabled = (Invoke-DeskDf -Arguments @(
+        'desk', 'roster', 'add', '-DataRoot', $rosterSwitchRoot, '-AgentId', 'switch-enabled',
+        '-DisplayName', 'Switch Enabled', '-VendorFamily', 'openai', '-Json'
+    )).StdOut | ConvertFrom-Json
+    $rosterDisabled = (Invoke-DeskDf -Arguments @(
+        'desk', 'roster', 'add', '-DataRoot', $rosterSwitchRoot, '-AgentId', 'switch-disabled',
+        '-DisplayName', 'Switch Disabled', '-VendorFamily', 'openai', '-Disabled', '-Json'
+    )).StdOut | ConvertFrom-Json
+    $rosterSwitchReadback = Get-DfDeskRoster -DataRoot $rosterSwitchRoot
+    $storedEnabled = @($rosterSwitchReadback.agents | Where-Object { $_['agent_id'] -ceq 'switch-enabled' })[0]['enabled_global']
+    $storedDisabled = @($rosterSwitchReadback.agents | Where-Object { $_['agent_id'] -ceq 'switch-disabled' })[0]['enabled_global']
+    Assert-DeskThat (
+        $rosterEnabled.agent.enabled_global -is [bool] -and $rosterEnabled.agent.enabled_global -eq $true -and
+        $rosterDisabled.agent.enabled_global -is [bool] -and $rosterDisabled.agent.enabled_global -eq $false -and
+        $storedEnabled -is [bool] -and $storedEnabled -eq $true -and
+        $storedDisabled -is [bool] -and $storedDisabled -eq $false
+    ) 'T-607: df desk roster add persists and reads enabled_global as booleans for enabled and disabled agents'
+
     # 2. AT-03: df ask default read-only question creates NO branch, NO worktree, NO permit
     $beforeBranches = Invoke-DeskGit -Dir $projAlpha -Args @('branch', '--list')
     $beforeWts = Invoke-DeskGit -Dir $projAlpha -Args @('worktree', 'list', '--porcelain')
@@ -407,7 +427,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $kbShared 'knowledge/catalog.json'), ($catSh | ConvertTo-Json -Depth 6) + "`n", $utf8)
 
     # Missing shared KB -> explicit KB_SHARED_UNAVAILABLE without substituting projB
-    $recallMissingShared = Invoke-DfDeskKbRecall -ProjectRoot $kbProjA -Query 'alpha_token_xyz' -SharedRoot (Join-Path $tempBase 'nonexistent-shared') -IncludeShared $true -AllowedDataClasses @('portfolio-general', 'internal', 'project-confidential')
+    $recallMissingShared = Invoke-DfDeskKbRecall -ProjectRoot $kbProjA -Query 'alpha_token_xyz' -SharedRoot (Join-Path $tempBase 'nonexistent-shared') -IncludeShared:$true -AllowedDataClasses @('portfolio-general', 'internal', 'project-confidential')
     Assert-DeskThat (
         $recallMissingShared.shared_status -ceq 'KB_SHARED_UNAVAILABLE' -and
         @($recallMissingShared.records | Where-Object { $_.collection_id -ceq $uuidB }).Count -eq 0 -and
@@ -415,11 +435,11 @@ try {
     ) 'AT-23a: missing Shared KB sets KB_SHARED_UNAVAILABLE without cross-project leak'
 
     # Switching to projB isolates projA's confidential records
-    $recallProjB = Invoke-DfDeskKbRecall -ProjectRoot $kbProjB -Query 'alpha_token_xyz' -SharedRoot $kbShared -IncludeShared $true -AllowedDataClasses @('portfolio-general', 'internal')
+    $recallProjB = Invoke-DfDeskKbRecall -ProjectRoot $kbProjB -Query 'alpha_token_xyz' -SharedRoot $kbShared -IncludeShared:$true -AllowedDataClasses @('portfolio-general', 'internal')
     Assert-DeskThat (@($recallProjB.records | Where-Object { $_.record_id -ceq 'rec-a1' }).Count -eq 0) 'AT-23b: switching project isolates proj-a confidential records from proj-b'
 
     # Data class filter drops project-confidential for chatgpt (which only allows portfolio-general, internal)
-    $recallFiltered = Invoke-DfDeskKbRecall -ProjectRoot $kbProjA -Query 'alpha_token_xyz' -SharedRoot $kbShared -IncludeShared $true -AllowedDataClasses @('portfolio-general', 'internal') -PinnedSharedHashes @{ 'sh-01' = ('f' * 64) }
+    $recallFiltered = Invoke-DfDeskKbRecall -ProjectRoot $kbProjA -Query 'alpha_token_xyz' -SharedRoot $kbShared -IncludeShared:$true -AllowedDataClasses @('portfolio-general', 'internal') -PinnedSharedHashes @{ 'sh-01' = ('f' * 64) }
     $kbCardCheck = Add-DfDeskMessage -DataRoot $cyrDataRoot -ThreadId $cTid -Text 'Проверка kb_context' -KbContext $recallFiltered.kb_context
     Assert-DeskThat (
         (@($recallFiltered.dropped | Where-Object { $_.item -ceq 'rec-a1' -and $_.reason -ceq 'DATA_CLASS_NOT_ALLOWED:project-confidential' }).Count -eq 1) -and
@@ -448,7 +468,7 @@ try {
     }
     [IO.File]::WriteAllText((Join-Path $kbProjC 'knowledge/catalog.json'), ($catC | ConvertTo-Json -Depth 6) + "`n", $utf8)
 
-    $workerRecall = Invoke-DfDeskKbRecall -ProjectRoot $kbProjC -Query 'p04_common_query' -SharedRoot $kbShared -IncludeShared $true -AllowedDataClasses @('portfolio-general', 'internal') -CallerRole 'role:worker' -PinnedSharedHashes @{ 'sh-01' = ('e' * 64) }
+    $workerRecall = Invoke-DfDeskKbRecall -ProjectRoot $kbProjC -Query 'p04_common_query' -SharedRoot $kbShared -IncludeShared:$true -AllowedDataClasses @('portfolio-general', 'internal') -CallerRole 'role:worker' -PinnedSharedHashes @{ 'sh-01' = ('e' * 64) }
     $workerRecallJson = ($workerRecall | ConvertTo-Json -Depth 10)
     Assert-DeskThat (
         @($workerRecall.records | Where-Object { $_.record_id -ceq 'rec-worker-ok' }).Count -eq 1 -and

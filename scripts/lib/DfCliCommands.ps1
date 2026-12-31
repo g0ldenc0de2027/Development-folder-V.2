@@ -12,7 +12,7 @@ switch ($commandKey) {
                     $parsed = Parse-CliTokens -Tokens $kbSubRest -SwitchFlags @('Json')
                     if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                     $caps = Get-KbIngestCapabilities
-                    Write-OutputResult -Data $caps -AsJson ([bool]$parsed.Switches['Json'])
+                    Write-OutputResult -Data $caps -AsJson:([bool]$parsed.Switches['Json'])
                     break
                 }
                 'ingest' {
@@ -30,7 +30,7 @@ switch ($commandKey) {
                     if ($parsed.Values.Contains('Runtime')) { $iArgs['Runtime'] = [string]$parsed.Values['Runtime'] }
                     if ($parsed.Switches['DryRun']) { $iArgs['DryRun'] = $true }
                     $res = Invoke-KbSafeIngest @iArgs
-                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                     break
                 }
             }
@@ -54,7 +54,7 @@ switch ($commandKey) {
                         -Scope ([string]$parsed.Values['Scope']) `
                         -Author ([string]$parsed.Values['Author']) `
                         -Runtime ([string]$parsed.Values['Runtime'])
-                    Write-OutputResult -Data $res -AsJson $true
+                    Write-OutputResult -Data $res -AsJson:$true
                     break
                 }
                 'index' {
@@ -64,7 +64,7 @@ switch ($commandKey) {
                     $idxArgs = @{ ProjectRoot = $ctx.ProjectRoot }
                     if ($parsed.Values.Contains('IndexPath')) { $idxArgs['IndexPath'] = [string]$parsed.Values['IndexPath'] }
                     $res = Build-KbIndex @idxArgs
-                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                     break
                 }
                 'recall' {
@@ -104,7 +104,7 @@ switch ($commandKey) {
                     } else {
                         $res = Search-KbIndex @sArgs
                     }
-                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                     break
                 }
                 'graph' {
@@ -128,7 +128,7 @@ switch ($commandKey) {
                     if ($parsed.Values.Contains('IndexPath')) { $gArgs['IndexPath'] = [string]$parsed.Values['IndexPath'] }
                     if ($parsed.Switches['AllowRestricted']) { $gArgs['AllowRestricted'] = $true }
                     $res = Get-KbGraphWalk @gArgs
-                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                     break
                 }
                 'reflect' {
@@ -143,7 +143,7 @@ switch ($commandKey) {
                     if ($parsed.Values.Contains('IndexPath')) { $rArgs['IndexPath'] = [string]$parsed.Values['IndexPath'] }
                     if ($parsed.Switches['AllowRestricted']) { $rArgs['AllowRestricted'] = $true }
                     $res = Build-KbMentalModel @rArgs
-                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                     break
                 }
                 'radar' {
@@ -154,7 +154,7 @@ switch ($commandKey) {
                     if ($parsed.Values.Contains('AsOf')) { $rdArgs['AsOf'] = [string]$parsed.Values['AsOf'] }
                     if ($parsed.Values.Contains('IndexPath')) { $rdArgs['IndexPath'] = [string]$parsed.Values['IndexPath'] }
                     $res = Get-KbProjectRadar @rdArgs
-                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                     break
                 }
                 'brief' {
@@ -175,7 +175,7 @@ switch ($commandKey) {
                     if ($parsed.Switches['AllowRestricted']) { $bArgs['AllowRestricted'] = $true }
                     if ($parsed.Switches['IncludeShared']) { $bArgs['IncludeShared'] = $true }
                     $res = Get-KbContextualBrief @bArgs
-                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                     break
                 }
                 'accept' {
@@ -200,7 +200,7 @@ switch ($commandKey) {
                     if ($parsed.Values.Contains('ValidFrom')) { $aArgs['ValidFrom'] = [string]$parsed.Values['ValidFrom'] }
                     if ($parsed.Values.Contains('IndexPath')) { $aArgs['IndexPath'] = [string]$parsed.Values['IndexPath'] }
                     $res = Invoke-KbAcceptDraft @aArgs
-                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                     break
                 }
                 'promote' {
@@ -221,7 +221,7 @@ switch ($commandKey) {
                     if ($parsed.Values.Contains('Audience')) { $pArgs['Audience'] = [string]$parsed.Values['Audience'] }
                     if ($parsed.Switches['DryRun']) { $pArgs['DryRun'] = $true }
                     $res = Invoke-KbPromoteProposal @pArgs
-                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                     break
                 }
                 'inbox' {
@@ -237,7 +237,7 @@ switch ($commandKey) {
                             if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                             $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                             $res = Get-KbInboxItems -ProjectRoot $ctx.ProjectRoot
-                            Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                            Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                             break
                         }
                         'show' {
@@ -246,7 +246,7 @@ switch ($commandKey) {
                             if (-not $parsed.Values.Contains('DraftId')) { Fail 'DF_KB_INBOX_MISSING:DraftId' }
                             $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                             $res = Get-KbInboxItem -ProjectRoot $ctx.ProjectRoot -DraftId ([string]$parsed.Values['DraftId'])
-                            Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                            Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                             break
                         }
                         'validate' {
@@ -255,7 +255,7 @@ switch ($commandKey) {
                             $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                             if ($parsed.Values.Contains('DraftId')) {
                                 $res = Test-KbInboxItem -ProjectRoot $ctx.ProjectRoot -DraftId ([string]$parsed.Values['DraftId'])
-                                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                                 if ($parsed.Switches['Strict'] -and -not $res.valid) { Fail 'DF_KB_INBOX_INVALID' }
                             } else {
                                 $listing = Get-KbInboxItems -ProjectRoot $ctx.ProjectRoot
@@ -275,7 +275,7 @@ switch ($commandKey) {
                                     incompleteParts     = $listing.incompleteParts
                                     results             = @($valResults)
                                 }
-                                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                                 if ($parsed.Switches['Strict'] -and $overallStatus -ceq 'fail') { Fail 'DF_KB_INBOX_INVALID' }
                             }
                             break
@@ -288,7 +288,7 @@ switch ($commandKey) {
                             }
                             $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                             $res = Invoke-KbInboxReject -ProjectRoot $ctx.ProjectRoot -DraftId ([string]$parsed.Values['DraftId']) -Reason ([string]$parsed.Values['Reason'])
-                            Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                            Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                             break
                         }
                         default { Fail "DF_UNKNOWN_KB_INBOX_ACTION:$inboxAct" }
@@ -426,7 +426,7 @@ switch ($commandKey) {
                         exitCode = $qgRc
                         gatePath = $qgPath
                         lines    = @($qgOut)
-                    }) -AsJson $true
+                    }) -AsJson:$true
                     if ($qgRc -ne 0) { $dfHandlerExit = $qgRc; return }
                 } else {
                     & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $qgPath
@@ -455,7 +455,7 @@ switch ($commandKey) {
             if ($parsed.Values.Contains('RiskProfile')) { $spArgs['RiskProfile'] = [string]$parsed.Values['RiskProfile'] }
             if ($parsed.Switches['Strict']) { $spArgs['Strict'] = $true }
             $spRes = Invoke-DfSpecLint @spArgs
-            Write-OutputResult -Data $spRes -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data $spRes -AsJson:([bool]$parsed.Switches['Json'])
             if ($spRes.status -ceq 'fail') { Fail 'DF_SPEC_LINT_FAILED' }
         } elseif ($parsed.Switches['SpecConverge']) {
             Import-Module (Join-Path $dfScriptsRoot 'lib/SpecEngine.psm1') -Force
@@ -468,7 +468,7 @@ switch ($commandKey) {
             if ($parsed.Switches['RequireEvidenceReports']) { $cvArgs['RequireEvidenceReports'] = $true }
             if ($parsed.Switches['Strict']) { $cvArgs['Strict'] = $true }
             $cvRes = Invoke-DfSpecConverge @cvArgs
-            Write-OutputResult -Data $cvRes -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data $cvRes -AsJson:([bool]$parsed.Switches['Json'])
             if ($cvRes.status -ceq 'fail' -or ($parsed.Switches['Strict'] -and $cvRes.status -ceq 'drift')) { Fail 'DF_SPEC_CONVERGE_FAILED' }
         } elseif ($parsed.Switches['Intake']) {
             Import-Module (Join-Path $dfScriptsRoot 'lib/SpecEngine.psm1') -Force
@@ -480,7 +480,7 @@ switch ($commandKey) {
             if ($parsed.Values.Contains('RiskProfile')) { $inArgs['RiskProfile'] = [string]$parsed.Values['RiskProfile'] }
             if ($parsed.Switches['Strict']) { $inArgs['Strict'] = $true }
             $inRes = Invoke-DfIntakeAudit @inArgs
-            Write-OutputResult -Data $inRes -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data $inRes -AsJson:([bool]$parsed.Switches['Json'])
             if ($inRes.status -ceq 'fail') { Fail 'DF_INTAKE_AUDIT_FAILED' }
         } elseif ($parsed.Switches['Contract']) {
             Import-Module (Join-Path $dfScriptsRoot 'lib/SpecEngine.psm1') -Force
@@ -488,7 +488,7 @@ switch ($commandKey) {
             if ($parsed.Values.Contains('ContractPath')) { $ctArgs['ContractPath'] = [string]$parsed.Values['ContractPath'] }
             if ($parsed.Switches['Strict']) { $ctArgs['Strict'] = $true }
             $ctRes = Invoke-DfContractAudit @ctArgs
-            Write-OutputResult -Data $ctRes -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data $ctRes -AsJson:([bool]$parsed.Switches['Json'])
             if ($ctRes.status -ceq 'fail') { Fail 'DF_CONTRACT_AUDIT_FAILED' }
         } elseif ($parsed.Switches['Lifecycle']) {
             Import-Module (Join-Path $dfScriptsRoot 'lib/SpecEngine.psm1') -Force
@@ -497,7 +497,7 @@ switch ($commandKey) {
             if ($parsed.Values.Contains('TargetState')) { $lcArgs['TargetState'] = [string]$parsed.Values['TargetState'] }
             if ($parsed.Values.Contains('TrustedApprovalKeysPath')) { $lcArgs['TrustedApprovalKeysPath'] = [string]$parsed.Values['TrustedApprovalKeysPath'] }
             $lcRes = Get-DfLifecycleStatus @lcArgs
-            Write-OutputResult -Data $lcRes -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data $lcRes -AsJson:([bool]$parsed.Switches['Json'])
             if ($lcRes.status -ceq 'fail') { Fail 'DF_LIFECYCLE_CHECK_FAILED' }
         } elseif ($parsed.Switches['Oracle']) {
             Import-Module (Join-Path $dfScriptsRoot 'lib/StudioWorkflow.psm1') -Force
@@ -507,22 +507,22 @@ switch ($commandKey) {
             }
             if ($parsed.Switches['Strict']) { $orArgs['Strict'] = $true }
             $orRes = Invoke-DfTestOracleAudit @orArgs
-            Write-OutputResult -Data $orRes -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data $orRes -AsJson:([bool]$parsed.Switches['Json'])
             if ($orRes.status -ceq 'fail' -or ($parsed.Switches['Strict'] -and $orRes.status -ceq 'NOT_COVERED')) { Fail 'DF_ORACLE_AUDIT_FAILED' }
         } elseif ($parsed.Switches['AgenticSbom']) {
             Import-Module (Join-Path $dfScriptsRoot 'lib/StudioWorkflow.psm1') -Force
             $asRes = Get-DfAgenticSbom -ProjectRoot $ctx.ProjectRoot
-            Write-OutputResult -Data $asRes -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data $asRes -AsJson:([bool]$parsed.Switches['Json'])
         } elseif ($parsed.Switches['Capabilities']) {
             Import-Module (Join-Path $dfScriptsRoot 'lib/StudioWorkflow.psm1') -Force
             $capRes = Get-DfCapabilityRegistry -ProjectRoot $ctx.ProjectRoot
-            Write-OutputResult -Data $capRes -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data $capRes -AsJson:([bool]$parsed.Switches['Json'])
         } elseif ($parsed.Switches['HighTrust']) {
             Import-Module (Join-Path $dfScriptsRoot 'lib/StudioWorkflow.psm1') -Force
             $htArgs = @{ RepositoryRoot = $ctx.ProjectRoot }
             if ($parsed.Values.Contains('BaseRef')) { $htArgs['BaseRef'] = Assert-SafeGitRef -RefValue ([string]$parsed.Values['BaseRef']) -ErrorCode 'DF_INVALID_BASEREF' }
             $htRes = Test-DfHighTrustChange @htArgs
-            Write-OutputResult -Data $htRes -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data $htRes -AsJson:([bool]$parsed.Switches['Json'])
         } elseif ($parsed.Switches['Design']) {
             Import-Module (Join-Path $dfScriptsRoot 'lib/DesignEngine.psm1') -Force
             $dsArgs = @{
@@ -532,7 +532,7 @@ switch ($commandKey) {
             if ($parsed.Switches['Strict']) { $dsArgs['Strict'] = $true }
             if ($parsed.Values.Contains('SarifOutPath')) { $dsArgs['SarifOutPath'] = [string]$parsed.Values['SarifOutPath'] }
             $dsRes = Invoke-DfDesignAudit @dsArgs
-            Write-OutputResult -Data $dsRes -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data $dsRes -AsJson:([bool]$parsed.Switches['Json'])
             if ($dsRes.status -ceq 'fail') { Fail 'DF_DESIGN_GATE_FAILED' }
         } elseif ($parsed.Switches['LocalCi']) {
             $lcAction = if ($parsed.Values.Contains('LocalCiAction')) { ([string]$parsed.Values['LocalCiAction']).Trim().ToLowerInvariant() } else { 'status' }
@@ -550,7 +550,7 @@ switch ($commandKey) {
                     action      = 'status'
                     status      = $lcStatus
                     entrypoints = $available
-                }) -AsJson ([bool]$parsed.Switches['Json'])
+                }) -AsJson:([bool]$parsed.Switches['Json'])
                 if ($lcStatus -cne 'ready') { $dfHandlerExit = 1; return }
             } elseif ($lcEntries.Contains($lcAction)) {
                 $lcScript = $lcEntries[$lcAction]
@@ -582,7 +582,7 @@ switch ($commandKey) {
                 $lcRes = Invoke-NodeJsonScript -ScriptPath $lcScript -ScriptArgs $lcArgs -WorkingDirectory $ctx.ProjectRoot
                 if ($lcRes.ExitCode -ne 0) { Fail ("DF_LOCAL_CI_FAILED:$lcAction`:exit=$($lcRes.ExitCode)") }
                 $lcOut = if ($null -ne $lcRes.StdOut) { ([string]$lcRes.StdOut).Trim() } else { '' }
-                Write-OutputResult -Data ([ordered]@{ mode = 'local-ci'; action = $lcAction; status = 'pass'; output = $lcOut }) -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data ([ordered]@{ mode = 'local-ci'; action = $lcAction; status = 'pass'; output = $lcOut }) -AsJson:([bool]$parsed.Switches['Json'])
             } else {
                 Fail "DF_LOCAL_CI_UNKNOWN_ACTION:$lcAction"
             }
@@ -590,23 +590,23 @@ switch ($commandKey) {
             $global:LASTEXITCODE = 0
             $eolOut = & (Join-Path $dfScriptsRoot 'verify-tracked-eol.ps1') -RepositoryRoot $ctx.ProjectRoot
             if ($LASTEXITCODE -ne 0) { Fail "DF_TRACKED_EOL_FAILED:exit=$LASTEXITCODE" }
-            Write-OutputResult -Data ([ordered]@{ mode = 'tracked-eol'; status = 'pass'; output = ($eolOut -join "`n").Trim() }) -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data ([ordered]@{ mode = 'tracked-eol'; status = 'pass'; output = ($eolOut -join "`n").Trim() }) -AsJson:([bool]$parsed.Switches['Json'])
         } elseif ($parsed.Switches['ZeQuick']) {
             $global:LASTEXITCODE = 0
             $zqOut = & (Join-Path $dfScriptsRoot 'ze-quick.ps1') -RepoRoot $ctx.ProjectRoot
             if ($LASTEXITCODE -ne 0) { Fail "DF_ZE_QUICK_FAILED:exit=$LASTEXITCODE" }
-            Write-OutputResult -Data ([ordered]@{ mode = 'ze-quick'; status = 'pass'; output = ($zqOut -join "`n").Trim() }) -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data ([ordered]@{ mode = 'ze-quick'; status = 'pass'; output = ($zqOut -join "`n").Trim() }) -AsJson:([bool]$parsed.Switches['Json'])
         } elseif ($parsed.Switches['ProjectCi']) {
             $global:LASTEXITCODE = 0
             $pciOut = & (Join-Path $dfScriptsRoot 'project-ci.ps1') -ProjectRoot $ctx.ProjectRoot
             if ($LASTEXITCODE -ne 0) { Fail "DF_PROJECT_CI_FAILED:exit=$LASTEXITCODE" }
-            Write-OutputResult -Data ([ordered]@{ mode = 'project-ci'; status = 'pass'; output = ($pciOut -join "`n").Trim() }) -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data ([ordered]@{ mode = 'project-ci'; status = 'pass'; output = ($pciOut -join "`n").Trim() }) -AsJson:([bool]$parsed.Switches['Json'])
         } elseif ($parsed.Switches['DesktopInstaller']) {
             if (-not $parsed.Values.Contains('OutDir')) { Fail 'DF_DESKTOP_INSTALLER_OUTDIR_REQUIRED' }
             $global:LASTEXITCODE = 0
             $diOut = & (Join-Path $dfScriptsRoot 'build-desktop-installer.ps1') -OutDir ([string]$parsed.Values['OutDir']) -Json
             if ($LASTEXITCODE -ne 0) { Fail "DF_DESKTOP_INSTALLER_FAILED:exit=$LASTEXITCODE" }
-            Write-OutputResult -Data (($diOut -join "`n") | ConvertFrom-Json) -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data (($diOut -join "`n") | ConvertFrom-Json) -AsJson:([bool]$parsed.Switches['Json'])
         } elseif ($parsed.Switches['SastCanaries']) {
             $global:LASTEXITCODE = 0
             $scArgs = @{ RepoRoot = $ctx.ProjectRoot }
@@ -643,7 +643,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('PolicyPath')) { $rpArgs['PolicyPath'] = [string]$parsed.Values['PolicyPath'] }
                 $rcOut['pushPolicy'] = Test-DfReleasePushPolicy @rpArgs
             }
-            Write-OutputResult -Data $rcOut -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data $rcOut -AsJson:([bool]$parsed.Switches['Json'])
         } elseif ($parsed.Switches['SecurityWatch']) {
             $global:LASTEXITCODE = 0
             $swRoot = if ($parsed.Values.Contains('WatchRoot')) { [string]$parsed.Values['WatchRoot'] } else { $ctx.ProjectRoot }
@@ -705,7 +705,7 @@ switch ($commandKey) {
                 mcpTools    = [int]$mcpData.toolCount
                 elapsedMs   = [int][Math]::Round($sw.Elapsed.TotalMilliseconds)
             }
-            Write-OutputResult -Data $summary -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data $summary -AsJson:([bool]$parsed.Switches['Json'])
         }
         break
     }
@@ -729,7 +729,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('RiskProfile')) { $spArgs['RiskProfile'] = [string]$parsed.Values['RiskProfile'] }
                 if ($parsed.Switches['Strict']) { $spArgs['Strict'] = $true }
                 $spRes = Invoke-DfSpecLint @spArgs
-                Write-OutputResult -Data $spRes -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $spRes -AsJson:([bool]$parsed.Switches['Json'])
                 if ($spRes.status -ceq 'fail') { Fail 'DF_SPEC_LINT_FAILED' }
                 break
             }
@@ -746,7 +746,7 @@ switch ($commandKey) {
                 if ($parsed.Switches['RequireEvidenceReports']) { $cvArgs['RequireEvidenceReports'] = $true }
                 if ($parsed.Switches['Strict']) { $cvArgs['Strict'] = $true }
                 $cvRes = Invoke-DfSpecConverge @cvArgs
-                Write-OutputResult -Data $cvRes -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $cvRes -AsJson:([bool]$parsed.Switches['Json'])
                 if ($cvRes.status -ceq 'fail' -or ($parsed.Switches['Strict'] -and $cvRes.status -ceq 'drift')) { Fail 'DF_SPEC_CONVERGE_FAILED' }
                 break
             }
@@ -764,7 +764,7 @@ switch ($commandKey) {
                 if ($parsed.Switches['DryRun']) { $scArgs['DryRun'] = $true }
                 if ($parsed.Switches['Force']) { $scArgs['Force'] = $true }
                 $scRes = New-DfGherkinTestScaffold @scArgs
-                Write-OutputResult -Data $scRes -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $scRes -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'context-pack' {
@@ -805,7 +805,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('TaskId')) { $cpArgs['TaskId'] = [string]$parsed.Values['TaskId'] }
                 if ($parsed.Values.Contains('OutPath')) { $cpArgs['OutPath'] = [string]$parsed.Values['OutPath'] }
                 $cpRes = New-DfContextBudgetManifest @cpArgs
-                Write-OutputResult -Data $cpRes -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $cpRes -AsJson:([bool]$parsed.Switches['Json'])
                 if ($cpRes.status -ceq 'blocked') { Fail 'DF_BLOCKED_CONTEXT' }
                 break
             }
@@ -992,7 +992,7 @@ switch ($commandKey) {
                         catalogSha256 = $mcpPinSafeguard.catalogSha256
                     }
                 }
-                Write-OutputResult -Data $sgReport -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $sgReport -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             default { Fail "DF_UNKNOWN_PR_SUBCOMMAND:$sub" }
@@ -1041,7 +1041,7 @@ switch ($commandKey) {
             if ($parsed.Switches['RequireSignedApprovals']) { $claimArgs['RequireSignedApprovals'] = $true }
 
             $cRes = Test-DfDeliveryClaimsGuard @claimArgs
-            Write-OutputResult -Data $cRes -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data $cRes -AsJson:([bool]$parsed.Switches['Json'])
             if ($cRes.status -ceq 'fail') { Fail 'DF_HANDOVER_CLAIMS_FAILED' }
             break
         }
@@ -1056,7 +1056,7 @@ switch ($commandKey) {
             if ($parsed.Switches['RequireUat']) { $crArgs['RequireUat'] = $true }
             if ($parsed.Switches['RequireRunbooks']) { $crArgs['RequireRunbooks'] = $true }
             $res = Test-DfCleanRoomHandover @crArgs
-            Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
             if ($res.status -ceq 'fail') { Fail 'DF_HANDOVER_CLEANROOM_FAILED' }
             break
         }
@@ -1084,7 +1084,7 @@ switch ($commandKey) {
         if ($parsed.Switches['SkipSbom']) { $handoverArgs['SkipSbom'] = $true }
         if ($parsed.Switches['DryRun']) { $handoverArgs['DryRun'] = $true }
         $res = Export-DfHandoverPack @handoverArgs
-        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+        Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
         break
     }
 
@@ -1109,7 +1109,7 @@ switch ($commandKey) {
                 if ($parsed.Switches['TestRestore']) { $gbArgs['TestRestore'] = $true }
                 if ($parsed.Values.Contains('TempRoot')) { $gbArgs['TempRoot'] = [string]$parsed.Values['TempRoot'] }
                 $res = Invoke-DfGitBundleBackup @gbArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'run' {
@@ -1144,7 +1144,7 @@ switch ($commandKey) {
                 if ($parsed.Switches['IncludeInbox']) { $bakArgs['IncludeInbox'] = $true }
                 if ($parsed.Switches['DryRun']) { $bakArgs['DryRun'] = $true }
                 $res = Invoke-DfBackupRun @bakArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'drill' {
@@ -1159,7 +1159,7 @@ switch ($commandKey) {
                 if ($parsed.Switches['Strict']) { $drillArgs['Strict'] = $true }
                 if ($parsed.Values.Contains('TempRoot')) { $drillArgs['TempRoot'] = [string]$parsed.Values['TempRoot'] }
                 $res = Test-DfBackupRestoreDrill @drillArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'verify' {
@@ -1171,7 +1171,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('ExpectedKeyFingerprint')) { $verArgs['ExpectedKeyFingerprint'] = [string]$parsed.Values['ExpectedKeyFingerprint'] }
                 if ($parsed.Switches['RequirePinnedKey']) { $verArgs['RequirePinnedKey'] = $true }
                 $res = Test-DfBackupArchive @verArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'restore' {
@@ -1193,7 +1193,7 @@ switch ($commandKey) {
                 if ($parsed.Switches['KeepPrevious']) { $restArgs['KeepPrevious'] = $true }
                 if ($parsed.Switches['DryRun']) { $restArgs['DryRun'] = $true }
                 $res = Restore-DfBackupArchive @restArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'keygen' {
@@ -1204,7 +1204,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('KeyId')) { $kgArgs['KeyId'] = [string]$parsed.Values['KeyId'] }
                 if ($parsed.Switches['Force']) { $kgArgs['Force'] = $true }
                 $res = New-DfSigningKeyPair @kgArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'sign' {
@@ -1220,7 +1220,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('OutPath')) { $sgArgs['OutPath'] = [string]$parsed.Values['OutPath'] }
                 if ($parsed.Values.Contains('Signer')) { $sgArgs['Signer'] = [string]$parsed.Values['Signer'] }
                 $res = New-DfArtifactSignature @sgArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'verify-sig' {
@@ -1237,7 +1237,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('ExpectedKeyFingerprint')) { $vsArgs['ExpectedKeyFingerprint'] = [string]$parsed.Values['ExpectedKeyFingerprint'] }
                 if ($parsed.Switches['RequirePinnedKey']) { $vsArgs['RequirePinnedKey'] = $true }
                 $res = Test-DfArtifactSignature @vsArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             default { Fail "DF_UNKNOWN_BACKUP_SUBCOMMAND:$sub" }
@@ -1264,7 +1264,7 @@ switch ($commandKey) {
                 if ($parsed.Switches['LinkTemplate']) { $cloneArgs['LinkTemplate'] = $true }
                 if ($parsed.Switches['DryRun']) { $cloneArgs['DryRun'] = $true }
                 $res = Copy-DfTemplateClone @cloneArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'stamp' {
@@ -1276,7 +1276,7 @@ switch ($commandKey) {
                 if ($parsed.Switches['FromCurrent']) { $stampArgs['FromCurrent'] = $true }
                 if ($parsed.Switches['DryRun']) { $stampArgs['DryRun'] = $true }
                 $res = Set-DfTemplateOriginStamp @stampArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'diff' {
@@ -1284,7 +1284,7 @@ switch ($commandKey) {
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                 $res = Get-DfTemplateDrift -ProjectRoot $ctx.ProjectRoot
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'capture' {
@@ -1313,7 +1313,7 @@ switch ($commandKey) {
                 if ($parsed.Switches['IncludePatch']) { $capArgs['IncludePatch'] = $true }
                 if ($parsed.Switches['DryRun']) { $capArgs['DryRun'] = $true }
                 $res = New-DfTemplateImprovement @capArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'push' {
@@ -1325,7 +1325,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('Id')) { $pushArgs['Id'] = [string]$parsed.Values['Id'] }
                 if ($parsed.Switches['DryRun']) { $pushArgs['DryRun'] = $true }
                 $res = Publish-DfTemplateFeedback @pushArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'export' {
@@ -1342,7 +1342,7 @@ switch ($commandKey) {
                 if ($parsed.Switches['IncludePushed']) { $expArgs['IncludePushed'] = $true }
                 if ($parsed.Switches['DryRun']) { $expArgs['DryRun'] = $true }
                 $res = Export-DfTemplateFeedbackBundle @expArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'check-updates' {
@@ -1352,7 +1352,7 @@ switch ($commandKey) {
                 $chkArgs = @{ ProjectRoot = $ctx.ProjectRoot }
                 if ($parsed.Values.Contains('TemplateRoot')) { $chkArgs['TemplateRoot'] = [string]$parsed.Values['TemplateRoot'] }
                 $res = Get-DfTemplateUpdates @chkArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'upgrade' {
@@ -1364,7 +1364,7 @@ switch ($commandKey) {
                 if ($parsed.Switches['PruneRemoved']) { $upgArgs['PruneRemoved'] = $true }
                 if ($parsed.Switches['DryRun']) { $upgArgs['DryRun'] = $true }
                 $res = Invoke-DfTemplateUpgrade @upgArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'rollback' {
@@ -1376,7 +1376,7 @@ switch ($commandKey) {
                 if ($parsed.Switches['Force']) { $rbArgs['Force'] = $true }
                 if ($parsed.Switches['DryRun']) { $rbArgs['DryRun'] = $true }
                 $res = Restore-DfTemplateRollback @rbArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'inbox' {
@@ -1391,7 +1391,7 @@ switch ($commandKey) {
                         $inArgs = @{ TemplateRoot = $ctx.ProjectRoot; Action = 'list' }
                         if ($parsed.Values.Contains('Bucket')) { $inArgs['Bucket'] = [string]$parsed.Values['Bucket'] }
                         $res = Get-DfTemplateInbox @inArgs
-                        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                        Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                         break
                     }
                     'show' {
@@ -1400,7 +1400,7 @@ switch ($commandKey) {
                         if (-not $parsed.Values.Contains('Id')) { Fail 'DF_TEMPLATE_MISSING:Id' }
                         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                         $res = Get-DfTemplateInbox -TemplateRoot $ctx.ProjectRoot -Action 'show' -Id ([string]$parsed.Values['Id'])
-                        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                        Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                         break
                     }
                     'validate' {
@@ -1409,7 +1409,7 @@ switch ($commandKey) {
                         if (-not $parsed.Values.Contains('Id')) { Fail 'DF_TEMPLATE_MISSING:Id' }
                         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                         $res = Get-DfTemplateInbox -TemplateRoot $ctx.ProjectRoot -Action 'validate' -Id ([string]$parsed.Values['Id'])
-                        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                        Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                         break
                     }
                     'import' {
@@ -1423,7 +1423,7 @@ switch ($commandKey) {
                         if ($parsed.Switches['RequirePinnedKey']) { $impArgs['RequirePinnedKey'] = $true }
                         if ($parsed.Switches['DryRun']) { $impArgs['DryRun'] = $true }
                         $res = Import-DfTemplateFeedbackBundle @impArgs
-                        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                        Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                         break
                     }
                     'accept' {
@@ -1435,7 +1435,7 @@ switch ($commandKey) {
                         if ($parsed.Values.Contains('TaskId')) { $accArgs['TaskId'] = [string]$parsed.Values['TaskId'] }
                         if ($parsed.Switches['DryRun']) { $accArgs['DryRun'] = $true }
                         $res = Approve-DfTemplateInboxItem @accArgs
-                        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                        Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                         break
                     }
                     'reject' {
@@ -1448,7 +1448,7 @@ switch ($commandKey) {
                         $rejArgs = @{ TemplateRoot = $ctx.ProjectRoot; Id = [string]$parsed.Values['Id']; Reason = [string]$parsed.Values['Reason'] }
                         if ($parsed.Switches['DryRun']) { $rejArgs['DryRun'] = $true }
                         $res = Deny-DfTemplateInboxItem @rejArgs
-                        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                        Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                         break
                     }
                     default { Fail "DF_UNKNOWN_TEMPLATE_INBOX_ACTION:$act" }

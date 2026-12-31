@@ -189,13 +189,13 @@ function Test-DfCleanRoomHandover {
         throw 'CLEANROOM_INVALID_FINGERPRINT'
     }
 
-    $resolvedArchive = Assert-HandoverLocalPath -Path $ArchivePath -MustExist $true
+    $resolvedArchive = Assert-HandoverLocalPath -Path $ArchivePath -MustExist:$true
     if (-not [IO.File]::Exists($resolvedArchive) -or [IO.Path]::GetExtension($resolvedArchive) -ine '.zip') {
         throw 'HANDOVER_ARCHIVE_NOT_FOUND'
     }
     $resolvedPubKey = $null
     if (-not [string]::IsNullOrWhiteSpace($PublicKeyPath)) {
-        $resolvedPubKey = Assert-HandoverLocalPath -Path $PublicKeyPath -MustExist $true
+        $resolvedPubKey = Assert-HandoverLocalPath -Path $PublicKeyPath -MustExist:$true
     }
 
     $archiveSha256 = Get-HandoverFileSha256Hex -FilePath $resolvedArchive

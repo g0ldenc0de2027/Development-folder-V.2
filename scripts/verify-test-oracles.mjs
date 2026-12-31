@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readJsonSafe, relPosix, walkRepoFiles } from './lib/gate-utils.mjs';
 
 const TEST_ROOTS = ['tests', 'control-center/test', 'orchestrator/test', 'desktop/test'];
 const TEST_EXTS = new Set(['.ps1', '.mjs', '.js', '.cjs']);
@@ -85,16 +86,9 @@ export function collectTestFiles(repoRoot) {
   for (const relRoot of TEST_ROOTS) {
     const absRoot = path.join(repoRoot, relRoot);
     if (!fs.existsSync(absRoot)) continue;
-    const walk = (d) => {
-      for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
-        const full = path.join(d, ent.name);
-        if (ent.isDirectory()) walk(full);
-        else if (ent.isFile() && TEST_EXTS.has(path.extname(ent.name).toLowerCase())) {
-          out.push(path.relative(repoRoot, full).replace(/\\/g, '/'));
-        }
-      }
-    };
-    walk(absRoot);
+    for (const full of walkRepoFiles(absRoot, (_p, n) => TEST_EXTS.has(path.extname(n).toLowerCase()), { skipDirs: new Set() })) {
+      out.push(relPosix(repoRoot, full));
+    }
   }
   return out.sort();
 }
@@ -111,8 +105,8 @@ export function auditTestOracles({ repoRoot, mode = 'block', baselinePath = '' }
 
   let baseline = {};
   if (baselinePath && fs.existsSync(path.resolve(repoRoot, baselinePath))) {
-    const parsed = JSON.parse(fs.readFileSync(path.resolve(repoRoot, baselinePath), 'utf8').replace(/^\uFEFF/, ''));
-    baseline = parsed.counts || {};
+    const parsed = readJsonSafe(path.resolve(repoRoot, baselinePath), {});
+    baseline = parsed?.counts || {};
   }
 
   const countsByKey = {};

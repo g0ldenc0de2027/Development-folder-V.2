@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readJsonSafe, relPosix } from './lib/gate-utils.mjs';
 
 /**
  * Zero-Escape v4.0 — Production Security Guard Reachability Verifier (pure Node 24 built-ins).
@@ -141,16 +142,16 @@ function resolveRelative(fromFile, spec) {
 }
 
 function normalizePosix(root, abs) {
-  return path.relative(root, abs).replace(/\\/g, '/');
+  return relPosix(root, abs);
 }
 
-function isTestPath(relPosix) {
-  return /(?:^|\/)(?:test|tests|__tests__)\/|\.test\.|\.spec\./i.test(relPosix);
+function isTestPath(rel) {
+  return /(?:^|\/)(?:test|tests|__tests__)\/|\.test\.|\.spec\./i.test(rel);
 }
 
 export function verifyGuardReachability(repoRoot, policyOverride = null) {
   const policyPath = path.join(repoRoot, 'config', 'gate-policy.json');
-  const policy = policyOverride ?? JSON.parse(fs.readFileSync(policyPath, 'utf8'));
+  const policy = policyOverride ?? readJsonSafe(policyPath, {});
   const guards = Array.isArray(policy?.securityGuards) ? policy.securityGuards : [];
   if (guards.length === 0) {
     return { status: 'fail', checked: 0, findings: [{ code: 'GR-EMPTY-POLICY', message: 'securityGuards list is empty' }] };

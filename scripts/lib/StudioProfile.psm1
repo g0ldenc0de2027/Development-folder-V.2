@@ -59,7 +59,7 @@ function Invoke-ProfileGit {
 function Read-ProfileVault {
     param([Parameter(Mandatory)][string]$VaultPath)
 
-    $safePath = Assert-KbLocalPath -Path $VaultPath -MustExist $false
+    $safePath = Assert-KbLocalPath -Path $VaultPath -MustExist:$false
     if (-not [IO.File]::Exists($safePath)) {
         return [ordered]@{
             schemaVersion = 1
@@ -102,7 +102,7 @@ function Write-ProfileVaultAtomic {
         [Parameter(Mandatory)]$VaultData
     )
 
-    $safePath = Assert-KbLocalPath -Path $VaultPath -MustExist $false
+    $safePath = Assert-KbLocalPath -Path $VaultPath -MustExist:$false
     $dir = Split-Path -Parent $safePath
     if (-not [IO.Directory]::Exists($dir)) {
         [void][IO.Directory]::CreateDirectory($dir)
@@ -139,7 +139,7 @@ function Enter-ProfileLock {
 
 function Read-ProfileSnapshot {
     param([string]$VaultPath)
-    $path = Assert-KbLocalPath -Path $VaultPath -MustExist $false
+    $path = Assert-KbLocalPath -Path $VaultPath -MustExist:$false
     if (-not [IO.Directory]::Exists([IO.Path]::GetDirectoryName($path))) {
         return Read-ProfileVault -VaultPath $path
     }
@@ -156,7 +156,7 @@ function Get-DfStudioProfiles {
     param([Parameter(Mandatory)][string]$VaultPath)
 
     $vault = Read-ProfileSnapshot -VaultPath $VaultPath
-    $safePath = Assert-KbLocalPath -Path $VaultPath -MustExist $false
+    $safePath = Assert-KbLocalPath -Path $VaultPath -MustExist:$false
     return [pscustomobject][ordered]@{
         schemaVersion = 1
         vaultPath     = $safePath
@@ -203,7 +203,7 @@ function Add-DfStudioProfile {
     if ($NdaLevel -cnotin $script:ValidNdaLevels) { throw 'PROFILE_INVALID_NDA_LEVEL' }
     if ($DefaultTier -cnotin $script:ValidTiers) { throw 'PROFILE_INVALID_TIER' }
 
-    $VaultPath = Assert-KbLocalPath -Path $VaultPath -MustExist $false
+    $VaultPath = Assert-KbLocalPath -Path $VaultPath -MustExist:$false
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($VaultPath))
     $lock = Enter-ProfileLock -Path $VaultPath
     try {
@@ -243,7 +243,7 @@ function Remove-DfStudioProfile {
         [Parameter(Mandatory)][string]$Id
     )
 
-    $VaultPath = Assert-KbLocalPath -Path $VaultPath -MustExist $false
+    $VaultPath = Assert-KbLocalPath -Path $VaultPath -MustExist:$false
     if (-not [IO.Directory]::Exists([IO.Path]::GetDirectoryName($VaultPath))) {
         throw "PROFILE_NOT_FOUND:$Id"
     }
@@ -368,7 +368,7 @@ function Invoke-DfProfileApply {
         [switch]$DryRun
     )
 
-    $repo = Assert-KbLocalPath -Path $RepoPath -MustExist $true
+    $repo = Assert-KbLocalPath -Path $RepoPath -MustExist:$true
     if (-not [IO.Directory]::Exists($repo)) { throw 'PROFILE_REPO_NOT_DIR' }
 
     $vault = Read-ProfileSnapshot -VaultPath $VaultPath
@@ -397,14 +397,14 @@ function Invoke-DfProfileApply {
     }
     $scopeFlag = if ($hasWtConfig) { '--worktree' } else { '--local' }
 
-    $etalonPath = Assert-KbLocalPath -Path (Join-Path $repo '.etalon.json') -MustExist $false
+    $etalonPath = Assert-KbLocalPath -Path (Join-Path $repo '.etalon.json') -MustExist:$false
     $hasEtalon = [IO.File]::Exists($etalonPath)
 
     if (-not $DryRun) {
         $configName = if ($hasWtConfig) { 'config.worktree' } else { 'config' }
         $config = Invoke-ProfileGit -WorkingDirectory $repo -Arguments @('rev-parse', '--path-format=absolute', '--git-path', $configName)
         if ($config.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($config.StdOut)) { throw 'PROFILE_GIT_CONFIG_PATH_INVALID' }
-        $configPath = Assert-KbLocalPath -Path $config.StdOut -MustExist $false
+        $configPath = Assert-KbLocalPath -Path $config.StdOut -MustExist:$false
         $hasEtalon = Set-ProfileRepositoryFiles -Repo $repo -ConfigPath $configPath -EtalonPath $etalonPath -Profile $targetProfile
     }
 

@@ -15,7 +15,7 @@ function New-DfUatScript {
         [string]$AcceptanceActOutPath
     )
 
-    $srcRoot = Assert-HandoverLocalPath -Path $ProjectRoot -MustExist $true
+    $srcRoot = Assert-HandoverLocalPath -Path $ProjectRoot -MustExist:$true
     if (-not [IO.Directory]::Exists($srcRoot)) { throw 'HANDOVER_SOURCE_NOT_DIR' }
     $projName = Resolve-HandoverProjectName -ProjectRoot $srcRoot -ExplicitName $ProjectName
 
@@ -238,7 +238,7 @@ function New-DfUatScript {
 
     $writtenUat = $null
     if (-not [string]::IsNullOrWhiteSpace($OutPath)) {
-        $writtenUat = Assert-HandoverLocalPath -Path $OutPath -MustExist $false
+        $writtenUat = Assert-HandoverLocalPath -Path $OutPath -MustExist:$false
         $pDir = Split-Path -Parent $writtenUat
         if (-not [string]::IsNullOrWhiteSpace($pDir) -and -not [IO.Directory]::Exists($pDir)) {
             [void][IO.Directory]::CreateDirectory($pDir)
@@ -248,7 +248,7 @@ function New-DfUatScript {
 
     $writtenAct = $null
     if (-not [string]::IsNullOrWhiteSpace($AcceptanceActOutPath)) {
-        $writtenAct = Assert-HandoverLocalPath -Path $AcceptanceActOutPath -MustExist $false
+        $writtenAct = Assert-HandoverLocalPath -Path $AcceptanceActOutPath -MustExist:$false
         $aDir = Split-Path -Parent $writtenAct
         if (-not [string]::IsNullOrWhiteSpace($aDir) -and -not [IO.Directory]::Exists($aDir)) {
             [void][IO.Directory]::CreateDirectory($aDir)
@@ -309,7 +309,7 @@ function New-DfReleaseNotes {
         [string]$OutPath
     )
 
-    $srcRoot = Assert-HandoverLocalPath -Path $ProjectRoot -MustExist $true
+    $srcRoot = Assert-HandoverLocalPath -Path $ProjectRoot -MustExist:$true
     if (-not [IO.Directory]::Exists($srcRoot)) { throw 'HANDOVER_SOURCE_NOT_DIR' }
     $projName = Resolve-HandoverProjectName -ProjectRoot $srcRoot -ExplicitName $ProjectName
 
@@ -402,7 +402,7 @@ function New-DfReleaseNotes {
     $md = (($lines -join "`n").TrimEnd("`n") + "`n")
     $writtenOut = $null
     if (-not [string]::IsNullOrWhiteSpace($OutPath)) {
-        $writtenOut = Assert-HandoverLocalPath -Path $OutPath -MustExist $false
+        $writtenOut = Assert-HandoverLocalPath -Path $OutPath -MustExist:$false
         $pDir = Split-Path -Parent $writtenOut
         if (-not [string]::IsNullOrWhiteSpace($pDir) -and -not [IO.Directory]::Exists($pDir)) {
             [void][IO.Directory]::CreateDirectory($pDir)
@@ -456,12 +456,12 @@ function New-HandoverDossierMarkdown {
         [string]$NdaLevel,
         [ValidateSet('CodeTransfer', 'SaaS')][string]$DeliveryMode = 'CodeTransfer',
         [AllowEmptyCollection()][string[]]$Profiles = @(),
-        [bool]$HasMise,
+        [switch]$HasMise,
         [int]$FileCount,
         [long]$TotalBytes,
-        [bool]$IncludeUat = $false,
-        [bool]$IncludeReleaseNotes = $false,
-        [bool]$IncludeRetiredChecklist = $false,
+        [switch]$IncludeUat,
+        [switch]$IncludeReleaseNotes,
+        [switch]$IncludeRetiredChecklist,
         [string]$CommitSha,
         [string]$SourceMode = 'filesystem',
         [string]$SourceNotice = ''

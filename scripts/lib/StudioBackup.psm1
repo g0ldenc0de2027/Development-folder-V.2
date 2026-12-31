@@ -94,7 +94,7 @@ function Get-DfWorkspaceBackupMap {
         [string[]]$ExtraSqlitePaths = @()
     )
 
-    $srcRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $srcRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
     if (-not [IO.Directory]::Exists($srcRoot)) { throw 'BACKUP_SOURCE_NOT_DIR' }
 
     $included = [Collections.Generic.List[string]]::new()
@@ -127,7 +127,7 @@ function Get-DfWorkspaceBackupMap {
         }
     }
     if (-not [string]::IsNullOrWhiteSpace($DataRoot)) {
-        $safeData = Assert-KbLocalPath -Path $DataRoot -MustExist $false
+        $safeData = Assert-KbLocalPath -Path $DataRoot -MustExist:$false
         if ([IO.Directory]::Exists($safeData)) {
             foreach ($db in @(Get-ChildItem -LiteralPath $safeData -Recurse -Filter '*.sqlite' -File -Force -ErrorAction SilentlyContinue)) {
                 $candidateSqlite.Add($db.FullName)
@@ -136,7 +136,7 @@ function Get-DfWorkspaceBackupMap {
     }
     foreach ($extraDb in @($ExtraSqlitePaths)) {
         if ([string]::IsNullOrWhiteSpace($extraDb)) { continue }
-        $safeExtra = Assert-KbLocalPath -Path $extraDb -MustExist $false
+        $safeExtra = Assert-KbLocalPath -Path $extraDb -MustExist:$false
         $candidateSqlite.Add($safeExtra)
     }
 
@@ -180,10 +180,10 @@ function Invoke-DfBackupRun {
         [int]$SqliteSnapshotTimeoutMs = 30000
     )
 
-    $srcRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $srcRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
     if (-not [IO.Directory]::Exists($srcRoot)) { throw 'BACKUP_SOURCE_NOT_DIR' }
 
-    $destDir = Assert-KbLocalPath -Path $OutDir -MustExist $false
+    $destDir = Assert-KbLocalPath -Path $OutDir -MustExist:$false
     $srcNorm = $srcRoot.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
     $destNorm = $destDir.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
     if ($destNorm.StartsWith($srcNorm, [StringComparison]::OrdinalIgnoreCase)) {
@@ -207,7 +207,7 @@ function Invoke-DfBackupRun {
     foreach ($rawExtra in @($ExtraPaths)) {
         if ([string]::IsNullOrWhiteSpace($rawExtra)) { continue }
         $extraIndex++
-        $safeExtra = Assert-KbLocalPath -Path $rawExtra -MustExist $true
+        $safeExtra = Assert-KbLocalPath -Path $rawExtra -MustExist:$true
         $extraFull = [IO.Path]::GetFullPath($safeExtra).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
         if ($destNorm.StartsWith($extraFull, [StringComparison]::OrdinalIgnoreCase)) {
             throw 'BACKUP_OUTDIR_INSIDE_EXTRA'
@@ -258,7 +258,7 @@ function Invoke-DfBackupRun {
                 if ($keyStr -cnotmatch '\A[A-Za-z0-9._-]+\z' -or $keyStr.Contains('..')) {
                     throw "BACKUP_INVALID_SQLITE_SNAPSHOT_NAME:$keyStr"
                 }
-                $dbSrc = Assert-KbLocalPath -Path ([string]$SqliteDbSnapshots[$snapKey]) -MustExist $true
+                $dbSrc = Assert-KbLocalPath -Path ([string]$SqliteDbSnapshots[$snapKey]) -MustExist:$true
                 if (-not [IO.File]::Exists($dbSrc)) { throw "BACKUP_SQLITE_SOURCE_MISSING:$keyStr" }
                 $archPath = "sqlite-snapshots/$keyStr.sqlite"
                 if ($DryRun) {
@@ -338,7 +338,7 @@ function Invoke-DfBackupRun {
     $shouldSign = -not [string]::IsNullOrWhiteSpace($SigningKeyPath)
     if ($DryRun) {
         if ($shouldSign) {
-            $null = Assert-KbLocalPath -Path $SigningKeyPath -MustExist $true
+            $null = Assert-KbLocalPath -Path $SigningKeyPath -MustExist:$true
             $sigOutPath = "$archivePath.sig.json"
         }
     } else {
@@ -523,7 +523,7 @@ function Invoke-BackupArchiveVerification {
         [switch]$AllowMissingSidecar
     )
 
-    $zipPath = Assert-KbLocalPath -Path $ArchivePath -MustExist $true
+    $zipPath = Assert-KbLocalPath -Path $ArchivePath -MustExist:$true
     if (-not [IO.File]::Exists($zipPath)) { throw 'BACKUP_ARCHIVE_MISSING' }
 
     $actualZipSha = Get-BackupFileSha256Hex -FilePath $zipPath
@@ -761,7 +761,7 @@ function Get-BackupTargetInventory {
         }
     }
 
-    $targetChecked = Assert-KbLocalPath -Path $TargetDir -MustExist $true
+    $targetChecked = Assert-KbLocalPath -Path $TargetDir -MustExist:$true
     $pendingDirs = [Collections.Generic.Stack[string]]::new()
     $pendingDirs.Push($targetChecked)
     while ($pendingDirs.Count -gt 0) {
@@ -808,10 +808,10 @@ function Restore-DfBackupArchive {
         [switch]$DryRun
     )
 
-    $zip = Assert-KbLocalPath -Path $ArchivePath -MustExist $true
+    $zip = Assert-KbLocalPath -Path $ArchivePath -MustExist:$true
     if (-not [IO.File]::Exists($zip)) { throw 'BACKUP_ARCHIVE_NOT_FOUND' }
 
-    $destDir = Assert-KbLocalPath -Path $OutDir -MustExist $false
+    $destDir = Assert-KbLocalPath -Path $OutDir -MustExist:$false
     if ([IO.File]::Exists($destDir)) { throw 'BACKUP_RESTORE_OUTDIR_IS_FILE' }
     Assert-BackupPathOutsideGit -Path $destDir -ErrorCode 'BACKUP_RESTORE_OUTDIR_INSIDE_REPO'
 
@@ -830,7 +830,7 @@ function Restore-DfBackupArchive {
 
     $destParent = Split-Path -Parent $destDir
     if ([string]::IsNullOrWhiteSpace($destParent)) { throw 'BACKUP_RESTORE_PARENT_REQUIRED' }
-    $destParentChecked = Assert-KbLocalPath -Path $destParent -MustExist $false
+    $destParentChecked = Assert-KbLocalPath -Path $destParent -MustExist:$false
     Assert-BackupPathOutsideGit -Path $destParentChecked -ErrorCode 'BACKUP_RESTORE_OUTDIR_INSIDE_REPO'
 
     if ([IO.Directory]::Exists($destParentChecked)) {
@@ -853,7 +853,7 @@ function Restore-DfBackupArchive {
         }
     }
 
-    $tempRoot = Assert-KbLocalPath -Path ([IO.Path]::GetTempPath()) -MustExist $true
+    $tempRoot = Assert-KbLocalPath -Path ([IO.Path]::GetTempPath()) -MustExist:$true
     $staging = New-DfOwnedTempDirectory -Prefix 'df-restore' -Parent $tempRoot
     $stage = $staging.Payload
     $operationError = $null
@@ -924,7 +924,7 @@ function Restore-DfBackupArchive {
             [void][IO.Directory]::CreateDirectory($destParentChecked)
             $siblingNew = Join-Path $destParentChecked ('.df-restore-new-' + [guid]::NewGuid().ToString('N'))
             [void][IO.Directory]::CreateDirectory($siblingNew)
-            $siblingChecked = Assert-KbLocalPath -Path $siblingNew -MustExist $true
+            $siblingChecked = Assert-KbLocalPath -Path $siblingNew -MustExist:$true
             $siblingNorm = $siblingChecked.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
             $copiedCount = 0
             $copiedBytes = [long]0
@@ -933,14 +933,14 @@ function Restore-DfBackupArchive {
                 $targetPath = [IO.Path]::Combine($siblingChecked, $rel)
                 $parentDir = [IO.Path]::GetDirectoryName($targetPath)
                 if (-not [string]::IsNullOrWhiteSpace($parentDir)) {
-                    $safeParent = Assert-KbLocalPath -Path $parentDir -MustExist $false
+                    $safeParent = Assert-KbLocalPath -Path $parentDir -MustExist:$false
                     if (-not ($safeParent.Equals($siblingChecked, [StringComparison]::OrdinalIgnoreCase) -or
                               $safeParent.StartsWith($siblingNorm, [StringComparison]::OrdinalIgnoreCase))) {
                         throw 'BACKUP_RESTORE_PATH_ESCAPE'
                     }
                     [void][IO.Directory]::CreateDirectory($safeParent)
                 }
-                $safeTarget = Assert-KbLocalPath -Path $targetPath -MustExist $false
+                $safeTarget = Assert-KbLocalPath -Path $targetPath -MustExist:$false
                 if (-not $safeTarget.StartsWith($siblingNorm, [StringComparison]::OrdinalIgnoreCase)) {
                     throw 'BACKUP_RESTORE_PATH_ESCAPE'
                 }
@@ -1132,8 +1132,8 @@ function Test-DfBackupRestoreDrill {
         [switch]$Strict
     )
 
-    $source = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
-    $temp = [IO.Path]::TrimEndingDirectorySeparator((Assert-KbLocalPath -Path $TempRoot -MustExist $true))
+    $source = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
+    $temp = [IO.Path]::TrimEndingDirectorySeparator((Assert-KbLocalPath -Path $TempRoot -MustExist:$true))
     $relative = [IO.Path]::GetRelativePath($source, $temp)
     if ($relative -eq '.' -or (-not [IO.Path]::IsPathRooted($relative) -and
             $relative -ne '..' -and -not $relative.StartsWith('..\', [StringComparison]::Ordinal))) {
@@ -1141,7 +1141,7 @@ function Test-DfBackupRestoreDrill {
     }
     Assert-BackupPathOutsideGit -Path $temp -ErrorCode 'BACKUP_DRILL_TEMP_INSIDE_REPO'
 
-    $liveCatalog = Assert-KbLocalPath -Path (Join-Path $source 'knowledge/catalog.json') -MustExist $true
+    $liveCatalog = Assert-KbLocalPath -Path (Join-Path $source 'knowledge/catalog.json') -MustExist:$true
     $sourceSha = Get-BackupFileSha256Hex -FilePath $liveCatalog
     $staging = New-DfOwnedTempDirectory -Prefix 'df-drill' -Parent $temp
     $stage = $staging.Payload
@@ -1152,7 +1152,7 @@ function Test-DfBackupRestoreDrill {
             $ArchivePath = $backup.archivePath
         }
         $timer = [Diagnostics.Stopwatch]::StartNew()
-        $archive = Assert-KbLocalPath -Path $ArchivePath -MustExist $true
+        $archive = Assert-KbLocalPath -Path $ArchivePath -MustExist:$true
         $restored = Join-Path $stage 'restore'
         # Deny concurrent mutation or replacement of the ZIP between hash and extraction.
         $archiveHandle = [IO.File]::OpenRead($archive)

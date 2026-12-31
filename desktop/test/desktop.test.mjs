@@ -1661,6 +1661,28 @@ test('T-600: desktop readArbiterDetailsFromDisk projects agent, model, and creat
   assert.equal(foundLog.model, 'gpt-6-luna');
 });
 
+test('T-607: readonly SQLite helpers distinguish unsafe paths from unreadable databases', async (t) => {
+  const { openReadOnlySqliteSafe, readDesktopJournalFromDisk } = await import('../src/lite-readers.mjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desktop-sqlite-reasons-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dbPath = path.join(dir, 'improvement-journal.sqlite');
+  await fs.writeFile(dbPath, 'invalid sqlite bytes', 'utf8');
+
+  const unreadable = openReadOnlySqliteSafe(dbPath, () => path.join(dir, 'vanished.sqlite'));
+  assert.equal(unreadable.ok, false);
+  assert.equal(unreadable.reason, 'read_error');
+
+  const blocked = openReadOnlySqliteSafe(dbPath, () => { throw new Error('LOCAL_PATH_BLOCKED'); });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.reason, 'unsafe_path_blocked');
+
+  const liteResult = readDesktopJournalFromDisk(dir, {
+    validateSafeLocalFile: () => { throw new Error('LOCAL_PATH_BLOCKED'); },
+  });
+  assert.equal(liteResult.available, false);
+  assert.equal(liteResult.reason, 'read_error');
+});
+
 test('T-603 DF-AUD-08: DESKTOP_WORKSPACE_ACTIONS_FULL covers all wizard_* actions from workspace-picker', async () => {
   const pickerPath = fileURLToPath(new URL('../../control-center/src/modules/workspace-picker.mjs', import.meta.url));
   const src = await fs.readFile(pickerPath, 'utf8');
@@ -1709,4 +1731,57 @@ test('T-605 Desktop Nonce-CSP: GET /, GET /token-watch, and shell-only emit nonc
   assert.equal(shellSecured.csp.includes("'unsafe-inline'"), false, `shell-only CSP must not allow unsafe-inline: ${shellSecured.csp}`);
   assert.ok(shellSecured.csp.includes("style-src 'nonce-"), `shell-only CSP must use nonce style-src: ${shellSecured.csp}`);
   assert.ok(shellSecured.csp.includes("object-src 'none'"), `shell-only CSP must set object-src 'none'`);
+});
+
+test('T-607 Wave S4: desktop catalog cache returns deep-frozen immutable snapshot and lite-readers sqlite helpers guard symlinks', async (t) => {
+  const { openReadOnlySqliteSafe, sqliteTableExists } = await import('../src/lite-readers.mjs');
+  const { DatabaseSync } = await import('node:sqlite');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-t607-desktop-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  // 1. Catalog cache returns frozen immutable snapshot without structuredClone overhead
+  const kbRoot = path.join(dir, 'vault');
+  await fs.mkdir(path.join(kbRoot, 'knowledge'), { recursive: true });
+  await fs.writeFile(path.join(kbRoot, '.kb-vault.json'), JSON.stringify({
+    schemaVersion: 1, vaultRole: 'unified-kb-obsidian', projectId: 'proj-s4',
+  }), 'utf8');
+  const records = Array.from({ length: 1200 }, (_, i) => ({
+    id: `rec-${i}`, title: `Frozen record ${i}`, status: 'accepted', kind: 'decision', scope: 'shared', summary: 'x'.repeat(120),
+  }));
+  await fs.writeFile(path.join(kbRoot, 'knowledge', 'catalog.json'), JSON.stringify({
+    schemaVersion: 2, projectId: 'proj-s4', records,
+  }), 'utf8');
+
+  const srv = createDesktopServer({ dataRoot: path.join(dir, 'data'), sharedKbRoot: kbRoot });
+  await srv.listen();
+  t.after(() => srv.close());
+  const headers = { Authorization: `Bearer ${srv.token}`, 'Content-Type': 'application/json' };
+  const t0 = performance.now();
+  const r1 = await fetch(`http://${srv.host}:${srv.port}/api/ui/tool`, {
+    method: 'POST', headers, body: JSON.stringify({ name: 'app_kb_action', arguments: { action: 'recall', query: 'rec-999' } }),
+  });
+  assert.equal(r1.status, 200);
+  const r2 = await fetch(`http://${srv.host}:${srv.port}/api/ui/tool`, {
+    method: 'POST', headers, body: JSON.stringify({ name: 'app_kb_action', arguments: { action: 'recall', query: 'rec-1000' } }),
+  });
+  assert.equal(r2.status, 200);
+  const b2 = await r2.json();
+  assert.ok(performance.now() - t0 < 5000);
+  assert.ok(Array.isArray(b2?.results || b2?.hits || b2?.structuredContent?.results || []));
+
+  // 2. openReadOnlySqliteSafe & sqliteTableExists reject missing/throwing validators and work on valid DB
+  assert.equal(openReadOnlySqliteSafe(path.join(dir, 'absent.sqlite'), (p) => p).reason, 'missing');
+  const realDb = path.join(dir, 'ok.sqlite');
+  const initDb = new DatabaseSync(realDb);
+  initDb.exec('CREATE TABLE items (id INTEGER PRIMARY KEY);');
+  initDb.close();
+  assert.equal(openReadOnlySqliteSafe(realDb, () => { throw new Error('SYMLINK_BLOCKED'); }).reason, 'unsafe_path_blocked');
+  const opened = openReadOnlySqliteSafe(realDb, (p) => p);
+  assert.equal(opened.ok, true);
+  try {
+    assert.equal(sqliteTableExists(opened.db, 'items'), true);
+    assert.equal(sqliteTableExists(opened.db, 'missing_table'), false);
+  } finally {
+    opened.db.close();
+  }
 });

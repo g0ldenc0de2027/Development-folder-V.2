@@ -105,7 +105,7 @@ switch ($sub) {
             }
         }
 
-        Write-OutputResult -Data $result -AsJson ([bool]$parsed.Switches['Json'])
+        Write-OutputResult -Data $result -AsJson:([bool]$parsed.Switches['Json'])
         break
     }
 
@@ -145,7 +145,7 @@ switch ($sub) {
             if ($line -ceq 'bare') { $cur.bare = $true; continue }
         }
         $data = [ordered]@{ count = $items.Count; worktrees = @($items) }
-        Write-OutputResult -Data $data -AsJson ([bool]$parsed.Switches['Json']) -HumanFormatter {
+        Write-OutputResult -Data $data -AsJson:([bool]$parsed.Switches['Json']) -HumanFormatter {
             param($d)
             $bare = @($d.worktrees | Where-Object bare).Count
             $missing = @($d.worktrees | Where-Object state -CEQ 'missing').Count
@@ -194,7 +194,7 @@ switch ($sub) {
                 $preflightArgs['ClosureSha'] = $parsed.Values['ClosureSha']
             }
             $verified = & (Join-Path $dfScriptsDir 'github/check-squash-preflight.ps1') @preflightArgs | ConvertFrom-Json
-            Write-OutputResult -Data $verified -AsJson $asJson -HumanFormatter {
+            Write-OutputResult -Data $verified -AsJson:$asJson -HumanFormatter {
                 param($item)
                 "TASK-HOSTED-EVIDENCE=PASS $($item.taskId) PR #$($item.prNumber) squash=$($item.squashSha)"
                 $item.jobUrl
@@ -282,7 +282,7 @@ switch ($sub) {
                 missingAcceptanceCount = $missingAcceptance.Count
                 missingAcceptanceCards = @($missingAcceptance)
             }
-            Write-OutputResult -Data $auditPayload -AsJson $true
+            Write-OutputResult -Data $auditPayload -AsJson:$true
         } else {
             foreach ($tid in $staleCards) {
                 Write-Output "STALE-TASK-CARD: $tid (merged in $baseRef but status is in_progress)"
@@ -304,7 +304,7 @@ switch ($sub) {
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         $syncData = Get-GitBaseSyncStatus -RepositoryRoot $ctx.ProjectRoot -Fetch:([bool]$parsed.Switches['Fetch'])
-        Write-OutputResult -Data ([pscustomobject]$syncData) -AsJson ([bool]$parsed.Switches['Json'])
+        Write-OutputResult -Data ([pscustomobject]$syncData) -AsJson:([bool]$parsed.Switches['Json'])
         if ($parsed.Switches['Strict']) {
             if ($syncData.status -ceq 'fetch_failed') { Fail 'DF_TASK_FETCH_FAILED' }
             if (-not $syncData.checked -or -not $syncData.isSynced) { Fail "DF_TASK_BEHIND_ORIGIN_MAIN:$($syncData.behindCount)" }
@@ -602,7 +602,7 @@ switch ($sub) {
             skippedQuarantined     = @($skippedQuarantined)
             skippedUnmerged        = @($skippedUnmerged)
         }
-        Write-OutputResult -Data $gcPayload -AsJson ([bool]$parsed.Switches['Json'])
+        Write-OutputResult -Data $gcPayload -AsJson:([bool]$parsed.Switches['Json'])
         break
     }
 
@@ -621,7 +621,7 @@ switch ($sub) {
         if ($parsed.Values.Contains('ProviderClass')) { $pkArgs['ProviderClass'] = [string]$parsed.Values['ProviderClass'] }
         if ($parsed.Switches['IncludeManualRelay']) { $pkArgs['IncludeManualRelay'] = $true }
         $pkRes = Get-DfTaskPacket @pkArgs
-        Write-OutputResult -Data $pkRes -AsJson ([bool]$parsed.Switches['Json'])
+        Write-OutputResult -Data $pkRes -AsJson:([bool]$parsed.Switches['Json'])
         if ($pkRes.status -ceq 'fail') { Fail 'DF_TASK_PACKET_FAILED' }
         break
     }
@@ -653,9 +653,22 @@ switch ($sub) {
             $counts[$st] = [int]$counts[$st] + 1
             $rows.Add([pscustomobject][ordered]@{ taskId = $tid; status = $st; title = $h1; file = $c.Name })
         }
+        $archivedNums = [System.Collections.Generic.HashSet[int]]::new()
+        $archiveRollups = [Collections.Generic.List[string]]::new()
+        $archiveDir = Join-Path $tasksDir 'archive'
+        if ([IO.Directory]::Exists($archiveDir)) {
+            $rollups = @(Get-ChildItem -LiteralPath $archiveDir -Filter 'rollup-*.md' -File | Sort-Object Name)
+            foreach ($rp in $rollups) {
+                $archiveRollups.Add("archive/$($rp.Name)")
+                $rpRaw = [IO.File]::ReadAllText($rp.FullName, $utf8)
+                foreach ($rm in [regex]::Matches($rpRaw, '(?m)^\|\s*T-(\d+)\s*\|')) {
+                    $null = $archivedNums.Add([int]$rm.Groups[1].Value)
+                }
+            }
+        }
         $skippedIds = [Collections.Generic.List[string]]::new()
         for ($n = 1; $n -lt $maxNum; $n++) {
-            if (-not $presentNums.Contains($n)) {
+            if (-not $presentNums.Contains($n) -and -not $archivedNums.Contains($n)) {
                 $skippedIds.Add(('T-{0:D3}' -f $n))
             }
         }
@@ -663,6 +676,11 @@ switch ($sub) {
         $mdLines.Add('# Tasks Index')
         $mdLines.Add('')
         $mdLines.Add("Generated by ``df task index`` (``$cliVersion``). Total tasks: **$($rows.Count)**.")
+        if ($archivedNums.Count -gt 0) {
+            $archiveLinks = ($archiveRollups | ForEach-Object { "[$_]($_)" }) -join ', '
+            $mdLines.Add('')
+            $mdLines.Add("Archived historical tasks: **$($archivedNums.Count)** (see $archiveLinks).")
+        }
         if ($skippedIds.Count -gt 0) {
             $mdLines.Add('')
             $mdLines.Add("Skipped historical IDs ($($skippedIds.Count)): " + ($skippedIds -join ', ') + '.')
@@ -685,7 +703,7 @@ switch ($sub) {
                     totalTasks = $rows.Count
                     outPath    = $indexPath
                 }
-                Write-OutputResult -Data $driftRes -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $driftRes -AsJson:([bool]$parsed.Switches['Json'])
                 Fail 'DF_TASK_INDEX_DRIFT'
             }
         } elseif ($parsed.Switches['Write'] -and -not $parsed.Switches['DryRun']) {
@@ -702,13 +720,14 @@ switch ($sub) {
         $idxRes = [pscustomobject][ordered]@{
             status         = if ($written) { 'written' } elseif ($parsed.Switches['DryRun']) { 'dry_run' } else { 'ok' }
             totalTasks     = $rows.Count
+            archivedTasks  = $archivedNums.Count
             skippedCount   = $skippedIds.Count
             skippedTaskIds = @($skippedIds)
             statusCounts   = $counts
             outPath        = if ($written) { $indexPath } else { $null }
             markdown       = $mdText
         }
-        Write-OutputResult -Data $idxRes -AsJson ([bool]$parsed.Switches['Json'])
+        Write-OutputResult -Data $idxRes -AsJson:([bool]$parsed.Switches['Json'])
         break
     }
 
@@ -723,7 +742,7 @@ switch ($sub) {
         if ($parsed.Values.Contains('Allowed')) { $bpArgs += @('--allowed', [string]$parsed.Values['Allowed']) }
         $res = Invoke-NodeJsonScript -ScriptPath (Join-Path $dfScriptsDir 'build-task-packet.mjs') -ScriptArgs $bpArgs -WorkingDirectory $ctx.ProjectRoot
         if ($res.ExitCode -ne 0) { Fail ("DF_TASK_PACKET_ZE_FAILED:" + $res.StdErr.Trim()) }
-        Write-OutputResult -Data ($res.StdOut | ConvertFrom-Json) -AsJson ([bool]$parsed.Switches['Json'])
+        Write-OutputResult -Data ($res.StdOut | ConvertFrom-Json) -AsJson:([bool]$parsed.Switches['Json'])
         break
     }
 
@@ -735,7 +754,7 @@ switch ($sub) {
         Assert-NotBareAdminRoot $ctx
         $res = Invoke-NodeJsonScript -ScriptPath (Join-Path $dfScriptsDir 'validate-post-task.mjs') -ScriptArgs @('--validate', [string]$parsed.Values['Path']) -WorkingDirectory $ctx.ProjectRoot
         if ($res.ExitCode -ne 0) { Fail "DF_POST_TASK_INVALID:exit=$($res.ExitCode)" }
-        Write-OutputResult -Data ($res.StdOut | ConvertFrom-Json) -AsJson ([bool]$parsed.Switches['Json'])
+        Write-OutputResult -Data ($res.StdOut | ConvertFrom-Json) -AsJson:([bool]$parsed.Switches['Json'])
         break
     }
 
@@ -748,7 +767,7 @@ switch ($sub) {
         $global:LASTEXITCODE = 0
         & (Join-Path $dfScriptsDir 'invoke-git-maintenance.ps1') -Operation ([string]$parsed.Values['Operation']) -RepositoryRoot $ctx.ProjectRoot
         if ($LASTEXITCODE -ne 0) { Fail "DF_MAINTENANCE_FAILED:exit=$LASTEXITCODE" }
-        Write-OutputResult -Data ([ordered]@{ status = 'ok'; operation = [string]$parsed.Values['Operation'] }) -AsJson ([bool]$parsed.Switches['Json'])
+        Write-OutputResult -Data ([ordered]@{ status = 'ok'; operation = [string]$parsed.Values['Operation'] }) -AsJson:([bool]$parsed.Switches['Json'])
         break
     }
 
@@ -763,7 +782,7 @@ switch ($sub) {
         $global:LASTEXITCODE = 0
         $siOut = & (Join-Path $dfScriptsDir 'setup-worker-isolation.ps1') @siArgs
         if ($LASTEXITCODE -ne 0) { Fail "DF_SETUP_ISOLATION_FAILED:exit=$LASTEXITCODE" }
-        Write-OutputResult -Data (($siOut -join "`n") | ConvertFrom-Json) -AsJson ([bool]$parsed.Switches['Json'])
+        Write-OutputResult -Data (($siOut -join "`n") | ConvertFrom-Json) -AsJson:([bool]$parsed.Switches['Json'])
         break
     }
 
@@ -782,7 +801,7 @@ switch ($sub) {
         if ($parsed.Switches['CheckDiff']) { $vaArgs += '--check-diff' }
         $res = Invoke-NodeJsonScript -ScriptPath (Join-Path $dfScriptsDir 'verify-review-attestation.mjs') -ScriptArgs $vaArgs -WorkingDirectory $ctx.ProjectRoot
         if ($res.ExitCode -ne 0) { Fail "DF_ATTESTATION_INVALID:exit=$($res.ExitCode)" }
-        Write-OutputResult -Data ($res.StdOut | ConvertFrom-Json) -AsJson ([bool]$parsed.Switches['Json'])
+        Write-OutputResult -Data ($res.StdOut | ConvertFrom-Json) -AsJson:([bool]$parsed.Switches['Json'])
         break
     }
 

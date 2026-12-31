@@ -17,7 +17,7 @@ switch ($commandKey) {
             if ($parsed.Values.Contains('LogPath')) { $plArgs += @('--log-path', [string]$parsed.Values['LogPath']) }
             $plRes = Invoke-NodeJsonScript -ScriptPath (Join-Path $dfScriptsRoot 'm1-pilot-log.mjs') -ScriptArgs $plArgs -WorkingDirectory $ctx.ProjectRoot
             if ($plRes.ExitCode -ne 0) { Fail "DF_ORCH_PILOT_LOG_FAILED:exit=$($plRes.ExitCode)" }
-            Write-OutputResult -Data ($plRes.StdOut | ConvertFrom-Json) -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data ($plRes.StdOut | ConvertFrom-Json) -AsJson:([bool]$parsed.Switches['Json'])
             break
         }
         if ($sub -ceq 'adr01-eval') {
@@ -30,7 +30,7 @@ switch ($commandKey) {
             $global:LASTEXITCODE = 0
             $adOut = & (Join-Path $dfScriptsRoot 'record-adr01-eval.ps1') @adArgs
             if ($LASTEXITCODE -ne 0) { Fail "DF_ORCH_ADR01_FAILED:exit=$LASTEXITCODE" }
-            Write-OutputResult -Data (($adOut -join "`n") | ConvertFrom-Json) -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data (($adOut -join "`n") | ConvertFrom-Json) -AsJson:([bool]$parsed.Switches['Json'])
             break
         }
         $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('OnlyGreen', 'Json') -ValueFlags @('ProjectRoot', 'DbPath', 'Limit', 'TaskId', 'Provider', 'Model', 'Channel', 'BootId', 'ImportScoreboard')
@@ -65,7 +65,7 @@ switch ($commandKey) {
             Fail "DF_ORCH_FAILED:$sub`:exit=$($orchRes.ExitCode)"
         }
         $orchObj = $orchRes.StdOut | ConvertFrom-Json
-        Write-OutputResult -Data $orchObj -AsJson ([bool]$parsed.Switches['Json'])
+        Write-OutputResult -Data $orchObj -AsJson:([bool]$parsed.Switches['Json'])
         break
     }
 
@@ -119,7 +119,7 @@ switch ($commandKey) {
         if ($parsed.Values.Contains('ClientMessageId')) { $askArgs['ClientMessageId'] = [string]$parsed.Values['ClientMessageId'] }
         if ($parsed.Values.Contains('ExpectedVersion')) { $askArgs['ExpectedVersion'] = [int]$parsed.Values['ExpectedVersion'] }
         $res = Add-DfDeskMessage @askArgs
-        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+        Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
         break
     }
 
@@ -145,7 +145,7 @@ switch ($commandKey) {
         if ($parsed.Values.Contains('ProjectRoot')) { $appArgs['ProjectRoot'] = [string]$parsed.Values['ProjectRoot'] }
         if ($parsed.Switches['ConfirmStep2']) { $appArgs['ConfirmStep2'] = $true }
         $res = Invoke-DfDeskApprove @appArgs
-        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+        Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
         break
     }
 
@@ -163,7 +163,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('DataRoot')) { $initArgs['DataRoot'] = [string]$parsed.Values['DataRoot'] }
                 if ($parsed.Switches['Force']) { $initArgs['Force'] = $true }
                 $res = Initialize-DfDeskDataRoot @initArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'roster' {
@@ -184,7 +184,7 @@ switch ($commandKey) {
                         $rArgs = @{}
                         if ($parsed.Values.Contains('DataRoot')) { $rArgs['DataRoot'] = [string]$parsed.Values['DataRoot'] }
                         $res = Get-DfDeskRoster @rArgs
-                        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                        Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                         break
                     }
                     'enable' {
@@ -194,7 +194,7 @@ switch ($commandKey) {
                         $sArgs = @{ AgentId = [string]$parsed.Values['AgentId']; EnabledGlobal = $true }
                         if ($parsed.Values.Contains('DataRoot')) { $sArgs['DataRoot'] = [string]$parsed.Values['DataRoot'] }
                         $res = Set-DfDeskRosterAgent @sArgs
-                        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                        Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                         break
                     }
                     'disable' {
@@ -204,7 +204,7 @@ switch ($commandKey) {
                         $sArgs = @{ AgentId = [string]$parsed.Values['AgentId']; EnabledGlobal = $false }
                         if ($parsed.Values.Contains('DataRoot')) { $sArgs['DataRoot'] = [string]$parsed.Values['DataRoot'] }
                         $res = Set-DfDeskRosterAgent @sArgs
-                        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                        Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                         break
                     }
                     'lead' {
@@ -214,7 +214,7 @@ switch ($commandKey) {
                         $lArgs = @{ AgentId = [string]$parsed.Values['AgentId'] }
                         if ($parsed.Values.Contains('DataRoot')) { $lArgs['DataRoot'] = [string]$parsed.Values['DataRoot'] }
                         $res = Set-DfDeskLeadAgent @lArgs
-                        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                        Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                         break
                     }
                     'set' {
@@ -242,7 +242,7 @@ switch ($commandKey) {
                         if ($parsed.Values.Contains('ExchangeDir')) { $sArgs['ExchangeDir'] = [string]$parsed.Values['ExchangeDir'] }
                         if ($parsed.Values.Contains('DisplayName')) { $sArgs['DisplayName'] = [string]$parsed.Values['DisplayName'] }
                         $res = Set-DfDeskRosterAgent @sArgs
-                        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                        Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                         break
                     }
                     'add' {
@@ -270,7 +270,7 @@ switch ($commandKey) {
                         if ($parsed.Values.Contains('HealthStatus')) { $aArgs['HealthStatus'] = [string]$parsed.Values['HealthStatus'] }
                         if ($parsed.Values.Contains('ExchangeDir')) { $aArgs['ExchangeDir'] = [string]$parsed.Values['ExchangeDir'] }
                         $res = Add-DfDeskRosterAgent @aArgs
-                        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                        Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                         break
                     }
                     default { Fail "DF_UNKNOWN_DESK_ROSTER_ACTION:$act" }
@@ -294,7 +294,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('ThreadId')) { $nArgs['ThreadId'] = [string]$parsed.Values['ThreadId'] }
                 if ($parsed.Values.Contains('TtlDays')) { $nArgs['TtlDays'] = [int]$parsed.Values['TtlDays'] }
                 $res = New-DfDeskThread @nArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'list' {
@@ -305,7 +305,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('ProjectId')) { $lArgs['ProjectId'] = [string]$parsed.Values['ProjectId'] }
                 if ($parsed.Values.Contains('State')) { $lArgs['State'] = [string]$parsed.Values['State'] }
                 $res = Get-DfDeskThreadList @lArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'read' {
@@ -315,7 +315,7 @@ switch ($commandKey) {
                 $rdArgs = @{ ThreadId = [string]$parsed.Values['ThreadId'] }
                 if ($parsed.Values.Contains('DataRoot')) { $rdArgs['DataRoot'] = [string]$parsed.Values['DataRoot'] }
                 $res = Get-DfDeskThread @rdArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'ask' {
@@ -367,7 +367,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('ClientMessageId')) { $askArgs['ClientMessageId'] = [string]$parsed.Values['ClientMessageId'] }
                 if ($parsed.Values.Contains('ExpectedVersion')) { $askArgs['ExpectedVersion'] = [int]$parsed.Values['ExpectedVersion'] }
                 $res = Add-DfDeskMessage @askArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'dispatch' {
@@ -406,7 +406,7 @@ switch ($commandKey) {
                 if ($parsed.Switches['AllowRedactedManualRelay']) { $dArgs['AllowRedactedManualRelay'] = $true }
                 if ($parsed.Switches['DryRun']) { $dArgs['DryRun'] = $true }
                 $res = Invoke-DfDeskDispatch @dArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'collect' {
@@ -426,7 +426,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('ResponsePath')) { $cArgs['ResponsePath'] = [string]$parsed.Values['ResponsePath'] }
                 if ($parsed.Values.Contains('ExpectedSha256')) { $cArgs['ExpectedSha256'] = [string]$parsed.Values['ExpectedSha256'] }
                 $res = Invoke-DfDeskCollectResponse @cArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'synthesize' {
@@ -439,7 +439,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('QuorumMin')) { $sArgs['QuorumMin'] = [int]$parsed.Values['QuorumMin'] }
                 if ($parsed.Switches['ForceQuorum']) { $sArgs['ForceQuorum'] = $true }
                 $res = Invoke-DfDeskSynthesize @sArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'approve' {
@@ -463,7 +463,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('ProjectRoot')) { $appArgs['ProjectRoot'] = [string]$parsed.Values['ProjectRoot'] }
                 if ($parsed.Switches['ConfirmStep2']) { $appArgs['ConfirmStep2'] = $true }
                 $res = Invoke-DfDeskApprove @appArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'export' {
@@ -477,7 +477,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('OutPath')) { $eArgs['OutPath'] = [string]$parsed.Values['OutPath'] }
                 if ($parsed.Switches['DryRun']) { $eArgs['DryRun'] = $true }
                 $res = Export-DfDeskThreadToGit @eArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'purge' {
@@ -493,7 +493,7 @@ switch ($commandKey) {
                 if ($parsed.Switches['Archive']) { $pArgs['Archive'] = $true }
                 if ($parsed.Switches['DryRun']) { $pArgs['DryRun'] = $true }
                 $res = Invoke-DfDeskPurge @pArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'status' {
@@ -506,7 +506,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('HubRoot')) { $stArgs['HubRoot'] = [string]$parsed.Values['HubRoot'] }
                 if ($parsed.Values.Contains('OwnerDecisionsPath')) { $stArgs['OwnerDecisionsPath'] = [string]$parsed.Values['OwnerDecisionsPath'] }
                 $res = Get-DfDeskStatus @stArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'owner-decisions' {
@@ -520,7 +520,7 @@ switch ($commandKey) {
                 $global:LASTEXITCODE = 0
                 & (Join-Path $dfScriptsRoot 'update-project-owner-decisions.ps1') -JournalPath ([string]$parsed.Values['JournalPath']) -ProjectId ([string]$parsed.Values['ProjectId']) -Baselines @()
                 if ($LASTEXITCODE -ne 0) { Fail "DF_OWNER_DECISIONS_FAILED:exit=$LASTEXITCODE" }
-                Write-OutputResult -Data ([ordered]@{ status = 'ok'; projectId = [string]$parsed.Values['ProjectId'] }) -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data ([ordered]@{ status = 'ok'; projectId = [string]$parsed.Values['ProjectId'] }) -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             default { Fail "DF_UNKNOWN_DESK_SUBCOMMAND:$sub" }

@@ -22,24 +22,7 @@
     "G04-NO-ENCODED-CMD",
     "G04-NO-BOOL-PARAM"
   ],
-  "g04BoolParamBaseline": {
-    "scripts/lib/DfCliHelpers.psm1": 2,
-    "scripts/lib/DfMcp.psm1": 3,
-    "scripts/lib/HandoverDocuments.ps1": 4,
-    "scripts/lib/HandoverGuards.ps1": 2,
-    "scripts/lib/KbIndex.psm1": 1,
-    "scripts/lib/KbIndexStorage.ps1": 2,
-    "scripts/lib/OperatorDesk.psm1": 1,
-    "scripts/lib/OperatorDeskDispatch.ps1": 2,
-    "scripts/lib/ProjectHandover.psm1": 4,
-    "scripts/lib/ProjectVelocity.psm1": 1,
-    "scripts/lib/SpecEngine.psm1": 1,
-    "scripts/lib/StudioSigning.psm1": 1,
-    "scripts/lib/StudioWorkflow.psm1": 4,
-    "scripts/lib/TemplateFeedback.psm1": 1,
-    "scripts/project-viewer.ps1": 2,
-    "scripts/update-project-owner-decisions.ps1": 1
-  },
+  "g04BoolParamBaseline": {},
   "securityGuards": [
     {
       "module": "orchestrator/src/runtime/malfex-guard.mjs",

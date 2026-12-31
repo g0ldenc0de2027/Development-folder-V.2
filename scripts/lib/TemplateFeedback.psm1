@@ -26,7 +26,7 @@ function Write-TfAtomicUtf8Lf {
         [Parameter(Mandatory)][AllowEmptyString()][string]$Content
     )
 
-    $full = Assert-TfLocalPath -Path $Path -MustExist $false
+    $full = Assert-TfLocalPath -Path $Path -MustExist:$false
     $dir = Split-Path -Parent $full
     if (-not [IO.Directory]::Exists($dir)) {
         [void][IO.Directory]::CreateDirectory($dir)
@@ -49,7 +49,7 @@ function Write-TfAtomicUtf8Lf {
 function Assert-TfLocalPath {
     param(
         [Parameter(Mandatory)][string]$Path,
-        [bool]$MustExist = $true
+        [switch]$MustExist = $true
     )
 
     if ([string]::IsNullOrWhiteSpace($Path)) { throw 'TEMPLATE_PATH_EMPTY' }
@@ -99,10 +99,10 @@ function Resolve-TfContainedPath {
         [Parameter(Mandatory)][string]$BaseDir,
         [Parameter(Mandatory)][string]$FileName
     )
-    $baseFull = Assert-TfLocalPath -Path $BaseDir -MustExist $false
+    $baseFull = Assert-TfLocalPath -Path $BaseDir -MustExist:$false
     $basePrefix = $baseFull.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
     $candidate = Join-Path $baseFull $FileName
-    $destFull = Assert-TfLocalPath -Path $candidate -MustExist $false
+    $destFull = Assert-TfLocalPath -Path $candidate -MustExist:$false
     if (-not $destFull.StartsWith($basePrefix, [StringComparison]::OrdinalIgnoreCase)) {
         throw "TEMPLATE_FEEDBACK_PATH_ESCAPE:$FileName"
     }
@@ -169,7 +169,7 @@ function Get-DfTemplateFeedbackConfig {
     $cfgRel = 'config/template-feedback.json'
     $candidateRoots = [Collections.Generic.List[string]]::new()
     if (-not [string]::IsNullOrWhiteSpace($ProjectRoot)) {
-        $candidateRoots.Add((Assert-TfLocalPath -Path $ProjectRoot -MustExist $true))
+        $candidateRoots.Add((Assert-TfLocalPath -Path $ProjectRoot -MustExist:$true))
     }
     $moduleRepoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
     if ($candidateRoots -notcontains $moduleRepoRoot) {
@@ -179,7 +179,7 @@ function Get-DfTemplateFeedbackConfig {
     foreach ($r in $candidateRoots) {
         $cfgPath = Join-Path $r $cfgRel
         if ([IO.File]::Exists($cfgPath)) {
-            $checked = Assert-TfLocalPath -Path $cfgPath -MustExist $true
+            $checked = Assert-TfLocalPath -Path $cfgPath -MustExist:$true
             $raw = [IO.File]::ReadAllText($checked, $script:TfUtf8NoBom)
             $obj = $raw | ConvertFrom-Json -AsHashtable
             return $obj
@@ -253,7 +253,7 @@ function Get-TfManagedDiskFiles {
         [switch]$WithGitBlob
     )
 
-    $rootFull = Assert-TfLocalPath -Path $RootDir -MustExist $true
+    $rootFull = Assert-TfLocalPath -Path $RootDir -MustExist:$true
     $result = [ordered]@{}
     $stack = [Collections.Generic.Stack[string]]::new()
     $stack.Push($rootFull)
@@ -346,7 +346,7 @@ function Get-TfManagedRevision {
 function Resolve-TfOriginMetadata {
     param([Parameter(Mandatory)][string]$RootDir)
 
-    $rootFull = Assert-TfLocalPath -Path $RootDir -MustExist $true
+    $rootFull = Assert-TfLocalPath -Path $RootDir -MustExist:$true
     $version = '0.0.0'
     $commitSha = '0' * 40
 
@@ -391,7 +391,7 @@ function Resolve-TfTemplateRoot {
         $source = 'env'
     }
     if ([string]::IsNullOrWhiteSpace($candidate)) {
-        $rootFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist $true
+        $rootFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist:$true
         $markerCandidates = [Collections.Generic.List[string]]::new()
         $markerCandidates.Add((Join-Path $rootFull '.etalon.json'))
         if ((Split-Path -Leaf (Split-Path -Parent $rootFull)) -ceq '.worktrees') {
@@ -400,7 +400,7 @@ function Resolve-TfTemplateRoot {
         }
         foreach ($mp in $markerCandidates) {
             if ([IO.File]::Exists($mp)) {
-                $checkedMp = Assert-TfLocalPath -Path $mp -MustExist $true
+                $checkedMp = Assert-TfLocalPath -Path $mp -MustExist:$true
                 $markerObj = ([IO.File]::ReadAllText($checkedMp, $script:TfUtf8NoBom)) | ConvertFrom-Json -AsHashtable
                 if ($markerObj.Contains('template_root') -and -not [string]::IsNullOrWhiteSpace([string]$markerObj['template_root'])) {
                     $candidate = [string]$markerObj['template_root']
@@ -420,7 +420,7 @@ function Resolve-TfTemplateRoot {
         }
     }
 
-    $checked = Assert-TfLocalPath -Path $candidate -MustExist $false
+    $checked = Assert-TfLocalPath -Path $candidate -MustExist:$false
     $exists = [IO.Directory]::Exists($checked)
     return [ordered]@{
         configured = $true
@@ -568,7 +568,7 @@ function Get-TfSanitizedUnifiedDiff {
         return [ordered]@{ patch = $null; mode = 'metadata_only' }
     }
 
-    $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist $true
+    $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist:$true
     $hasTpl = (-not [string]::IsNullOrWhiteSpace($TemplateRoot)) -and [IO.Directory]::Exists($TemplateRoot)
     $hasGit = [IO.File]::Exists((Join-Path $projFull '.git')) -or [IO.Directory]::Exists((Join-Path $projFull '.git'))
     $rootCommit = $null
@@ -753,10 +753,10 @@ function Update-TfImprovementsJournal {
 function Read-TfOriginManifest {
     param([Parameter(Mandatory)][string]$ProjectRoot)
 
-    $rootFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist $true
+    $rootFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist:$true
     $originPath = Join-Path $rootFull '.df-template-origin.json'
     if (-not [IO.File]::Exists($originPath)) { return $null }
-    $checked = Assert-TfLocalPath -Path $originPath -MustExist $true
+    $checked = Assert-TfLocalPath -Path $originPath -MustExist:$true
     return ([IO.File]::ReadAllText($checked, $script:TfUtf8NoBom)) | ConvertFrom-Json -AsHashtable
 }
 
@@ -793,8 +793,8 @@ function Copy-DfTemplateClone {
         [switch]$DryRun
     )
 
-    $srcFull = Assert-TfLocalPath -Path $SourceRoot -MustExist $true
-    $destFull = Assert-TfLocalPath -Path $Destination -MustExist $false
+    $srcFull = Assert-TfLocalPath -Path $SourceRoot -MustExist:$true
+    $destFull = Assert-TfLocalPath -Path $Destination -MustExist:$false
     if ([IO.File]::Exists($destFull)) { throw "TEMPLATE_DEST_IS_FILE:$destFull" }
     if ([IO.Directory]::Exists($destFull) -and @(Get-ChildItem -LiteralPath $destFull -Force).Count -gt 0) {
         throw "TEMPLATE_DEST_NOT_EMPTY:$destFull"
@@ -829,7 +829,7 @@ function Copy-DfTemplateClone {
         $operationError = $null
         try {
             foreach ($rel in $managed.Keys) {
-                $targetFile = Assert-TfLocalPath -Path (Join-Path $staging ($rel.Replace('/', '\'))) -MustExist $false
+                $targetFile = Assert-TfLocalPath -Path (Join-Path $staging ($rel.Replace('/', '\'))) -MustExist:$false
                 $pDir = Split-Path -Parent $targetFile
                 if (-not [IO.Directory]::Exists($pDir)) { [void][IO.Directory]::CreateDirectory($pDir) }
                 [IO.File]::Copy($managed[$rel]['fullPath'], $targetFile, $true)
@@ -903,7 +903,7 @@ function Set-DfTemplateOriginStamp {
         [switch]$DryRun
     )
 
-    $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist $true
+    $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist:$true
     $cfg = Get-DfTemplateFeedbackConfig -ProjectRoot $projFull
     $resolvedTpl = Resolve-TfTemplateRoot -ProjectRoot $projFull -ExplicitTemplateRoot $TemplateRoot
 
@@ -947,7 +947,7 @@ function Get-DfTemplateOutboxItems {
 
     $outboxDir = Join-Path $ProjectRoot 'data/template-feedback/outbox'
     if (-not [IO.Directory]::Exists($outboxDir)) { return @() }
-    $checked = Assert-TfLocalPath -Path $outboxDir -MustExist $true
+    $checked = Assert-TfLocalPath -Path $outboxDir -MustExist:$true
     $items = [Collections.Generic.List[object]]::new()
     foreach ($f in (Get-ChildItem -LiteralPath $checked -Filter '*.json' -File | Sort-Object Name)) {
         $obj = ([IO.File]::ReadAllText($f.FullName, $script:TfUtf8NoBom)) | ConvertFrom-Json -AsHashtable
@@ -965,7 +965,7 @@ function Get-DfTemplateDrift {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$ProjectRoot)
 
-    $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist $true
+    $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist:$true
     $origin = Read-TfOriginManifest -ProjectRoot $projFull
     $cfg = Get-DfTemplateFeedbackConfig -ProjectRoot $projFull
     $outbox = @(Get-DfTemplateOutboxItems -ProjectRoot $projFull)
@@ -1061,7 +1061,7 @@ function New-DfTemplateImprovement {
         [switch]$DryRun
     )
 
-    $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist $true
+    $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist:$true
     $cfg = Get-DfTemplateFeedbackConfig -ProjectRoot $projFull
     $origin = Read-TfOriginManifest -ProjectRoot $projFull
 
@@ -1151,7 +1151,7 @@ function New-DfTemplateImprovement {
 function Get-TfInboxSnapshot {
     param([Parameter(Mandatory)][string]$TemplateRoot)
 
-    $tplFull = Assert-TfLocalPath -Path $TemplateRoot -MustExist $true
+    $tplFull = Assert-TfLocalPath -Path $TemplateRoot -MustExist:$true
     $inboxRoot = Join-Path $tplFull 'data/template-inbox'
     $allIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $allHashes = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -1164,7 +1164,7 @@ function Get-TfInboxSnapshot {
     foreach ($b in @('pending', 'accepted', 'rejected')) {
         $dir = Join-Path $inboxRoot $b
         if (-not [IO.Directory]::Exists($dir)) { continue }
-        $checked = Assert-TfLocalPath -Path $dir -MustExist $true
+        $checked = Assert-TfLocalPath -Path $dir -MustExist:$true
         foreach ($f in (Get-ChildItem -LiteralPath $checked -Filter 'IMP-*.json' -File | Sort-Object Name)) {
             $obj = ([IO.File]::ReadAllText($f.FullName, $script:TfUtf8NoBom)) | ConvertFrom-Json -AsHashtable
             $obj['_bucket'] = $b
@@ -1197,7 +1197,7 @@ function Publish-DfTemplateFeedback {
         [switch]$DryRun
     )
 
-    $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist $true
+    $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist:$true
     $resolvedTpl = Resolve-TfTemplateRoot -ProjectRoot $projFull -ExplicitTemplateRoot $TemplateRoot
     if (-not $resolvedTpl.available) {
         throw 'TEMPLATE_ROOT_UNAVAILABLE'
@@ -1294,8 +1294,8 @@ function Export-DfTemplateFeedbackBundle {
         [switch]$DryRun
     )
 
-    $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist $true
-    $outFull = Assert-TfLocalPath -Path $OutPath -MustExist $false
+    $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist:$true
+    $outFull = Assert-TfLocalPath -Path $OutPath -MustExist:$false
     $cfg = Get-DfTemplateFeedbackConfig -ProjectRoot $projFull
     $origin = Read-TfOriginManifest -ProjectRoot $projFull
     $outbox = @(Get-DfTemplateOutboxItems -ProjectRoot $projFull)

@@ -31,7 +31,7 @@ $script:StudioRepoRoot = Split-Path -Parent $PSScriptRoot
 function Search-StudioKb {
     param(
         [Parameter(Mandatory)][string]$Query,
-        [bool]$IncludeShared = $true
+        [switch]$IncludeShared = $true
     )
 
     $q = $Query.Trim()
@@ -211,7 +211,7 @@ function Read-TaskTableField([string]$Card, [string]$Label) {
     return ''
 }
 
-function Assert-PlainPath([string]$Path, [bool]$Directory) {
+function Assert-PlainPath([string]$Path, [switch]$Directory) {
     $cursor = Get-Item -LiteralPath $Path -Force
     if ($cursor.PSIsContainer -ne $Directory) { throw 'WRONG_PATH_TYPE' }
     while ($null -ne $cursor) {
@@ -231,7 +231,7 @@ function Assert-RelativePathInsideBase([string]$ResolvedPath, [string]$BaseDirec
 }
 
 function Assert-ExistingPlainFile([string]$Path) {
-    if ($Path -and (Test-Path -LiteralPath $Path)) { Assert-PlainPath $Path $false }
+    if ($Path -and (Test-Path -LiteralPath $Path)) { Assert-PlainPath $Path }
 }
 
 function Read-TransitionDate([string]$Card, [string]$Label) {
@@ -250,7 +250,7 @@ function Read-ObservedInstant($value) {
 }
 
 function Read-Card([IO.FileInfo]$File, [string]$Source) {
-    Assert-PlainPath $File.FullName $false
+    Assert-PlainPath $File.FullName
     $share = [IO.FileShare]::Read -bor [IO.FileShare]::Delete
     $stream = [IO.File]::Open($File.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
     try {
@@ -319,7 +319,7 @@ function Update-Projects {
             $source.error = $null
             try {
                 $folder = Join-Path $source.path 'tasks'
-                Assert-PlainPath $folder $true
+                Assert-PlainPath $folder -Directory
                 $files = @(Get-ChildItem -LiteralPath $folder -File -Filter 'T-*.md')
             } catch {
                 $source.error = 'Папка задач недоступна'
@@ -372,9 +372,9 @@ function Update-Queue {
     if (!$queue) { return }
     $folders = @{}
     try {
-        Assert-PlainPath $queue.path $true
+        Assert-PlainPath $queue.path -Directory
         $folders.tasks = Join-Path $queue.path 'tasks'
-        Assert-PlainPath $folders.tasks $true
+        Assert-PlainPath $folders.tasks -Directory
         $files = @(Get-ChildItem -LiteralPath $folders.tasks -File -Filter '*.md' -Force)
     } catch {
         $queue.stale = $true
@@ -382,7 +382,7 @@ function Update-Queue {
     }
     foreach ($name in 'reports','accepted') {
         $path = Join-Path $queue.path $name
-        try { Assert-PlainPath $path $true; $folders[$name] = $path } catch { $folders[$name] = $null }
+        try { Assert-PlainPath $path -Directory; $folders[$name] = $path } catch { $folders[$name] = $null }
     }
     $items = @{}
     foreach ($file in $files) {
@@ -455,7 +455,7 @@ function Get-TrackerAction($Task, $Project, $Assignments) {
 
 function Read-EvidenceSnapshot($Project) {
     $path = $Project.evidencePath
-    Assert-PlainPath $path $false
+    Assert-PlainPath $path
     $share = [IO.FileShare]::Read -bor [IO.FileShare]::Delete
     $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
     try {
@@ -540,7 +540,7 @@ function Update-DecisionJournals {
         if (!$project.decisionsPath) { continue }
         $project.decisionFrame = [guid]::NewGuid().ToString('N')
         try {
-            Assert-PlainPath $project.decisionsPath $false
+            Assert-PlainPath $project.decisionsPath
             $candidate = Read-ProjectDecisionJournal -Path $project.decisionsPath -ProjectId $project.id -Baselines $project.progressInput.baselines
             $computed = Get-ProjectJournalProgress -Snapshot $candidate -ProjectId $project.id -Baselines $project.progressInput.baselines -AsOf $project.decisionAsOf
             $asOfInstant = [DateTimeOffset]::Parse($project.decisionAsOf, [Globalization.CultureInfo]::InvariantCulture)
@@ -564,7 +564,7 @@ function Update-DecisionJournals {
 }
 
 function Read-CachedProjectHistory($Project) {
-    Assert-PlainPath $Project.historyPath $false
+    Assert-PlainPath $Project.historyPath
     $info = [IO.FileInfo]::new($Project.historyPath)
     $bytes = [IO.File]::ReadAllBytes($Project.historyPath)
     $sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
@@ -807,7 +807,7 @@ function Get-VelocityView($Project, $Request, $Response) {
     $historyState = 'unconfigured'
     if ($Project.historyPath) {
         try {
-            Assert-PlainPath $Project.historyPath $false
+            Assert-PlainPath $Project.historyPath
             $hist = Read-ProjectHistory -Path $Project.historyPath -ProjectId $Project.id
             $historyEvents = @($hist.events)
             $historyState = 'readable'
@@ -824,7 +824,7 @@ function Get-VelocityView($Project, $Request, $Response) {
     $telemetryState = 'unconfigured'
     if ($Project.telemetryPath) {
         try {
-            Assert-PlainPath $Project.telemetryPath $false
+            Assert-PlainPath $Project.telemetryPath
             $telemetry = Read-ProjectCiTelemetry -Path $Project.telemetryPath -ProjectId $Project.id
             $telemetryState = 'readable'
         } catch {
@@ -836,7 +836,7 @@ function Get-VelocityView($Project, $Request, $Response) {
     $worklogState = 'unconfigured'
     if ($Project.worklogPath) {
         try {
-            Assert-PlainPath $Project.worklogPath $false
+            Assert-PlainPath $Project.worklogPath
             $worklog = Read-ProjectWorklog -Path $Project.worklogPath -ProjectId $Project.id
             $worklogState = 'readable'
         } catch {
@@ -997,7 +997,7 @@ function Read-ProjectCostSnapshot($Entry, $Fx = $null) {
     }
 }
 
-Assert-PlainPath $RegistryPath $false
+Assert-PlainPath $RegistryPath
 $registryFile = Get-Item -LiteralPath $RegistryPath
 $registry = [IO.File]::ReadAllText($registryFile.FullName, $utf8) | ConvertFrom-Json -AsHashtable -DateKind String
 $queue = $null
@@ -1140,7 +1140,7 @@ if ($projects | Where-Object decisionsPath) {
     Import-Module (Join-Path $PSScriptRoot 'lib/ProjectDecisionView.psm1')
 }
 $pagePath = Join-Path $PSScriptRoot 'project-viewer.html'
-Assert-PlainPath $pagePath $false
+Assert-PlainPath $pagePath
 $page = [IO.File]::ReadAllText($pagePath, $utf8)
 $origin = "http://127.0.0.1:$Port"
 $key = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
@@ -1373,7 +1373,7 @@ try {
                 $qRaw = [string]$request.QueryString['q']
                 if ([string]::IsNullOrWhiteSpace($qRaw)) { $response.StatusCode = 400; continue }
                 $incShared = ([string]$request.QueryString['shared']) -ne '0'
-                $body = (Search-StudioKb -Query $qRaw -IncludeShared $incShared) | ConvertTo-Json -Depth 8 -Compress
+                $body = (Search-StudioKb -Query $qRaw -IncludeShared:$incShared) | ConvertTo-Json -Depth 8 -Compress
             } elseif ($method -eq 'GET' -and $route -eq 'project-sdd') {
                 $project = $projects | Where-Object { $_.id -ceq $request.QueryString['project'] }
                 if ($null -eq $project) { $response.StatusCode = 404; continue }
