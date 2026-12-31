@@ -11,13 +11,28 @@ import crypto from 'node:crypto';
  * Bounded fixed-point {{var}} template resolver preserving literal $&, $', $`
  * with transitive skip-taint propagation and explicit cycle failure (DF-CAL-29, AP-097).
  */
-export function resolveBoundedVariables(variables = {}, { maxPasses = 5, skipKeys = [] } = {}) {
+export function resolveBoundedVariables(variables = {}, { maxPasses = 5, skipKeys = [], strictUnresolved = false } = {}) {
   const out = { ...(variables || {}) };
   const tainted = new Set((Array.isArray(skipKeys) ? skipKeys : []).map((k) => String(k)));
+  const unresolvedKeys = new Set();
+  const seenStates = new Set();
   const placeholderRe = /\{\{\s*(\w+)\s*\}\}/;
   let converged = false;
+  let cycleDetected = false;
 
   for (let pass = 0; pass < maxPasses; pass += 1) {
+    // Frame only active non-tainted string values so BigInt/circular skipped vars never throw.
+    const stateParts = [];
+    for (const key of Object.keys(out).sort()) {
+      if (tainted.has(key) || typeof out[key] !== 'string') continue;
+      stateParts.push(`${key.length}:${key}=${out[key].length}:${out[key]}`);
+    }
+    const stateKey = stateParts.join('\n');
+    if (seenStates.has(stateKey)) {
+      cycleDetected = true;
+      break;
+    }
+    seenStates.add(stateKey);
     let changed = false;
     for (const key of Object.keys(out)) {
       if (tainted.has(key) || typeof out[key] !== 'string') continue;
@@ -26,22 +41,38 @@ export function resolveBoundedVariables(variables = {}, { maxPasses = 5, skipKey
       if (!match) continue;
       const [full, refName] = match;
       if (Object.prototype.hasOwnProperty.call(out, refName) && out[refName] !== undefined) {
+        if (refName === key) {
+          cycleDetected = true;
+          break;
+        }
         // Function replacer keeps $&, $', and $` literal.
-        out[key] = val.replace(full, () => String(out[refName]));
-        if (tainted.has(refName)) tainted.add(key);
-        changed = true;
+        const nextVal = val.replace(full, () => String(out[refName]));
+        if (nextVal !== val) {
+          out[key] = nextVal;
+          if (tainted.has(refName)) tainted.add(key);
+          changed = true;
+        }
+      } else {
+        unresolvedKeys.add(refName);
       }
     }
+    if (cycleDetected) break;
     if (!changed) {
       converged = true;
       break;
     }
   }
 
-  if (!converged) {
-    return { ok: false, errorCode: 'TEMPLATE_CYCLE_DETECTED', variables: out, taintedKeys: [...tainted] };
+  if (cycleDetected) {
+    return { ok: false, errorCode: 'TEMPLATE_CYCLE_DETECTED', variables: out, taintedKeys: [...tainted], unresolvedKeys: [...unresolvedKeys] };
   }
-  return { ok: true, errorCode: null, variables: out, taintedKeys: [...tainted] };
+  if (!converged) {
+    return { ok: false, errorCode: 'NON_CONVERGENT', variables: out, taintedKeys: [...tainted], unresolvedKeys: [...unresolvedKeys] };
+  }
+  if (strictUnresolved && unresolvedKeys.size > 0) {
+    return { ok: false, errorCode: 'UNRESOLVED_PLACEHOLDER', variables: out, taintedKeys: [...tainted], unresolvedKeys: [...unresolvedKeys] };
+  }
+  return { ok: true, errorCode: null, variables: out, taintedKeys: [...tainted], unresolvedKeys: [...unresolvedKeys] };
 }
 
 /**
@@ -137,6 +168,31 @@ export function createPooledTranscriptLedger() {
         attachments: attachments.size,
       };
     },
+    getEvent(index) {
+      ensureOpen();
+      const idx = Number(index);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= events.length) return null;
+      const ev = events[idx];
+      return {
+        type: ev.type,
+        msgHash: ev.msgHash,
+        callHash: ev.callHash,
+        message: ev.msgHash ? messagePool.get(ev.msgHash) : undefined,
+        call: ev.callHash ? callPool.get(ev.callHash) : undefined,
+      };
+    },
+    getMessage(hash) {
+      ensureOpen();
+      return messagePool.has(String(hash || '')) ? messagePool.get(String(hash)) : undefined;
+    },
+    snapshot() {
+      ensureOpen();
+      return {
+        counts: this.counts(),
+        events: events.map((ev) => ({ ...ev })),
+        attachmentKeys: [...attachments.keys()],
+      };
+    },
     close() {
       closed = true;
     },
@@ -146,22 +202,26 @@ export function createPooledTranscriptLedger() {
 /**
  * Guard-scan window coverage ratio & overload backpressure evaluator (DF-OBS-33, AP-096).
  */
-export function evaluateGuardScanCoverage({ totalWindows = 0, readWindows = 0, decidedEarly = false, overloaded = false } = {}) {
+export function evaluateGuardScanCoverage({ totalWindows = 0, readWindows = 0, decidedEarly = false, overloaded = false, minCoverageRatio = 0 } = {}) {
   if (overloaded === true) {
     return { coverageState: 'none', ratio: 0, statusCode: 429, retryable: true, allowForward: false };
   }
   const total = Math.max(0, Math.trunc(Number(totalWindows) || 0));
   const read = Math.max(0, Math.min(total, Math.trunc(Number(readWindows) || 0)));
   if (total === 0) return { coverageState: 'none', ratio: 0, statusCode: 200, retryable: false, allowForward: false };
-  const ratio = Number((read / total).toFixed(4));
+  const rawRatio = read / total;
+  const ratio = Number(rawRatio.toFixed(4));
+  const minFloor = Number.isFinite(Number(minCoverageRatio)) ? Math.max(0, Math.min(1, Number(minCoverageRatio))) : 0;
   const coverageState = read === total ? 'full' : (read > 0 ? 'partial' : 'none');
+  const meetsFloor = rawRatio >= minFloor;
   return {
     coverageState,
     ratio,
     decidedEarly: Boolean(decidedEarly && read < total),
     statusCode: 200,
     retryable: false,
-    allowForward: coverageState === 'full' || decidedEarly === true,
+    allowForward: meetsFloor && (coverageState === 'full' || decidedEarly === true),
+    belowMinCoverage: !meetsFloor,
   };
 }
 

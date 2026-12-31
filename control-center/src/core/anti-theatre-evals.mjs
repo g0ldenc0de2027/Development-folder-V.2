@@ -116,6 +116,9 @@ export function evaluateFpDisciplineBenchmark({
  * and PASS on the fixed target; otherwise it is flagged as theatre.
  */
 export function evaluateHistoricalNegativeControl({ brokenBaselinePassed, fixedTargetPassed } = {}) {
+  if (typeof brokenBaselinePassed !== 'boolean' || typeof fixedTargetPassed !== 'boolean') {
+    return { ok: false, theatreDetected: false, reason: 'MISSING_INPUT' };
+  }
   const theatreDetected = brokenBaselinePassed === true;
   const ok = brokenBaselinePassed === false && fixedTargetPassed === true;
   let reason = '';
@@ -143,8 +146,14 @@ export function evaluateRatchetingBaseline({
   const staleAllowances = [];
   for (const file of keys) {
     if (owners.has(file)) continue;
-    const actual = Number(Object.hasOwn(actualCounts, file) ? actualCounts[file] : 0);
-    const allowed = Number(Object.hasOwn(baselineCounts, file) ? baselineCounts[file] : 0);
+    const rawActual = Object.hasOwn(actualCounts, file) ? actualCounts[file] : 0;
+    const rawAllowed = Object.hasOwn(baselineCounts, file) ? baselineCounts[file] : 0;
+    if (typeof rawActual !== 'number' || typeof rawAllowed !== 'number' || !Number.isFinite(rawActual) || !Number.isFinite(rawAllowed)) {
+      regressions.push({ file, actual: rawActual, allowed: rawAllowed, reason: 'NON_FINITE_COUNT' });
+      continue;
+    }
+    const actual = rawActual;
+    const allowed = rawAllowed;
     if (actual > allowed) regressions.push({ file, actual, allowed });
     else if (actual < allowed) staleAllowances.push({ file, actual, allowed });
   }

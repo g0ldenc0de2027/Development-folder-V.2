@@ -1011,6 +1011,7 @@ export function createKnowledgeBaseModule() {
             inboxItems: inboxPage.items,
           },
           lastKbResult,
+          waveCMemory: buildWaveCMemoryDiagnostics({}),
         },
       };
     },

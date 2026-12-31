@@ -818,6 +818,7 @@ export function createQueueWorkbenchesModule() {
       }
 
       const reviewCount = allTickets.filter((t) => t.status === 'READY_FOR_CROSS_VENDOR_REVIEW').length;
+      const waveCCockpit = buildWaveCCockpitDiagnostics({ nowMs: Date.now() });
 
       return {
         descriptor: {
@@ -838,6 +839,7 @@ export function createQueueWorkbenchesModule() {
           ctrl03Violations,
           canonicalV2,
           lastDfTaskResult,
+          waveCCockpit,
         },
       };
     },

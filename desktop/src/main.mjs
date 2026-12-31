@@ -174,6 +174,7 @@ function readArbiterDetailsFromDisk(dataRoot, arbiterDbPath = '', v2Root = '') {
   if (arbiterDbPath) candidates.push(arbiterDbPath);
   if (dataRoot) candidates.push(path.join(dataRoot, 'runtime.sqlite'));
   if (v2Root) candidates.push(path.join(v2Root, '.work', 'arbiter', 'runtime.sqlite'));
+  let lastFailure = null;
   for (const dbFile of candidates) {
     if (!dbFile) continue;
     let safeDb = '';
@@ -181,7 +182,8 @@ function readArbiterDetailsFromDisk(dataRoot, arbiterDbPath = '', v2Root = '') {
       if (!existsSync(dbFile)) continue;
       safeDb = validateSafeLocalFile(dbFile);
     } catch {
-      return { status: 'unsafe_path_blocked', dbPresent: false, activeRuns: 0, tasks: 0, waves: 0, eventsCount: 0, telemetryModels: 0, taskRows: [], runRows: [], projects: [] };
+      lastFailure = { status: 'unsafe_path_blocked', dbPresent: false, activeRuns: 0, tasks: 0, waves: 0, eventsCount: 0, telemetryModels: 0, taskRows: [], runRows: [], activeRunRows: [], projects: [] };
+      continue;
     }
     if (!safeDb) continue;
     let db = null;
@@ -193,7 +195,8 @@ function readArbiterDetailsFromDisk(dataRoot, arbiterDbPath = '', v2Root = '') {
       const hasEvents = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").get());
       const hasTelemetry = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_telemetry_stats'").get());
       if (!hasTasks && !hasRuns && !hasWaves) {
-        return { status: 'uninitialized_schema', dbPresent: true, activeRuns: 0, tasks: 0, waves: 0, eventsCount: 0, telemetryModels: 0, taskRows: [], runRows: [], projects: [] };
+        lastFailure = { status: 'uninitialized_schema', dbPresent: true, activeRuns: 0, tasks: 0, waves: 0, eventsCount: 0, telemetryModels: 0, taskRows: [], runRows: [], activeRunRows: [], projects: [] };
+        continue;
       }
       const cols = (table) => new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((r) => String(r.name)));
       const tasks = hasTasks ? Number(db.prepare('SELECT COUNT(*) AS c FROM tasks').get()?.c || 0) : 0;
@@ -252,12 +255,12 @@ function readArbiterDetailsFromDisk(dataRoot, arbiterDbPath = '', v2Root = '') {
       });
       return { status: 'ready', dbPresent: true, activeRuns, tasks, waves, eventsCount, telemetryModels, taskRows, runRows, activeRunRows, projects };
     } catch {
-      return { status: 'unreadable_or_stub', dbPresent: true, activeRuns: 0, tasks: 0, waves: 0, eventsCount: 0, telemetryModels: 0, taskRows: [], runRows: [], activeRunRows: [], projects: [] };
+      lastFailure = { status: 'unreadable_or_stub', dbPresent: true, activeRuns: 0, tasks: 0, waves: 0, eventsCount: 0, telemetryModels: 0, taskRows: [], runRows: [], activeRunRows: [], projects: [] };
     } finally {
       try { db?.close(); } catch {}
     }
   }
-  return { status: 'not_initialized', dbPresent: false, activeRuns: 0, tasks: 0, waves: 0, eventsCount: 0, telemetryModels: 0, taskRows: [], runRows: [], activeRunRows: [], projects: [] };
+  return lastFailure || { status: 'not_initialized', dbPresent: false, activeRuns: 0, tasks: 0, waves: 0, eventsCount: 0, telemetryModels: 0, taskRows: [], runRows: [], activeRunRows: [], projects: [] };
 }
 
 function readArbiterSummaryFromDisk(dataRoot, arbiterDbPath = '', v2Root = '') {
@@ -752,7 +755,7 @@ async function buildDesktopDashboard({ dataRoot, arbiterDbPath, desktopState, kb
     { id: 'projects', title: 'Проекты', shortTitle: 'Проекты', icon: '◉' },
     { id: 'delivery', title: 'Задачи', shortTitle: 'Задачи', icon: '▤' },
     { id: 'engineering', title: 'Инженерия', shortTitle: 'Инженерия', icon: '◈' },
-    { id: 'system', title: 'Система', shortTitle: 'Система', icon: 'sys' },
+    { id: 'system', title: 'Система', shortTitle: 'Система', icon: '⚙' },
   ];
   return {
     version: 'desktop-shell-1.0',
@@ -784,7 +787,17 @@ async function buildDesktopDashboard({ dataRoot, arbiterDbPath, desktopState, kb
             startedAtUtc: r.startedAt || '',
             status: r.state,
           })),
-        alerts: arbiter.status === 'ready' ? [] : [{ severity: 'warn', code: arbiter.status, title: `ARBITER: ${arbiter.status}`, message: 'Локальная база runtime.sqlite ещё не инициализирована.' }],
+        alerts: arbiter.status === 'ready' ? [] : [{
+          severity: arbiter.status === 'unsafe_path_blocked' || arbiter.status === 'unreadable_or_stub' ? 'danger' : 'warn',
+          code: arbiter.status,
+          title: `ARBITER: ${arbiter.status}`,
+          message: ({
+            unsafe_path_blocked: 'Путь к базе runtime.sqlite заблокирован политикой безопасности.',
+            uninitialized_schema: 'Файл runtime.sqlite найден, но схема ARBITER ещё не инициализирована.',
+            unreadable_or_stub: 'Не удалось прочитать runtime.sqlite (файл повреждён или является заглушкой).',
+            not_initialized: 'Локальная база runtime.sqlite ещё не инициализирована.',
+          })[arbiter.status] || 'Локальная база runtime.sqlite недоступна.',
+        }],
         arbiter: { status: arbiter.status, tasks: arbiter.tasks, activeRuns: arbiter.activeRuns, waves: arbiter.waves },
       },
       'project-analytics': {
@@ -811,15 +824,28 @@ async function buildDesktopDashboard({ dataRoot, arbiterDbPath, desktopState, kb
       },
       'improvement-journal': {
         available: journal.available,
+        reason: journal.reason || null,
+        truncated: Boolean(journal.truncated),
         readOnly: true,
         stats: journal.stats,
         items: journal.items,
         selectedDefaultId: journal.items[0]?.id || '',
       },
+      'commercial-ideas': {
+        available: ideas.available,
+        reason: ideas.reason || null,
+        truncated: Boolean(ideas.truncated),
+        readOnly: true,
+        stats: ideas.stats,
+        items: ideas.items,
+        thresholds: {},
+      },
       'todo-planner': {
         tasks: [],
         commercialIdeas: {
           available: ideas.available,
+          reason: ideas.reason || null,
+          truncated: Boolean(ideas.truncated),
           readOnly: true,
           stats: ideas.stats,
           items: ideas.items,

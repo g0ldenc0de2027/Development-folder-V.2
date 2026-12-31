@@ -1135,6 +1135,11 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
       }
 
       snap.usageReceipts = readUsageReceiptsDir(ctx?.roots?.dataDir || '');
+      snap.waveAEconomy = buildWaveAEconomyDiagnostics({
+        projectId: ctx?.projectId || 'v2:main',
+        supportsCaching: true,
+        signals: { totalTokensToday: snap.totals?.today?.totalTokens || 0 },
+      });
 
       return {
         descriptor: {

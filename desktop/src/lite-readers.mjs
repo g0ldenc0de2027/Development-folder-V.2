@@ -5,7 +5,12 @@ import path from 'node:path';
 function safeParseJson(raw, fallback) {
   try {
     const parsed = JSON.parse(String(raw ?? ''));
-    return parsed !== null && parsed !== undefined ? parsed : fallback;
+    if (parsed === null || parsed === undefined) return fallback;
+    if (Array.isArray(fallback)) return Array.isArray(parsed) ? parsed : fallback;
+    if (typeof fallback === 'object' && fallback !== null) {
+      return (typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : fallback;
+    }
+    return parsed;
   } catch {
     return fallback;
   }
@@ -34,7 +39,7 @@ export function readDesktopJournalFromDisk(dataRoot, { detailId = '', validateSa
       SELECT
         COUNT(*) AS total,
         SUM(CASE WHEN track = 'fast_fix' THEN 1 ELSE 0 END) AS fast_fixed,
-        SUM(CASE WHEN status NOT IN ('fixed', 'auto_fixed', 'rejected', 'deferred') THEN 1 ELSE 0 END) AS awaiting_decision,
+        SUM(CASE WHEN COALESCE(status, 'new') NOT IN ('fixed', 'auto_fixed', 'rejected', 'deferred') THEN 1 ELSE 0 END) AS awaiting_decision,
         SUM(CASE WHEN repeat_count > 1 THEN repeat_count - 1 ELSE 0 END) AS repeats_prevented
       FROM improvements
     `).get() || {};
@@ -100,10 +105,12 @@ export function readDesktopJournalFromDisk(dataRoot, { detailId = '', validateSa
           : [];
       }
     }
+    const totalCount = Number(aggRow.total || 0);
     return {
       available: true,
+      truncated: items.length < totalCount,
       stats: {
-        total: Number(aggRow.total || 0),
+        total: totalCount,
         fastFixed: Number(aggRow.fast_fixed || 0),
         awaitingDecision: Number(aggRow.awaiting_decision || 0),
         inspectionsCount,
@@ -178,7 +185,7 @@ export function readDesktopCommercialIdeasFromDisk(dataRoot, { detailId = '', va
     };
     const target = detailId ? db.prepare('SELECT * FROM commercial_ideas WHERE id = ?').get(String(detailId)) : null;
     const detail = target ? mapRow(target) : null;
-    return { available: true, stats, items, detail };
+    return { available: true, truncated: items.length < stats.total, stats, items, detail };
   } catch {
     return emptyErr;
   } finally {

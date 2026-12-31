@@ -456,6 +456,13 @@ function render() {
   };
 
   const isCalmMin = state.viewMode === 'minimal' && !state.operatorMode;
+  const isLimitedDesktop = d.hostMode === 'desktop' && d.hostCapabilities?.fullControlCenter !== true;
+  const cmdkHint = (typeof navigator !== 'undefined' && /mac|iphone|ipad|ipod/i.test(String(navigator.platform || navigator.userAgent || ''))) ? '⌘K' : 'Ctrl+K';
+  const genTimeMs = Date.parse(String(d.generatedAtUtc || ''));
+  const updatedTimeLabel = Number.isFinite(genTimeMs) ? new Date(genTimeMs).toLocaleTimeString('ru-RU') : '—';
+  const hasOverlayOpen = Boolean(state.cmdPaletteOpen || hasOpenModal());
+  if (state.cmdPaletteOpen && Number(state.cmdSelectedIdx || 0) < 0) state.cmdSelectedIdx = 0;
+
   mountTrustedHtml(root, `
     <div class="cc-shell">
       <div class="cc-top-chrome">
@@ -474,11 +481,11 @@ function render() {
           ${renderModeHeaderControls(d, state)}
           ${isCalmMin ? '' : `<button type="button" class="btn btn-sm ${state.operatorMode ? 'btn-primary' : ''}" data-action="toggle-operator-mode" aria-pressed="${state.operatorMode ? 'true' : 'false'}" title="Переключить режим: Оператор (6 экранов) / Инженер">${dfIcon('sliders', { size: 13 })} ${state.operatorMode ? 'Режим оператора' : 'Инженер'}</button>`}
           <button class="btn btn-sm" data-action="cycle-theme" aria-label="Переключить тему оформления" title="Переключить тему оформления">${themeLabels[state.themeMode] || themeLabels.auto}</button>
-          <button class="btn btn-sm" data-action="open-cmdk" aria-label="Открыть командную палитру (Ctrl+K)" title="Поиск и команды (Ctrl+K)">⌘K</button>
+          <button class="btn btn-sm" data-action="open-cmdk" aria-label="Открыть командную палитру (${esc(cmdkHint)})" title="Поиск и команды (${esc(cmdkHint)})">${esc(cmdkHint)}</button>
           ${isCalmMin ? '' : `<label class="inline-actions section-sub df-cursor-pointer"><input type="checkbox" data-action="toggle-auto-refresh" ${state.autoRefresh ? 'checked' : ''} /><span>Авто</span></label>`}
           <button class="btn btn-sm" data-action="refresh-now">${dfIcon('refresh', { size: 12 })} Обновить</button>
-          ${isCalmMin ? '' : `<button class="btn btn-sm ${mc.queuePaused ? 'btn-ok' : 'btn-warn'}" data-action="toggle-pause">${dfIcon(mc.queuePaused ? 'play' : 'pause', { size: 12 })} ${mc.queuePaused ? 'Снять паузу' : 'Пауза'}</button>`}
-          <button class="btn btn-sm btn-danger" data-action="emergency-stop">${dfIcon('stop', { size: 12 })} Стоп всё</button>
+          ${isCalmMin || isLimitedDesktop ? '' : `<button class="btn btn-sm ${mc.queuePaused ? 'btn-ok' : 'btn-warn'}" data-action="toggle-pause">${dfIcon(mc.queuePaused ? 'play' : 'pause', { size: 12 })} ${mc.queuePaused ? 'Снять паузу' : 'Пауза'}</button>`}
+          ${isLimitedDesktop ? '' : `<button class="btn btn-sm btn-danger" data-action="emergency-stop">${dfIcon('stop', { size: 12 })} Стоп всё</button>`}
         </div>
       </header>
       ${renderGlobalLimitAlertRibbon(d, state)}
@@ -492,10 +499,10 @@ function render() {
             ${activeGroupObj?.description ? `<div class="cc-sidebar-section-desc">${esc(activeGroupObj.description)}</div>` : ''}
           </div>
 
-          <button class="cmdk-trigger" data-action="open-cmdk"><span class="df-inline-ico">${dfIcon('search', { size: 13 })} Поиск...</span><span class="kbd">Ctrl+K</span></button>
+          <button class="cmdk-trigger" data-action="open-cmdk"><span class="df-inline-ico">${dfIcon('search', { size: 13 })} Поиск...</span><span class="kbd">${esc(cmdkHint)}</span></button>
           <div class="nav-group">
             <div class="nav-group-label">Подразделы (${groupModules.length})</div>
-            ${groupModules.map((m) => `<button class="nav-item ${state.activeTab === m.id && !state.operatorMode && !state.createProjectMode && !state.specStudioMode ? 'active' : ''}" data-action="switch-tab" data-tab="${esc(m.id)}"><span class="nav-item-left"><span class="nav-icon">${esc(m.icon || '•')}</span><span>${esc(m.title)}</span></span>${m.badge ? `<span class="nav-badge">${esc(m.badge)}</span>` : ''}</button>`).join('')}
+            ${groupModules.map((m) => { const isNavActive = state.activeTab === m.id && !state.operatorMode && !state.createProjectMode && !state.specStudioMode; return `<button class="nav-item ${isNavActive ? 'active' : ''}" ${isNavActive ? 'aria-current="page"' : ''} data-action="switch-tab" data-tab="${esc(m.id)}"><span class="nav-item-left"><span class="nav-icon">${esc(m.icon || '•')}</span><span>${esc(m.title)}</span></span>${m.badge ? `<span class="nav-badge">${esc(m.badge)}</span>` : ''}</button>`; }).join('')}
             <button type="button" class="nav-item ${state.createProjectMode && !state.operatorMode ? 'active' : ''}" data-action="open-create-project"><span class="nav-item-left"><span class="nav-icon">${dfIcon('plus')}</span><span>Создать проект</span></span></button>
             <button type="button" class="nav-item ${state.specStudioMode && !state.operatorMode ? 'active' : ''}" data-action="open-spec-studio"><span class="nav-item-left"><span class="nav-icon">${dfIcon('file-code')}</span><span>Spec Studio (ТЗ)</span></span></button>
             <button type="button" class="nav-item ${state.operatorMode && state.operatorScreen === 'skills-rules' ? 'active' : ''}" data-action="open-skills-rules"><span class="nav-item-left"><span class="nav-icon">${dfIcon('file-code', { size: 13 })}</span><span>SKILLS and RULES</span></span></button>
@@ -504,7 +511,7 @@ function render() {
           <div class="sidebar-foot">
             <div>Очередь ИИ: <strong>${mc.queuePaused ? 'НА ПАУЗЕ' : 'АКТИВНА'}</strong></div>
             <div>Аналитика: <strong>${pa.running ? `LIVE :${esc(pa.port || 8765)}` : (pa.configured ? 'Готова' : 'Не задана')}</strong></div>
-            <div>Обновлено: ${esc(new Date(d.generatedAtUtc).toLocaleTimeString('ru-RU'))}</div>
+            <div>Обновлено: ${esc(updatedTimeLabel)}</div>
           </div>
         </aside>
 
@@ -532,12 +539,23 @@ function render() {
     ${renderTicketDrawer(state)}
     ${renderGlobalSignalsDrawer(d, state)}
     ${renderAppModals(state)}
-    <div id="toast-stack" class="toast-stack" role="status" aria-live="polite" aria-atomic="false"></div>
   `);
 
-  const syncTopH = () => { const h = root.querySelector?.('.cc-top-chrome')?.offsetHeight; if (h) document.documentElement?.style?.setProperty?.('--cc-top-chrome-h', `${h}px`); };
+  const bgShell = root.querySelector?.('.cc-shell');
+  if (bgShell) {
+    if (hasOverlayOpen) bgShell.setAttribute?.('inert', '');
+    else bgShell.removeAttribute?.('inert');
+  }
+  const syncTopH = () => { const h = document.querySelector?.('.cc-top-chrome')?.offsetHeight; if (h) document.documentElement?.style?.setProperty?.('--cc-top-chrome-h', `${h}px`); };
   syncTopH();
-  if (!window.__dfChromeResizeBound) { window.__dfChromeResizeBound = true; const cb = () => { const h = document.querySelector?.('.cc-top-chrome')?.offsetHeight; if (h) document.documentElement?.style?.setProperty?.('--cc-top-chrome-h', `${h}px`); }; window.addEventListener?.('resize', cb, { passive: true }); if (typeof ResizeObserver === 'function' && root.querySelector?.('.cc-top-chrome')) { new ResizeObserver(cb).observe(root.querySelector('.cc-top-chrome')); } }
+  if (!window.__dfChromeResizeBound) { window.__dfChromeResizeBound = true; window.addEventListener?.('resize', syncTopH, { passive: true }); }
+  const chromeEl = root.querySelector?.('.cc-top-chrome');
+  if (typeof ResizeObserver === 'function' && chromeEl && window.__dfChromeResizeTarget !== chromeEl) {
+    try { window.__dfChromeResizeObserver?.disconnect?.(); } catch {}
+    window.__dfChromeResizeObserver = new ResizeObserver(syncTopH);
+    window.__dfChromeResizeObserver.observe(chromeEl);
+    window.__dfChromeResizeTarget = chromeEl;
+  }
   renderToasts(state);
   const nextLogEl = document.getElementById('main-log-viewer');
   if (nextLogEl && prevLogScroll > 0) nextLogEl.scrollTop = prevLogScroll;
@@ -803,7 +821,8 @@ document.addEventListener('keydown', (ev) => {
       const f = [...dialog.querySelectorAll('input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')];
       if (f.length > 0) {
         const first = f[0], last = f[f.length - 1];
-        if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+        if (!dialog.contains?.(document.activeElement)) { ev.preventDefault(); (ev.shiftKey ? last : first).focus(); }
+        else if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
         else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
       }
     }
@@ -934,6 +953,9 @@ document.addEventListener('keydown', (ev) => {
       if (shouldShowSharedKbGate(state)) { state.sharedKbModalOpen = false; state.sharedKbDismissed = true; return render(); }
       if (state.signalsDrawerOpen) { state.signalsDrawerOpen = false; return render(); }
       if (state.selectedTicketId) { state.selectedTicketId = null; return render(); }
+      if (state.createProjectMode) { state.createProjectMode = false; return render(); }
+      if (state.specStudioMode) { state.specStudioMode = false; return render(); }
+      if (state.operatorMode) { state.operatorMode = false; return render(); }
       if (state.activeTab === 'todo-planner' && state.todo.selectedTaskId) {
         state.todo.selectedTaskId = null;
         return render();
