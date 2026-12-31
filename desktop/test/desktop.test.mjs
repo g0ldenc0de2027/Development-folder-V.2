@@ -1734,7 +1734,12 @@ test('T-605 Desktop Nonce-CSP: GET /, GET /token-watch, and shell-only emit nonc
 });
 
 test('T-607 Wave S4: desktop catalog cache returns deep-frozen immutable snapshot and lite-readers sqlite helpers guard symlinks', async (t) => {
-  const { openReadOnlySqliteSafe, sqliteTableExists } = await import('../src/lite-readers.mjs');
+  const {
+    openReadOnlySqliteSafe,
+    readDesktopCommercialIdeasFromDisk,
+    readDesktopJournalFromDisk,
+    sqliteTableExists,
+  } = await import('../src/lite-readers.mjs');
   const { DatabaseSync } = await import('node:sqlite');
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-t607-desktop-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
@@ -1767,7 +1772,11 @@ test('T-607 Wave S4: desktop catalog cache returns deep-frozen immutable snapsho
   assert.equal(r2.status, 200);
   const b2 = await r2.json();
   assert.ok(performance.now() - t0 < 5000);
-  assert.ok(Array.isArray(b2?.results || b2?.hits || b2?.structuredContent?.results || []));
+  const b1 = await r1.json();
+  for (const [body, recordId] of [[b1, 'rec-999'], [b2, 'rec-1000']]) {
+    assert.ok(Array.isArray(body?.structuredContent?.hits));
+    assert.ok(body.structuredContent.hits.some((hit) => hit.id === recordId));
+  }
 
   // 2. openReadOnlySqliteSafe & sqliteTableExists reject missing/throwing validators and work on valid DB
   assert.equal(openReadOnlySqliteSafe(path.join(dir, 'absent.sqlite'), (p) => p).reason, 'missing');
@@ -1784,4 +1793,14 @@ test('T-607 Wave S4: desktop catalog cache returns deep-frozen immutable snapsho
   } finally {
     opened.db.close();
   }
+
+  const journalRoot = path.join(dir, 'journal-blocked');
+  const ideasRoot = path.join(dir, 'ideas-blocked');
+  await fs.mkdir(journalRoot);
+  await fs.mkdir(ideasRoot);
+  await fs.writeFile(path.join(journalRoot, 'improvement-journal.sqlite'), 'blocked fixture', 'utf8');
+  await fs.writeFile(path.join(ideasRoot, 'commercial-ideas.sqlite'), 'blocked fixture', 'utf8');
+  const blockUnsafePath = () => { throw new Error('SYMLINK_BLOCKED'); };
+  assert.equal(readDesktopJournalFromDisk(journalRoot, { validateSafeLocalFile: blockUnsafePath }).reason, 'read_error');
+  assert.equal(readDesktopCommercialIdeasFromDisk(ideasRoot, { validateSafeLocalFile: blockUnsafePath }).reason, 'read_error');
 });

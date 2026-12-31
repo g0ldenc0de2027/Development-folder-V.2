@@ -33,7 +33,7 @@ export function readUtf8StripBom(filePath) {
 
 /**
  * Read and parse a JSON file safely, stripping an optional UTF-8 BOM.
- * Returns `fallback` when missing, or `{ __parseError: msg }` if `fallback === undefined` on parse error.
+ * Returns `fallback` when the file is missing, unreadable, or contains invalid JSON.
  */
 export function readJsonSafe(filePath, fallback = null) {
   const txt = readUtf8StripBom(filePath);

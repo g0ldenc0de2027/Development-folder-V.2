@@ -151,7 +151,7 @@ export function readDesktopCommercialIdeasFromDisk(dataRoot, { detailId = '', va
   if (!dataRoot || typeof validateSafeLocalFile !== 'function') return emptyMissing;
   const dbFile = path.join(dataRoot, 'commercial-ideas.sqlite');
   const opened = openReadOnlySqliteSafe(dbFile, validateSafeLocalFile);
-  if (!opened.ok) return opened.reason === 'read_error' ? emptyErr : emptyMissing;
+  if (!opened.ok) return opened.reason === 'missing' ? emptyMissing : emptyErr;
   const db = opened.db;
   try {
     if (!sqliteTableExists(db, 'commercial_ideas')) return emptyMissing;
