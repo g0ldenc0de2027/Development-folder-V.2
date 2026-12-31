@@ -53,6 +53,23 @@ try {
   const res = scanNoShelfware(tmp);
   const falseDead = res.regressions.filter((r) => r.id.startsWith('dead-import:') && r.id.includes('realCall'));
   assert.equal(falseDead.length, 0);
+  // T-602: verify ../ dead import in orchestrator/src is caught by Wire 8
+  fs.mkdirSync(path.join(tmp, 'orchestrator', 'src', 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(tmp, 'orchestrator', 'src', 'sub', 'leaf.mjs'), 'export function unusedFn() { return 42; }\n');
+  fs.writeFileSync(
+    path.join(tmp, 'orchestrator', 'src', 'runtime', 'parent-dead.mjs'),
+    'import { unusedFn } from "../sub/leaf.mjs";\nexport function run() { return typeof unusedFn === "function"; }\n',
+  );
+  fs.writeFileSync(
+    path.join(tmp, 'orchestrator', 'src', 'cli.mjs'),
+    'import { run } from "./runtime/parent-dead.mjs";\nconsole.log(run());\n',
+  );
+  fs.writeFileSync(
+    path.join(tmp, 'orchestrator', 'src', 'runtime', 'index.mjs'),
+    'import { realCall } from "./helper.mjs";\nimport { run } from "./parent-dead.mjs";\nconst bad = /[&|;><`$()]/;\nexport function main(v) { return bad.test(v) ? run() : realCall(1); }\n',
+  );
+  const resParent = scanNoShelfware(tmp);
+  assert.ok(resParent.regressions.some((r) => r.id === 'dead-import:orchestrator/src/runtime/parent-dead.mjs:unusedFn'), 'Wire 8 must catch ../ typeof-only dead import');
   console.log('REGEX_LEXER_PROBE=OK');
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });

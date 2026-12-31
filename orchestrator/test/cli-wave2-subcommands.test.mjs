@@ -79,3 +79,8 @@ test('T-545: guards, plan-wave, and doctor run cleanly against initialized ARBIT
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test('T-602: cli-subcommands.mjs contains zero typeof === function readiness checks', async () => {
+  const src = await fs.readFile(path.resolve(HERE, '../src/runtime/cli-subcommands.mjs'), 'utf8');
+  assert.equal(/typeof\s+[A-Za-z0-9_$.]+\s*===\s*['"]function['"]/.test(src), false);
+});

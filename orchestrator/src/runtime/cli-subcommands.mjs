@@ -119,6 +119,13 @@ export function runGuardsCommand({ dbPath = '', ledgerStatus = null, flags = {} 
     billedUsd: numFlag(flags['billed-usd'], 0),
   });
   const etaBaseline = estimateEmpiricalBayesEta({ samples: [] });
+  let relayReady = false;
+  try {
+    executeSeamlessRelay({ taskId: 'probe', fromChannel: 'CLI', targetCandidates: [], checkpointSha: '0'.repeat(40) });
+    relayReady = true;
+  } catch (err) {
+    relayReady = err?.code === 'ERR_NO_RELAY_TARGET_FOR_DATA_CLASS';
+  }
   const relayPolicy = {
     maxHandoffCapsuleTokens: MAX_HANDOFF_CAPSULE_TOKENS,
     compatibilityMatrix: DATA_CLASSES.map((dc) => ({
@@ -126,7 +133,7 @@ export function runGuardsCommand({ dbPath = '', ledgerStatus = null, flags = {} 
       subscriptionCli: isChannelCompatibleForDataClass('subscription_cli', dc, false),
       zdrApi: isChannelCompatibleForDataClass('api', dc, true),
     })),
-    relayReady: typeof executeSeamlessRelay === 'function',
+    relayReady,
   };
 
   return {
@@ -193,13 +200,13 @@ export function runIsolationCommandSync({ projectRoot = process.cwd(), flags = {
     forbiddenPrefixes: DEFAULT_FORBIDDEN_AI_PREFIXES,
     hygieneStrippedVarCount: strippedVarCount,
     lockDiagnoserReady: true,
-    pipePolicyReady: typeof evaluateNamedPipeAccess === 'function',
+    pipePolicyReady: evaluateNamedPipeAccess({ ownerSid: 'S-1', callerSid: 'S-2', allowedPids: [], callerPid: 1 }).allowed === false,
     memAllowlistLoaded: Boolean(memAllowlist),
     memGuardDeniesUnverifiedWorker: Boolean(memProbe?.effectiveBlocked),
     b2DeniesGitConfig: Boolean(b2Deny?.denied || b2Deny?.allowed === false),
-    delegationHelpersReady: typeof verifyDelegationContract === 'function'
-      && typeof evaluateOvernightAutonomy === 'function'
-      && typeof buildMorningExceptionDigest === 'function',
+    delegationHelpersReady: verifyDelegationContract(null, 'probe') === false
+      && evaluateOvernightAutonomy({ tier: 'C2' }).allowed === false
+      && Number.isInteger(buildMorningExceptionDigest().summary?.runCount),
     fourWayStates: FOUR_WAY_STATES,
     fourWaySample: fourWayReady,
   };
@@ -254,6 +261,17 @@ export function runPlanWaveCommand({ dbPath = '', ledgerStatus = null, flags = {
     reviewer: { vendor: 'tencent', model: 'hy4.1-flash', contextId: 'b', promptHash: 'p2', family: 'hunyuan' },
   });
 
+  let routingReady = false;
+  try {
+    routingReady = Boolean(routeTaskAcrossFleet([], {}));
+  } catch (err) {
+    routingReady = err?.code === 'ERR_NO_ELIGIBLE_ROUTABLE_AGENT';
+  }
+  let leadWriteGuardReady = false;
+  try { validateLeadWriteAssignment({ agent: { enabled: false } }); } catch (err) { leadWriteGuardReady = err?.code === 'ERR_AGENT_NOT_ELIGIBLE'; }
+  let crossVendorGuardReady = false;
+  try { assertCrossVendorReviewEligible({}); } catch (err) { crossVendorGuardReady = err?.code === 'ERR_REVIEW_CONTEXT_NOT_ISOLATED'; }
+
   return {
     command: 'plan-wave',
     ok: true,
@@ -264,18 +282,18 @@ export function runPlanWaveCommand({ dbPath = '', ledgerStatus = null, flags = {
     wavePlan,
     scaling,
     routingVector,
-    routingReady: typeof routeTaskAcrossFleet === 'function',
-    overlapHelperReady: typeof writeSetsOverlap === 'function',
-    leadWriteGuardReady: typeof validateLeadWriteAssignment === 'function',
+    routingReady,
+    overlapHelperReady: writeSetsOverlap(['a.mjs'], ['b.mjs']) === false,
+    leadWriteGuardReady,
     artifactBusLimits: {
       maxHops: bus.maxHops,
       maxMessagesPerThread: bus.maxMessagesPerThread,
       maxTokensPerThread: bus.maxTokensPerThread,
     },
     reviewIndependenceSample: independenceAxes,
-    reviewHelpersReady: typeof buildAnonymizedReviewBundle === 'function'
-      && typeof evaluateReviewerCalibration === 'function'
-      && typeof assertCrossVendorReviewEligible === 'function',
+    reviewHelpersReady: Boolean(buildAnonymizedReviewBundle({ taskId: 'probe' }))
+      && Boolean(evaluateReviewerCalibration())
+      && crossVendorGuardReady,
   };
 }
 
@@ -301,7 +319,7 @@ export function runVerifyVaultCommand({ projectRoot = process.cwd() } = {}) {
     oracleStates: FIVE_ORACLE_STATES,
     oracleSample,
     weakTestScannerReady: typeof weakScanSample === 'object',
-    redFirstReady: typeof verifyRedFirstCheck === 'function',
-    diffMutationReady: typeof runDiffScopedMutationCheck === 'function',
+    redFirstReady: verifyRedFirstCheck({ testId: 'probe', baseRunPassed: false, headRunPassed: true, baseFailedAssertion: true }).ok === true,
+    diffMutationReady: runDiffScopedMutationCheck({ mutants: [] }).total === 0,
   };
 }

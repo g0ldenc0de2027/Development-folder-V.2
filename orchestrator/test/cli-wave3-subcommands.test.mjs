@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import http from 'node:http';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { runCli } from '../src/cli.mjs';
 import {
   SEVEN_CORRELATION_FIELDS,
   buildSanitizedGenAiSpan,
   exportOtelSpan,
 } from '../src/telemetry/otel-exporter.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 test('T-546: Wave 3 read-only CLI commands (adapters, context-map, merge-train, telemetry-audit) return ok', () => {
   const ad = runCli(['adapters', '--json']);
@@ -83,4 +88,9 @@ test('T-555: exportOtelSpan skips unconfigured, posts sanitized OTLP JSON to loo
   const fail = await exportOtelSpan({ span, endpoint: `http://127.0.0.1:${port}` });
   assert.equal(fail.ok, false);
   assert.equal(fail.status, 500);
+});
+
+test('T-602: cli-subcommands-extra.mjs contains zero typeof === function readiness checks', async () => {
+  const src = await fs.readFile(path.resolve(HERE, '../src/runtime/cli-subcommands-extra.mjs'), 'utf8');
+  assert.equal(/typeof\s+[A-Za-z0-9_$.]+\s*===\s*['"]function['"]/.test(src), false);
 });

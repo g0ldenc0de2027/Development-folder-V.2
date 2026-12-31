@@ -565,7 +565,7 @@ export function scanNoShelfware(repoRoot, baselinePath = '') {
     for (const ef of group.files) {
       const raw = stripComments(fs.readFileSync(ef, 'utf8'));
       const body = stripImportAndTypeofLines(raw);
-      for (const m of raw.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"]\.\/[^'"]+['"]/g)) {
+      for (const m of raw.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"]\.\.?\/[^'"]+['"]/g)) {
         for (const part of m[1].split(',')) {
           const clean = part.trim();
           if (!clean) continue;
