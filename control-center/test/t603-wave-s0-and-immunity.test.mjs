@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -80,4 +83,61 @@ test('T-603 Defect Immunity Engine passes on live repo with zero findings', () =
   assert.equal(report.status, 'pass', JSON.stringify(report.findings, null, 2));
   assert.equal(report.findingCount, 0);
   assert.equal(report.rulesChecked, 7);
+});
+
+test('T-603 IMM-04: shallow clone skips truncated commit-count drift while full clone enforces drift > 40', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'df-t603-imm04-'));
+  const runGit = (cwd, args) => {
+    const res = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', windowsHide: true });
+    assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr || res.stdout}`);
+    return String(res.stdout || '').trim();
+  };
+  try {
+    const src = path.join(tmp, 'src');
+    const shallow = path.join(tmp, 'shallow');
+    fs.mkdirSync(path.join(src, 'config'), { recursive: true });
+    runGit(src, ['init']);
+    runGit(src, ['config', 'user.name', 'Test User']);
+    runGit(src, ['config', 'user.email', 'test@example.com']);
+
+    fs.writeFileSync(
+      path.join(src, 'config', 'audit-registry.json'),
+      JSON.stringify({
+        updatedAtUtc: new Date().toISOString(),
+        preflight: { repoCommits: 486 },
+        defects: [],
+      }),
+      'utf8',
+    );
+    runGit(src, ['add', 'config/audit-registry.json']);
+    runGit(src, ['commit', '-m', 'init registry']);
+
+    fs.writeFileSync(path.join(src, 'README.md'), 'second commit\n', 'utf8');
+    runGit(src, ['add', 'README.md']);
+    runGit(src, ['commit', '-m', 'second commit']);
+
+    const fullReport = scanDefectImmunity({ repoRoot: src });
+    assert.equal(
+      fullReport.findings.some((f) => f.ruleId === 'IMM-04' && f.message.includes('drifts by')),
+      true,
+      `Expected IMM-04 drift finding on full clone, got: ${JSON.stringify(fullReport.findings)}`,
+    );
+
+    const cloneRes = spawnSync('git', ['clone', '--depth', '1', pathToFileURL(src).href, shallow], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.equal(cloneRes.status, 0, `git clone --depth 1 failed: ${cloneRes.stderr || cloneRes.stdout}`);
+    assert.equal(runGit(shallow, ['rev-parse', '--is-shallow-repository']), 'true');
+
+    const shallowReport = scanDefectImmunity({ repoRoot: shallow });
+    assert.equal(
+      shallowReport.findings.some((f) => f.ruleId === 'IMM-04'),
+      false,
+      `Expected no IMM-04 finding on shallow clone, got: ${JSON.stringify(shallowReport.findings)}`,
+    );
+    assert.equal(shallowReport.recurrenceInsights.auditRegistryShallowClone, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

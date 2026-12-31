@@ -213,6 +213,12 @@ function getGitCommitCount(repoRoot) {
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
+function isGitShallowRepository(repoRoot) {
+  const res = spawnSync('git', ['-C', repoRoot, 'rev-parse', '--is-shallow-repository'], { encoding: 'utf8', windowsHide: true });
+  if (res.status !== 0) return false;
+  return String(res.stdout || '').trim().toLowerCase() === 'true';
+}
+
 function checkImm04AuditRegistryFreshness(repoRoot, nowMs, addFinding, insights) {
   if (!Number.isFinite(nowMs)) {
     addFinding('IMM-04', 'config/audit-registry.json', 'Invalid reference timestamp (--now)');
@@ -242,16 +248,21 @@ function checkImm04AuditRegistryFreshness(repoRoot, nowMs, addFinding, insights)
   }
   const recordedRaw = reg?.preflight?.repoCommits;
   const recorded = typeof recordedRaw === 'number' && Number.isInteger(recordedRaw) && recordedRaw >= 0 ? recordedRaw : null;
-  const actual = getGitCommitCount(repoRoot);
   if (recorded === null) {
     addFinding('IMM-04', 'config/audit-registry.json', 'Missing or invalid non-negative integer preflight.repoCommits');
-  } else if (actual === null) {
-    addFinding('IMM-04', 'config/audit-registry.json', 'Unable to read git rev-list --count HEAD for freshness verification');
+  } else if (isGitShallowRepository(repoRoot)) {
+    insights.auditRegistryShallowClone = true;
+    insights.auditRegistryCommitDrift = null;
   } else {
-    const drift = Math.abs(actual - recorded);
-    insights.auditRegistryCommitDrift = drift;
-    if (drift > 40) {
-      addFinding('IMM-04', 'config/audit-registry.json', `preflight.repoCommits=${recorded} drifts by ${drift} commits from HEAD=${actual} (>40)`);
+    const actual = getGitCommitCount(repoRoot);
+    if (actual === null) {
+      addFinding('IMM-04', 'config/audit-registry.json', 'Unable to read git rev-list --count HEAD for freshness verification');
+    } else {
+      const drift = Math.abs(actual - recorded);
+      insights.auditRegistryCommitDrift = drift;
+      if (drift > 40) {
+        addFinding('IMM-04', 'config/audit-registry.json', `preflight.repoCommits=${recorded} drifts by ${drift} commits from HEAD=${actual} (>40)`);
+      }
     }
   }
   const defects = Array.isArray(reg.defects) ? reg.defects : [];
