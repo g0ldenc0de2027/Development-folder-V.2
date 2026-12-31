@@ -219,10 +219,10 @@ export function renderCreateProjectView(dashboard = {}, state = {}) {
     }).join('')
     : '<div class="section-sub">Проекты ещё не обнаружены.</div>';
 
-  const stepperHtml = `<nav class="df-wiz-stepper" role="tablist" aria-label="Шаги мастера создания проекта">${WIZARD_STEPS.map((st) => {
+  const stepperHtml = `<nav class="df-wiz-stepper" aria-label="Шаги мастера создания проекта">${WIZARD_STEPS.map((st) => {
     const isActive = viewMode === 'wizard' && st.index === activeStep;
     const isDone = st.index < activeStep;
-    return `<button type="button" role="tab" aria-selected="${isActive}" ${isActive ? 'aria-current="step"' : ''} class="df-wiz-step ${isActive ? 'is-active' : (isDone ? 'is-done' : '')}" data-action="cp-set-step" data-step="${st.index}"><span class="df-wiz-step-num">${isDone ? dfIcon('check', { size: 12 }) : esc(st.index)}</span><span class="df-wiz-step-meta"><strong>${esc(st.title)}</strong><span class="section-sub">${esc(st.desc)}</span></span></button>`;
+    return `<button type="button" ${isActive ? 'aria-current="step"' : ''} class="df-wiz-step ${isActive ? 'is-active' : (isDone ? 'is-done' : '')}" data-action="cp-set-step" data-step="${st.index}"><span class="df-wiz-step-num">${isDone ? dfIcon('check', { size: 12 }) : esc(st.index)}</span><span class="df-wiz-step-meta"><strong>${esc(st.title)}</strong><span class="section-sub">${esc(st.desc)}</span></span></button>`;
   }).join('')}</nav>`;
 
   const stepCtx = { cp, folderMode, parentDir, existingDir, displayTitle, name, suggestedSlug, validName, target, ghRaw, ghParsed, initGit, presets, selPreset, selProfiles, tier, risk, nda, productType, wizardMode, fleet, selProv, selModel, selArch, kbOk, rec, interview, preflight, readiness, tree, dry };

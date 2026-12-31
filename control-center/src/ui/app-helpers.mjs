@@ -47,13 +47,30 @@ export function applyDesignSystemAttrs(state, dashboard) {
 export function renderToasts(state) {
   const stack = typeof document !== 'undefined' ? document.getElementById('toast-stack') : null;
   if (!stack) return;
-  const nodes = (state.toasts || []).map((t) => {
+  const toasts = Array.isArray(state.toasts) ? state.toasts : [];
+  const activeIds = new Set(toasts.map((t) => String(t.id)));
+  const existing = [...(stack.children || [])];
+  for (const child of existing) {
+    const cid = child?.dataset?.toastId || child?.getAttribute?.('data-toast-id') || '';
+    if (!activeIds.has(String(cid))) {
+      if (typeof child.remove === 'function') child.remove();
+      else stack.removeChild?.(child);
+    }
+  }
+  const presentIds = new Set(
+    [...(stack.children || [])].map((c) => String(c?.dataset?.toastId || c?.getAttribute?.('data-toast-id') || '')),
+  );
+  for (const t of toasts) {
+    const tid = String(t.id);
+    if (presentIds.has(tid)) continue;
     const el = document.createElement('div');
     el.className = `toast ${t.kind === 'err' ? 'toast-err' : (t.kind === 'warn' ? 'toast-warn' : 'toast-ok')}`;
+    if (el.dataset) el.dataset.toastId = tid;
+    el.setAttribute?.('data-toast-id', tid);
     el.textContent = String(t.message ?? '');
-    return el;
-  });
-  stack.replaceChildren(...nodes);
+    if (typeof stack.appendChild === 'function') stack.appendChild(el);
+    presentIds.add(tid);
+  }
 }
 
 export function pushToast(state, message, kind = 'ok') {
@@ -82,6 +99,7 @@ export function hasOpenFormModal(state) {
   return Boolean(
     state.pricingModal || state.addProviderModal || state.createAiTicketModal || state.newV2TaskModal
     || state.addExtensionModal || state.todoImportModal || state.projectPlanModal
+    || state.artifactModal || state.confirmModal
     || state.dsAdvisorModalOpen || state.dsQuickModalOpen || state.workspaceModalOpen || state.quotaModalProviderId
     || state.backupFolderModalOpen || shouldShowSharedKbGate(state),
   );
@@ -122,32 +140,62 @@ export function openAppModalKey(s) {
 }
 
 export function describeFocusTarget(el) {
-  if (!el || el === document.body) return null;
+  if (!el || (typeof document !== 'undefined' && el === document.body)) return null;
   const id = el.id || '';
+  const tagName = String(el.tagName || '').toUpperCase();
   const action = el.dataset?.action || el.closest?.('[data-action]')?.dataset?.action || '';
+  const name = el.getAttribute?.('name') || '';
+  const ariaLabel = el.getAttribute?.('aria-label') || '';
   const attrs = {};
   if (el.attributes) {
     for (const attr of el.attributes) {
-      if (attr.name?.startsWith('data-') && attr.name !== 'action') attrs[attr.name] = attr.value;
+      if (attr.name?.startsWith('data-') && attr.name !== 'data-action') attrs[attr.name] = attr.value;
     }
   }
-  return (id || action || Object.keys(attrs).length) ? { id, action, attrs } : null;
+  let selectionStart = null;
+  let selectionEnd = null;
+  if (tagName === 'INPUT' || tagName === 'TEXTAREA') {
+    try {
+      if (typeof el.selectionStart === 'number') selectionStart = el.selectionStart;
+      if (typeof el.selectionEnd === 'number') selectionEnd = el.selectionEnd;
+    } catch { /* input type without selection */ }
+  }
+  return (id || action || name || ariaLabel || Object.keys(attrs).length)
+    ? { id, tagName, action, name, ariaLabel, attrs, selectionStart, selectionEnd }
+    : null;
 }
 
 export function resolveFocusTarget(desc) {
-  if (!desc) return null;
+  if (!desc || typeof document === 'undefined') return null;
   if (desc.id) {
     const byId = document.getElementById?.(desc.id);
     if (byId) return byId;
   }
+  const escapeCss = (val) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(val) : String(val).replace(/["\\]/g, '\\$&'));
   if (desc.action) {
-    const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(desc.action) : String(desc.action).replace(/"/g, '\\"');
-    const sel = `[data-action="${escaped}"]`;
+    const sel = `[data-action="${escapeCss(desc.action)}"]`;
     if (typeof document.querySelectorAll !== 'function') return document.querySelector?.(sel) || null;
     const candidates = [...document.querySelectorAll(sel)];
     const attrs = Object.entries(desc.attrs || {});
-    const matched = attrs.length ? candidates.find((el) => attrs.every(([k, v]) => el.getAttribute?.(k) === v)) : null;
-    return matched || candidates[0] || null;
+    const matched = attrs.length
+      ? candidates.find((el) => (!desc.tagName || String(el.tagName || '').toUpperCase() === desc.tagName)
+        && attrs.every(([k, v]) => el.getAttribute?.(k) === v))
+      : null;
+    if (matched) return matched;
+    const tagMatch = desc.tagName
+      ? candidates.find((el) => String(el.tagName || '').toUpperCase() === desc.tagName)
+      : null;
+    return tagMatch || candidates[0] || null;
+  }
+  if (desc.name && typeof document.querySelectorAll === 'function') {
+    const candidates = [...document.querySelectorAll(`[name="${escapeCss(desc.name)}"]`)];
+    const matched = candidates.find((el) => !desc.tagName || String(el.tagName || '').toUpperCase() === desc.tagName);
+    if (matched) return matched;
+  }
+  if (desc.ariaLabel && typeof document.querySelectorAll === 'function') {
+    const candidates = [...document.querySelectorAll(`[aria-label="${escapeCss(desc.ariaLabel)}"]`)];
+    const matched = candidates.find((el) => !desc.tagName || String(el.tagName || '').toUpperCase() === desc.tagName);
+    if (matched) return matched;
   }
   return null;
 }

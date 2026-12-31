@@ -388,6 +388,23 @@ exit `$LASTEXITCODE
         }
     }
     Install-DesktopFixture
+
+    # T-605: Concurrent install.ps1 must fail closed with DESKTOP_INSTALL_MUTEX_TIMEOUT while mutex is held
+    $mutexFullInst = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($app))
+    $mutexHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($mutexFullInst.ToLowerInvariant()))).Substring(0, 24)
+    $mutexName = "Local\DFStudioDesktopInstall_$mutexHash"
+    $heldMutex = [Threading.Mutex]::new($true, $mutexName)
+    $prevMutexTimeout = $env:DF_DESKTOP_INSTALL_MUTEX_TIMEOUT_MS
+    try {
+        $env:DF_DESKTOP_INSTALL_MUTEX_TIMEOUT_MS = '300'
+        Assert-DesktopCommandRejected $installScript $argsInstall 'DESKTOP_INSTALL_MUTEX_TIMEOUT'
+    } finally {
+        if ($null -eq $prevMutexTimeout) { Remove-Item Env:DF_DESKTOP_INSTALL_MUTEX_TIMEOUT_MS -ErrorAction SilentlyContinue }
+        else { $env:DF_DESKTOP_INSTALL_MUTEX_TIMEOUT_MS = $prevMutexTimeout }
+        $heldMutex.ReleaseMutex()
+        $heldMutex.Dispose()
+    }
+    Install-DesktopFixture
     $configPath = Join-Path $app 'desktop-config.json'
     $savedConfig = [IO.File]::ReadAllText($configPath)
     $saved = $savedConfig | ConvertFrom-Json -AsHashtable

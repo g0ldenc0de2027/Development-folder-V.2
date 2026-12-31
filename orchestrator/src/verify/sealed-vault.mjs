@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ArbiterError, withImmediateTx } from '../ledger/db.mjs';
+import { hardenNtfsDaclSync } from '../runtime/ntfs-acl.mjs';
 import { scanWeakTestsAst, verifyRedFirstCheck } from './red-first-and-mutation.mjs';
 
 export const FIVE_ORACLE_STATES = Object.freeze(['PASS', 'FAIL', 'SKIP', 'NOT_COVERED', 'NOT_APPLICABLE']);
@@ -144,6 +145,13 @@ const nextBugStatus = new Map([
   ['FIXED', 'VERIFIED_CLOSED']
 ]);
 
+function normalizeBugId(id) {
+  if (typeof id !== 'string' || !bugIdPattern.test(id)) {
+    throw new ArbiterError('ERR_INVALID_BUG_ID', 422, 'Bug ID must be a UUID.');
+  }
+  return id.toLowerCase();
+}
+
 function readBugSnapshot(file) {
   let json;
   try {
@@ -163,12 +171,13 @@ function readBugSnapshot(file) {
   if (!Array.isArray(records)) throw invalid();
   const bugs = new Map();
   for (const bug of records) {
-    if (typeof bug?.id !== 'string' || !bugIdPattern.test(bug.id) || bugs.has(bug.id)
+    const normId = (typeof bug?.id === 'string' && bugIdPattern.test(bug.id)) ? bug.id.toLowerCase() : '';
+    if (!normId || bugs.has(normId)
       || !VALID_SEVERITIES.has(bug.severity)
       || (!nextBugStatus.has(bug.status) && bug.status !== 'VERIFIED_CLOSED')) {
       throw invalid();
     }
-    bugs.set(bug.id, bug);
+    bugs.set(normId, bug.id === normId ? bug : { ...bug, id: normId });
   }
   return bugs;
 }
@@ -204,6 +213,7 @@ function writeBugSnapshot(file, bugs) {
     } finally {
       fs.closeSync(descriptor);
     }
+    hardenNtfsDaclSync(staging);
     publishBugSnapshot(staging, file);
   } catch (error) {
     try {
@@ -218,9 +228,15 @@ function writeBugSnapshot(file, bugs) {
 export class BugOutbox {
   #bugs = new Map();
   #persistFile = null;
+  #lockTimeoutMs = BUG_OUTBOX_LOCK_TIMEOUT_MS;
+  #lockTableInitialized = false;
 
-  constructor({ persistFile = null } = {}) {
+  constructor({ persistFile = null, lockTimeoutMs = BUG_OUTBOX_LOCK_TIMEOUT_MS } = {}) {
     this.#persistFile = persistFile ? path.resolve(persistFile) : null;
+    const rawTimeout = Number(lockTimeoutMs);
+    this.#lockTimeoutMs = Number.isFinite(rawTimeout)
+      ? Math.max(100, Math.min(60_000, Math.trunc(rawTimeout)))
+      : BUG_OUTBOX_LOCK_TIMEOUT_MS;
     if (this.#persistFile) readBugSnapshot(this.#persistFile);
   }
 
@@ -228,13 +244,18 @@ export class BugOutbox {
     if (!this.#persistFile) return change(this.#bugs);
     fs.mkdirSync(path.dirname(this.#persistFile), { recursive: true });
     // The adjacent SQLite file carries only the writer lock. The JSON remains the backup and read format.
-    const lock = new DatabaseSync(`${this.#persistFile}.lock.sqlite`);
+    const lockFile = `${this.#persistFile}.lock.sqlite`;
+    const lockExisted = fs.existsSync(lockFile);
+    const lock = new DatabaseSync(lockFile);
     try {
       // Persistent snapshots are flushed before publication, so sustained writers can wait several seconds.
-      lock.exec(`PRAGMA busy_timeout = ${BUG_OUTBOX_LOCK_TIMEOUT_MS};`);
-      // Initialize even a legacy zero-byte sidecar before the first snapshot read.
-      // SQLite owns the file lock; the table never stores application data.
-      lock.exec('CREATE TABLE IF NOT EXISTS publication_lock (id INTEGER PRIMARY KEY)');
+      lock.exec(`PRAGMA busy_timeout = ${this.#lockTimeoutMs};`);
+      if (!lockExisted || !this.#lockTableInitialized) {
+        // Initialize even a legacy zero-byte sidecar before the first snapshot read.
+        // SQLite owns the file lock; the table never stores application data.
+        lock.exec('CREATE TABLE IF NOT EXISTS publication_lock (id INTEGER PRIMARY KEY)');
+        this.#lockTableInitialized = true;
+      }
       return withImmediateTx(lock, () => {
         const bugs = readBugSnapshot(this.#persistFile);
         const result = change(bugs);
@@ -247,14 +268,11 @@ export class BugOutbox {
   }
 
   createBug({ id = randomUUID(), severity = 'P2', ...fields } = {}) {
-    if (typeof id !== 'string' || !bugIdPattern.test(id)) {
-      throw new ArbiterError('ERR_INVALID_BUG_ID', 422, 'Bug ID must be a UUID.');
-    }
+    id = normalizeBugId(id);
     const normSeverity = String(severity || '').toUpperCase();
     if (!VALID_SEVERITIES.has(normSeverity)) {
       throw new ArbiterError('ERR_INVALID_BUG_SEVERITY', 422, `Invalid bug severity "${severity}".`);
     }
-    id = id.toLowerCase();
     return this.#mutate((bugs) => {
       if (bugs.has(id)) {
         throw new ArbiterError('ERR_BUG_ALREADY_EXISTS', 409, 'Bug ID already exists.', { id });
@@ -266,21 +284,23 @@ export class BugOutbox {
   }
 
   getBug(id) {
+    if (typeof id !== 'string' || !bugIdPattern.test(id)) return undefined;
     const bugs = this.#persistFile ? readBugSnapshot(this.#persistFile) : this.#bugs;
-    const bug = bugs.get(id);
+    const bug = bugs.get(id.toLowerCase());
     return bug ? { ...bug } : undefined;
   }
 
   transitionBug(id, status, { callerRole, mergeResultSha } = {}) {
+    const normId = (typeof id === 'string' && bugIdPattern.test(id)) ? id.toLowerCase() : id;
     if (status === 'VERIFIED_CLOSED' && (callerRole !== 'verifier'
       || typeof mergeResultSha !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(mergeResultSha)
       || /^0+$/.test(mergeResultSha))) {
       throw new ArbiterError('ERR_BUG_CLOSE_REQUIRES_VERIFIER_AND_MERGE_SHA', 403, 'Closing a bug requires a verifier and a valid merge-result SHA.');
     }
     return this.#mutate((bugs) => {
-      const bug = bugs.get(id);
+      const bug = bugs.get(normId);
       if (!bug || nextBugStatus.get(bug.status) !== status || status === undefined) {
-        throw new ArbiterError('ERR_INVALID_BUG_TRANSITION', 409, 'Bug status must advance by one step.', { id, status });
+        throw new ArbiterError('ERR_INVALID_BUG_TRANSITION', 409, 'Bug status must advance by one step.', { id: normId, status });
       }
       bug.status = status;
       if (status === 'VERIFIED_CLOSED') bug.mergeResultSha = mergeResultSha;

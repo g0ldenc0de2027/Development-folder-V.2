@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { hardenNtfsDaclSync } from './win-safe-io.mjs';
 import { redactSecrets } from './redaction.mjs';
 import { tokenCraftChange } from './token-craft-change.mjs';
 
@@ -144,6 +145,7 @@ export function writeTokenCraftGuardConfig(patch = {}, { configPath = '' } = {})
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = null;
+    hardenNtfsDaclSync(tmp);
     fs.renameSync(tmp, target);
     return { ok: true, source: 'primary', config: { ...next, updatedAtUtc: payload.updatedAtUtc } };
   } catch (err) {

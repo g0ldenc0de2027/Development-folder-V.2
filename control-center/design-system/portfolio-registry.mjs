@@ -11,6 +11,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { hardenNtfsDaclSync } from '../src/core/win-safe-io.mjs';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -246,6 +247,7 @@ export function registerPortfolioFingerprint(dna, registryPath = '') {
       fs.fsyncSync(fd);
       fs.closeSync(fd);
       fd = null;
+      hardenNtfsDaclSync(tmp);
       renameWithRetry(tmp, target);
       return {
         ok: true,

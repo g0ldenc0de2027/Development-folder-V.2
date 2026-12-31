@@ -35,6 +35,18 @@ function readDesktopCsrfMeta(doc = typeof document !== 'undefined' ? document : 
 }
 
 /**
+ * Returns true only for http:// or https:// external URLs.
+ */
+export function isSafeExternalHttpUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || ''));
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Desktop HTTP transport using same-origin HttpOnly session cookie + X-DF-CSRF header.
  * Keeps strict server-side authorization intact without weakening Desktop auth.
  */
@@ -162,9 +174,9 @@ export function createDesktopHttpTransport({ baseUrl = '', fetchImpl = globalThi
     },
 
     async openExternalLink(url) {
+      if (!isSafeExternalHttpUrl(url)) return false;
       try {
-        const parsed = new URL(String(url || ''));
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+        const parsed = new URL(String(url));
         if (typeof window !== 'undefined' && typeof window.open === 'function') {
           window.open(parsed.href, '_blank', 'noopener,noreferrer');
           return true;
@@ -199,8 +211,8 @@ export function createDesktopHttpTransport({ baseUrl = '', fetchImpl = globalThi
 /**
  * IDE MCP App transport backed by @modelcontextprotocol/ext-apps.
  */
-export function createIdeExtAppsTransport() {
-  const app = new App({ name: 'DF Control Center', version: '1.0.0' }, {});
+export function createIdeExtAppsTransport(injectedApp = null) {
+  const app = injectedApp || new App({ name: 'DF Control Center', version: '1.0.0' }, {});
   let connected = false;
   let sessionToken = '';
   const listeners = {
@@ -279,9 +291,10 @@ export function createIdeExtAppsTransport() {
     },
 
     async openExternalLink(url) {
+      if (!isSafeExternalHttpUrl(url)) return false;
       const caps = app.getHostCapabilities() || {};
       if (!caps.openLinks) return false;
-      await app.openLink({ url });
+      await app.openLink({ url: new URL(String(url)).href });
       return true;
     },
 

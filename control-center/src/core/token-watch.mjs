@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { hardenNtfsDaclSync } from './win-safe-io.mjs';
 import { discoverAntigravityCatalog } from './adapters/primary-providers.mjs';
 import { readCodexLocalQuotaSnapshot } from './usage-receipts.mjs';
 
@@ -169,6 +170,7 @@ export function writeTokenWatchConfig(patch = {}, opts = {}) {
   try {
     fs.writeFileSync(tmp, payload, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
     createdTmp = true;
+    hardenNtfsDaclSync(tmp);
     fs.renameSync(tmp, target);
     createdTmp = false;
   } finally {

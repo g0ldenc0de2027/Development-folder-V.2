@@ -20,6 +20,7 @@ export function claimPublicationFence(fencePath, ownerTag = 'worker') {
     const fd = fsSync.openSync(target, 'wx', 0o600);
     fsSync.writeFileSync(fd, JSON.stringify({ owner: String(ownerTag), pid: process.pid, at: new Date().toISOString() }), 'utf8');
     fsSync.closeSync(fd);
+    hardenNtfsDaclSync(target);
     return { claimed: true, fencePath: target, reason: null };
   } catch (err) {
     if (err && err.code === 'EEXIST') {
@@ -31,6 +32,7 @@ export function claimPublicationFence(fencePath, ownerTag = 'worker') {
 
 export { extractDiagramGraphEdges };
 import { createWalValve } from './sqlite-wal-valve.mjs';
+import { hardenNtfsDaclSync } from './win-safe-io.mjs';
 import { inspectGitWorktreeState } from './worktree-guard.mjs';
 
 const SKIP_DIRS = new Set(['.git', '.worktrees', '.index', 'node_modules', 'dist', 'build', '.venv', '__pycache__', '.mimosa', '.mimocode']);

@@ -301,10 +301,15 @@ test('T-581 (ECO-4A): i18n/RTL line-height, bidi isolate, forced-colors, and L0.
   assert.ok(rtlWarn.warnings.some((w) => w.id === 'VG2-FORCED-COLORS'));
 
   const agg = aggregateVisualGateV2Report({ widthReports: [rtlWarn] });
-  assert.equal(agg.layers.L0_tokens, 'measured_via_ds_audit');
+  assert.equal(agg.layers.L0_tokens, 'not_measured');
   assert.equal(agg.layers.L1_geometry, 'pass');
   assert.equal(agg.layers.L2_hierarchy_a11y, 'warn');
   assert.equal(agg.layers.L3_blind_review, 'pending_blind_review');
+
+  const aggPass = aggregateVisualGateV2Report({ widthReports: [rtlWarn], tokenAudit: { executed: true, score: 10, blockerCount: 0, findingCount: 0 } });
+  assert.equal(aggPass.layers.L0_tokens, 'pass');
+  const aggFail = aggregateVisualGateV2Report({ widthReports: [rtlWarn], tokenAudit: { executed: true, score: 4, blockerCount: 1, findingCount: 2 } });
+  assert.equal(aggFail.layers.L0_tokens, 'fail');
 
   const emptyAgg = aggregateVisualGateV2Report({ widthReports: [] });
   assert.equal(emptyAgg.layers.L0_tokens, 'not_measured');

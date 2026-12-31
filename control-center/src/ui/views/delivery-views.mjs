@@ -111,7 +111,7 @@ function renderKanbanBoard(tickets) {
               <span class="pill">${items.length}</span>
             </div>
             ${items.map((t) => `
-              <div class="kanban-card" data-action="inspect-ticket" data-ticket="${esc(t.id)}">
+              <button type="button" class="kanban-card" data-action="inspect-ticket" data-ticket="${esc(t.id)}">
                 <div class="inline-actions u-between">
                   <span class="mono u-bold u-fs-sm">${esc(t.id)}</span>
                   <span class="pill">${esc(t.priority)} · ${esc(t.repo || 'V2')}</span>
@@ -121,7 +121,7 @@ function renderKanbanBoard(tickets) {
                   ${renderStatusPill(t.status)}
                   <span class="section-sub mono">${esc(t.assignedAgent)}</span>
                 </div>
-              </div>`).join('')}
+              </button>`).join('')}
             ${items.length === 0 ? '<div class="section-sub u-py-2">Пусто</div>' : ''}
           </div>`;
       }).join('')}

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ArbiterError, withImmediateTx } from '../ledger/db.mjs';
+import { hardenNtfsDaclSync } from '../runtime/ntfs-acl.mjs';
 
 const GENESIS_HASH = '0'.repeat(64);
 const EMPTY_MARK = { count: 0, headHash: GENESIS_HASH };
@@ -36,6 +37,7 @@ function writeJsonAtomically(file, value) {
     } finally {
       fs.closeSync(fd);
     }
+    hardenNtfsDaclSync(stage);
     fs.renameSync(stage, file);
   } catch (error) {
     try {
@@ -48,12 +50,16 @@ function writeJsonAtomically(file, value) {
 }
 
 function mutateAuditFile(file, flags, change) {
+  const existed = fs.existsSync(file);
   const fd = fs.openSync(file, flags, 0o600);
   try {
     change(fd);
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
+  }
+  if (!existed) {
+    hardenNtfsDaclSync(file);
   }
 }
 

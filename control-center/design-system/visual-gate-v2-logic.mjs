@@ -153,8 +153,11 @@ export function scoreDomGeometrySnapshot(snapshot = {}, { viewport = { width: 14
   const clientWidth = Math.max(1, Number(snapshot?.clientWidth ?? width));
   const isMobile = width <= 480;
   const smallTargets = Math.max(0, Number(snapshot?.smallTapTargetCount ?? 0));
-  const focusReached = snapshot?.focusReached !== false;
-  const focusVisible = snapshot?.focusVisible !== false;
+  const hasFocusReached = typeof snapshot?.focusReached === 'boolean';
+  const hasFocusVisible = typeof snapshot?.focusVisible === 'boolean';
+  const focusMeasured = hasFocusReached || hasFocusVisible;
+  const focusReached = hasFocusReached ? snapshot.focusReached : null;
+  const focusVisible = hasFocusVisible ? snapshot.focusVisible : null;
   const brokenImages = Math.max(0, Number(snapshot?.brokenImages ?? 0));
 
   const blockers = [];
@@ -170,8 +173,13 @@ export function scoreDomGeometrySnapshot(snapshot = {}, { viewport = { width: 14
       warnings.push({ id: 'VG2-DESKTOP-TAP', message: `Мелкие интерактивные цели (<24px) на ${width}px: ${smallTargets} шт.` });
     }
   }
-  if (!focusReached || !focusVisible) {
-    blockers.push({ id: 'VG2-FOCUS', message: `На ${width}px фокус с клавиатуры ${!focusReached ? 'не достижим' : 'не видим'}.` });
+  let focusStatus = 'PASS';
+  if (!focusMeasured) {
+    focusStatus = 'NOT_COVERED';
+    warnings.push({ id: 'VG2-FOCUS-NOT-MEASURED', message: `На ${width}px клавиатурный фокус не измерялся (NOT_COVERED).` });
+  } else if (focusReached === false || focusVisible === false) {
+    focusStatus = 'FAIL';
+    blockers.push({ id: 'VG2-FOCUS', message: `На ${width}px фокус с клавиатуры ${focusReached === false ? 'не достижим' : 'не видим'}.` });
   }
   if (brokenImages > 0) {
     blockers.push({ id: 'VG2-BROKEN-IMG', message: `На ${width}px битых изображений: ${brokenImages} шт.` });
@@ -226,6 +234,7 @@ export function scoreDomGeometrySnapshot(snapshot = {}, { viewport = { width: 14
     pass: blockers.length === 0,
     blockers,
     warnings,
+    focusStatus,
     quarterHierarchy,
     heroReview,
     i18nA11y: {
@@ -400,6 +409,7 @@ export function aggregateVisualGateV2Report({
   browserInfo = { found: false, name: 'none' },
   widthReports = [],
   screenshots = [],
+  tokenAudit = null,
 } = {}) {
   const reports = Array.isArray(widthReports) ? widthReports : [];
   const allBlockers = [];
@@ -426,9 +436,20 @@ export function aggregateVisualGateV2Report({
   const hasReports = reports.length > 0;
   const hasGeometryBlocker = reports.some((r) => (r.blockers || []).some((b) => ['VG2-OVERFLOW', 'VG2-MOBILE-TAP', 'VG2-BROKEN-IMG'].includes(b.id)));
   const hasHierarchyA11yBlocker = reports.some((r) => (r.blockers || []).some((b) => ['VG2-QTR-FLAT', 'VG2-QTR-LOW-HERO', 'VG2-HERO-NO-H1', 'VG2-HERO-MULTI-CTA', 'VG2-PLACEHOLDER', 'VG2-FOCUS', 'VG2-I18N-LINE-HEIGHT'].includes(b.id)));
-  const hasHierarchyA11yWarning = reports.some((r) => (r.warnings || []).some((w) => ['VG2-QTR-CLUTTER', 'VG2-HERO-LONG-H1', 'VG2-BLUR-BLOB', 'VG2-FONT-SOUP', 'VG2-RTL-BDI', 'VG2-FORCED-COLORS'].includes(w.id)));
+  const hasHierarchyA11yWarning = reports.some((r) => (r.warnings || []).some((w) => ['VG2-QTR-CLUTTER', 'VG2-HERO-LONG-H1', 'VG2-BLUR-BLOB', 'VG2-FONT-SOUP', 'VG2-RTL-BDI', 'VG2-FORCED-COLORS', 'VG2-FOCUS-NOT-MEASURED'].includes(w.id)));
+  const normalizedTokenAudit = tokenAudit && tokenAudit.executed === true
+    ? {
+        executed: true,
+        score: typeof tokenAudit.score === 'number' ? tokenAudit.score : null,
+        blockerCount: Math.max(0, Number(tokenAudit.blockerCount) || 0),
+        findingCount: Math.max(0, Number(tokenAudit.findingCount) || 0),
+      }
+    : { executed: false };
+  const l0Status = normalizedTokenAudit.executed
+    ? (normalizedTokenAudit.blockerCount > 0 ? 'fail' : (normalizedTokenAudit.findingCount > 0 ? 'warn' : 'pass'))
+    : 'not_measured';
   const layers = {
-    L0_tokens: hasReports ? 'measured_via_ds_audit' : 'not_measured',
+    L0_tokens: l0Status,
     L1_geometry: !hasReports ? 'not_measured' : (hasGeometryBlocker ? 'fail' : 'pass'),
     L2_hierarchy_a11y: !hasReports ? 'not_measured' : (hasHierarchyA11yBlocker ? 'fail' : (hasHierarchyA11yWarning ? 'warn' : 'pass')),
     L3_blind_review: 'pending_blind_review',
@@ -453,6 +474,7 @@ export function aggregateVisualGateV2Report({
     quarterHierarchy,
     craftChecklist,
     layers,
+    tokenAudit: normalizedTokenAudit,
     widthReports: reports,
     screenshots,
   };

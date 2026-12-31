@@ -33,7 +33,6 @@ import {
   describeFocusTarget,
   focusFirstInAppModal,
   getViewerPort as resolveViewerPort,
-  hasOpenFormModal as hasAnyOpenFormModal,
   hasOpenModal as hasAnyOpenModal,
   isUserEditingInput,
   mountTrustedHtml,
@@ -203,10 +202,6 @@ function addToast(message, kind = 'ok') {
   return pushToast(state, message, kind);
 }
 
-function hasOpenFormModal() {
-  return Boolean(state.backupFolderModalOpen || hasAnyOpenFormModal(state));
-}
-
 function hasOpenModal() {
   return Boolean(state.backupFolderModalOpen || hasAnyOpenModal(state));
 }
@@ -350,7 +345,7 @@ async function refreshDashboard(skipPrFetch = true, { background = false, forceF
       if (refreshInFlight === run) refreshInFlight = null;
       if (seq === refreshSeq) {
         state.loading = false;
-        if (background && (isUserEditingInput() || hasOpenFormModal())) {
+        if (background && (isUserEditingInput() || hasOpenModal())) {
           state.pendingBackgroundRender = true;
         } else {
           state.pendingBackgroundRender = false;
@@ -379,8 +374,11 @@ function render() {
   }
   const nextModalId = openAppModalKey(state);
   const prevModalId = activeAppModalId;
+  const prevActiveEl = typeof document !== 'undefined' ? document.activeElement : null;
+  const prevFocusInRoot = Boolean(prevActiveEl && prevActiveEl !== document.body && root.contains?.(prevActiveEl));
+  const prevFocusDesc = prevFocusInRoot ? describeFocusTarget(prevActiveEl) : null;
   if (nextModalId && !prevModalId) {
-    const opener = describeFocusTarget(document.activeElement);
+    const opener = describeFocusTarget(prevActiveEl);
     if (opener) appModalReturnFocus = opener;
   }
 
@@ -552,6 +550,11 @@ function render() {
     if (hasOverlayOpen) bgShell.setAttribute?.('inert', '');
     else bgShell.removeAttribute?.('inert');
   }
+  const bgDrawers = root.querySelectorAll?.('.backdrop[data-action="close-drawer-backdrop"], .backdrop[data-action="close-signals-drawer"]') || [];
+  for (const drawerBackdrop of bgDrawers) {
+    if (hasOverlayOpen) drawerBackdrop.setAttribute?.('inert', '');
+    else drawerBackdrop.removeAttribute?.('inert');
+  }
   const syncTopH = () => { const h = document.querySelector?.('.cc-top-chrome')?.offsetHeight; if (h) document.documentElement?.style?.setProperty?.('--cc-top-chrome-h', `${h}px`); };
   syncTopH();
   if (!window.__dfChromeResizeBound) { window.__dfChromeResizeBound = true; window.addEventListener?.('resize', syncTopH, { passive: true }); }
@@ -600,6 +603,18 @@ function render() {
     const target = resolveFocusTarget(appModalReturnFocus);
     appModalReturnFocus = null;
     if (typeof target?.focus === 'function') target.focus();
+  } else if (!state.cmdPaletteOpen && prevFocusDesc) {
+    const curActive = typeof document !== 'undefined' ? document.activeElement : null;
+    const lostFocus = !curActive || curActive === document.body || !root.contains?.(curActive);
+    if (lostFocus) {
+      const target = resolveFocusTarget(prevFocusDesc);
+      if (typeof target?.focus === 'function') {
+        try { target.focus({ preventScroll: true }); } catch { target.focus(); }
+        if (prevFocusDesc.selectionStart !== null && typeof target.setSelectionRange === 'function') {
+          try { target.setSelectionRange(prevFocusDesc.selectionStart, prevFocusDesc.selectionEnd ?? prevFocusDesc.selectionStart); } catch {}
+        }
+      }
+    }
   }
 }
 
@@ -776,15 +791,37 @@ document.addEventListener('keydown', (ev) => {
   const isKeyQ = ev.code === 'KeyQ' || key === 'q';
   const isKeyZ = ev.code === 'KeyZ' || key === 'z';
 
-  if (ev.target?.getAttribute?.('role') === 'tab' && ev.target?.dataset?.action === 'set-operator-screen' && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
-    ev.preventDefault();
-    const ids = OPERATOR_SCREENS.map((s) => s.id);
-    const curIdx = Math.max(0, ids.indexOf(state.operatorScreen));
-    const nextIdx = ev.key === 'ArrowRight' ? (curIdx + 1) % ids.length : (curIdx - 1 + ids.length) % ids.length;
-    state.operatorScreen = ids[nextIdx];
-    render();
-    document.getElementById(`op-tab-${ids[nextIdx]}`)?.focus?.();
-    return;
+  if (ev.target?.getAttribute?.('role') === 'tab' && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) {
+    if (ev.target?.dataset?.action === 'set-operator-screen' && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
+      ev.preventDefault();
+      const ids = OPERATOR_SCREENS.map((s) => s.id);
+      const curIdx = Math.max(0, ids.indexOf(state.operatorScreen));
+      const nextIdx = ev.key === 'ArrowRight' ? (curIdx + 1) % ids.length : (curIdx - 1 + ids.length) % ids.length;
+      state.operatorScreen = ids[nextIdx];
+      render();
+      document.getElementById(`op-tab-${ids[nextIdx]}`)?.focus?.();
+      return;
+    }
+    const tablist = ev.target.closest?.('[role="tablist"]');
+    if (tablist) {
+      const tabs = [...tablist.querySelectorAll('[role="tab"]:not([disabled])')];
+      const curIdx = tabs.indexOf(ev.target);
+      if (curIdx >= 0 && tabs.length > 1) {
+        ev.preventDefault();
+        let nextIdx = curIdx;
+        if (ev.key === 'ArrowRight') nextIdx = (curIdx + 1) % tabs.length;
+        else if (ev.key === 'ArrowLeft') nextIdx = (curIdx - 1 + tabs.length) % tabs.length;
+        else if (ev.key === 'Home') nextIdx = 0;
+        else if (ev.key === 'End') nextIdx = tabs.length - 1;
+        tabs.forEach((tb, idx) => tb.setAttribute?.('tabindex', idx === nextIdx ? '0' : '-1'));
+        const nextTab = tabs[nextIdx];
+        const nextDesc = describeFocusTarget(nextTab);
+        nextTab.click?.();
+        const refreshed = resolveFocusTarget(nextDesc);
+        (refreshed || nextTab)?.focus?.();
+        return;
+      }
+    }
   }
 
   if ((ev.ctrlKey || ev.metaKey) && isKeyK) {
@@ -1058,7 +1095,7 @@ async function boot() {
     if (state.autoRefresh) {
       if (activeCount > 0) {
         refreshDashboard(true, { background: true });
-      } else if (document.visibilityState === 'visible' && !isUserEditingInput() && !hasOpenFormModal()) {
+      } else if (document.visibilityState === 'visible' && !isUserEditingInput() && !hasOpenModal()) {
         idleRefreshTicks += 1;
         if (idleRefreshTicks >= 6) {
           refreshDashboard(true, { background: true });
@@ -1105,7 +1142,7 @@ async function boot() {
   });
   document.addEventListener('focusout', () => {
     setTimeout(() => {
-      if (state.pendingBackgroundRender && !isUserEditingInput() && !hasOpenFormModal()) {
+      if (state.pendingBackgroundRender && !isUserEditingInput() && !hasOpenModal()) {
         state.pendingBackgroundRender = false;
         render();
       }
