@@ -10,6 +10,7 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot 'lib/GitIdentity.psm1') -Force
 
 if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
     $RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -206,13 +207,19 @@ if ($null -eq $preflightProp -or $preflightProp.Value -isnot [pscustomobject]) {
         if ($null -eq $gitExe) {
             $errors.Add('PREFLIGHT_REPO_COMMITS_GIT_UNAVAILABLE')
         } else {
-            $shallowOut = (& $gitExe.Source -C $RepoRoot rev-parse --is-shallow-repository 2>$null | Out-String).Trim()
-            if ($LASTEXITCODE -ne 0 -or $shallowOut -notin @('true', 'false')) {
+            $shallowResult = $null
+            try { $shallowResult = Invoke-CleanGit -RepositoryRoot $RepoRoot -Arguments @('rev-parse', '--is-shallow-repository') }
+            catch { }
+            $shallowOut = if ($null -ne $shallowResult) { ([string]$shallowResult.StdOut).Trim() } else { '' }
+            if ($null -eq $shallowResult -or $shallowResult.ExitCode -ne 0 -or $shallowOut -notin @('true', 'false')) {
                 $errors.Add('PREFLIGHT_REPO_COMMITS_SHALLOW_CHECK_FAILED')
             } elseif ($shallowOut -ceq 'false') {
-                $actualCommitsRaw = (& $gitExe.Source -C $RepoRoot rev-list --count HEAD 2>$null | Out-String).Trim()
+                $countResult = $null
+                try { $countResult = Invoke-CleanGit -RepositoryRoot $RepoRoot -Arguments @('rev-list', '--count', 'HEAD') }
+                catch { }
+                $actualCommitsRaw = if ($null -ne $countResult) { ([string]$countResult.StdOut).Trim() } else { '' }
                 $actualCommits = 0L
-                if ($LASTEXITCODE -ne 0 -or -not [long]::TryParse($actualCommitsRaw, [ref]$actualCommits) -or $actualCommits -lt 0) {
+                if ($null -eq $countResult -or $countResult.ExitCode -ne 0 -or -not [long]::TryParse($actualCommitsRaw, [ref]$actualCommits) -or $actualCommits -lt 0) {
                     $errors.Add('PREFLIGHT_REPO_COMMITS_COUNT_FAILED')
                 } else {
                     $recordedCommits = [long]$recordedCommitsProp.Value
