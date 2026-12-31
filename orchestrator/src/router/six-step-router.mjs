@@ -74,11 +74,18 @@ export function routeTaskAcrossFleet(candidates = [], task = {}) {
   const privateEnough = filter(available, candidate =>
     passesPrivacyFirewall(candidate, vector.dataClass), 'privacy');
 
-  // 3. Capabilities and vendor exclusions.
+  // 3. Capabilities, context window, and vendor exclusions.
   const required = Array.isArray(task.requiredCapabilities) ? task.requiredCapabilities : [];
   const excluded = new Set(Array.isArray(task.excludeVendors) ? task.excludeVendors : []);
-  const eligible = filter(privateEnough, candidate => !excluded.has(candidate.vendor)
+  const capable = filter(privateEnough, candidate => !excluded.has(candidate.vendor)
     && required.every(capability => (candidate.capabilities ?? []).includes(capability)), 'capabilities-or-vendor');
+  const eligible = filter(capable, candidate => {
+    const ctxWin = Number(candidate.contextWindow);
+    if (vector.estimatedTokens > 0 && Number.isFinite(ctxWin) && ctxWin > 0 && ctxWin < vector.estimatedTokens) {
+      return false;
+    }
+    return true;
+  }, 'context-window');
 
   // 4. Give prepaid and local routes priority for PUBLIC and INTERNAL tasks.
   const preferPrepaid = vector.dataClass === 'PUBLIC' || vector.dataClass === 'INTERNAL';
@@ -87,15 +94,40 @@ export function routeTaskAcrossFleet(candidates = [], task = {}) {
     tierPriority: Number(preferPrepaid && (candidate.tier === 'local' || candidate.tier === 'subscription'))
   }));
 
-  // 5. Score each eligible candidate.
-  const scored = prioritized.map(({ candidate, tierPriority }) => ({
-    candidate: { ...candidate, chiefScore: computeChiefScore(candidate) },
-    tierPriority
-  }));
+  // 5. Score each eligible candidate including complexityBucket fit when effortLevel is declared.
+  const computeComplexityFitBonus = (candidate, bucket) => {
+    const effort = String(candidate.effortLevel || candidate.complexityFit || '').trim().toLowerCase();
+    if (!effort) return 0;
+    if (bucket === 'L') {
+      if (effort === 'high' || effort === 'xhigh' || effort === 'max') return 4;
+      if (effort === 'low' || effort === 'flash') return -2;
+      return 0;
+    }
+    if (bucket === 'M') {
+      if (effort === 'medium' || effort === 'high') return 2;
+      return 0;
+    }
+    if (bucket === 'S') {
+      if (effort === 'low' || effort === 'medium' || effort === 'default') return 3;
+      if (effort === 'xhigh' || effort === 'max') return -2;
+      return 0;
+    }
+    return 0;
+  };
+  const scored = prioritized.map(({ candidate, tierPriority }) => {
+    const chiefScore = computeChiefScore(candidate);
+    const complexityFitBonus = computeComplexityFitBonus(candidate, vector.complexityBucket);
+    const effectiveScore = Number((chiefScore + complexityFitBonus).toFixed(2));
+    return {
+      candidate: { ...candidate, chiefScore, complexityFitBonus, effectiveScore },
+      tierPriority
+    };
+  });
 
   // 6. Stable sort preserves fleet order for exact ties.
   const ranked = scored.sort((left, right) =>
     right.tierPriority - left.tierPriority
+      || right.candidate.effectiveScore - left.candidate.effectiveScore
       || right.candidate.chiefScore - left.candidate.chiefScore
       || (right.candidate.localScore ?? 0) - (left.candidate.localScore ?? 0)
   ).map(({ candidate }) => candidate);

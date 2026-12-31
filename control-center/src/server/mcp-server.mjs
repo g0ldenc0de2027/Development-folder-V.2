@@ -15,7 +15,7 @@ import { buildTokenWatchSummaryLine, collectTokenWatchSnapshot, readTokenWatchCo
 import { redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
 import { attachProcessTeardown, startLivenessWatchdog, startPpidWatchdog } from '../core/mcp-hygiene.mjs';
 import { validateToolArgs } from '../modules/registry.mjs';
-import { getToolConfirmedActions, resolveToolAuthClass } from '../core/tool-auth-policy.mjs';
+import { isToolDestructiveByPolicy, resolveToolAuthClass } from '../core/tool-auth-policy.mjs';
 import { createRetainedEvidenceStore, paginateToolsCatalog } from '../core/mcp-economy.mjs';
 import { createControlCenterContext } from './engine-factory.mjs';
 
@@ -91,10 +91,13 @@ function buildCompactStatusText(dashboard) {
   const tcLine = tc.available && tc.runs > 0 && change.deltaTokens !== null
     ? `Token Craft: ${tc.rawTokens.toLocaleString('en-US')} -> ${tc.compactTokens.toLocaleString('en-US')} tok (${tokenCraftPercent(change, '-')}, delta ${change.deltaTokens.toLocaleString('en-US', { signDisplay: 'exceptZero' })}, ${tc.runs} runs; local estimate)`
     : tc.available && tc.runs === 0 ? 'Token Craft: 0 runs'
-      : tc.sourceState ? 'Token Craft: data unavailable' : null;
+      : tc.sourceState === 'not_installed' ? 'Token Craft: not installed (optional)'
+        : tc.sourceState === 'missing' ? 'Token Craft: not initialized'
+          : tc.sourceState ? 'Token Craft: data unavailable' : null;
   const ac = usage.autoCalibrate || {};
+  const acDegraded = ac.sourceState === 'degraded' ? ' [degraded: immutable snapshot]' : '';
   const acLine = ac.available && ac.totalInstincts > 0
-    ? `Auto-Calibrate: ${ac.totalInstincts} instincts (ACTIVE=${ac.stages?.ACTIVE || 0}, prevented=${ac.totalPrevented}, rate=${ac.preventionRatePct}%, tripped=${ac.trippedBreakersCount})`
+    ? `Auto-Calibrate: ${ac.totalInstincts} instincts (ACTIVE=${ac.stages?.ACTIVE || 0}, prevented=${ac.totalPrevented}, rate=${ac.preventionRatePct}%, tripped=${ac.trippedBreakersCount})${acDegraded}`
     : null;
 
   return [
@@ -281,7 +284,6 @@ export function createControlCenterMcpServer(ctx) {
       idempotentHint: true,
       openWorldHint: false,
     });
-    const DESTRUCTIVE_TOOL_RE = /(?:delete|remove|stop|clear|drain|upgrade|rebuild|emergency|promote_to_shared_kb|approve)/i;
     const OPEN_WORLD_TOOL_RE = /(?:refresh_prs|pr_action|probe_fleet|mimo_desktop|github|external|fetch|radar)/i;
     const buildAnnotations = (toolName) => {
       const policy = typeof ctx.registry.getToolAuthPolicy === 'function'
@@ -291,9 +293,7 @@ export function createControlCenterMcpServer(ctx) {
       const isReadOnly = authClass === 'public-read' || authClass === 'authenticated-read';
       const isOpenWorld = OPEN_WORLD_TOOL_RE.test(toolName);
       if (isReadOnly) return { ...READ_ONLY_ANNOTATIONS, openWorldHint: isOpenWorld };
-      const confirmedActions = getToolConfirmedActions(toolName);
-      const hasDestructiveAction = confirmedActions.some((a) => DESTRUCTIVE_TOOL_RE.test(a));
-      const isDestructive = authClass === 'confirmed-write' || DESTRUCTIVE_TOOL_RE.test(toolName) || hasDestructiveAction;
+      const isDestructive = isToolDestructiveByPolicy(toolName, policy);
       return {
         readOnlyHint: false,
         destructiveHint: isDestructive,
@@ -471,27 +471,18 @@ export function createControlCenterMcpServer(ctx) {
           skipExternalPrFetch: cleanArgs?.includeExternalPrs !== true,
           forceRefresh: cleanArgs?.forceRefresh === true,
         });
-        const mc = dashboard.summaries?.['mission-control'];
-        const safeMc = mc?.projectViewer?.url
-          ? {
-              ...mc,
-              projectViewer: {
-                ...mc.projectViewer,
-                url: undefined,
-                urlAvailable: true,
-              },
-            }
-          : mc;
+        const safeDashboard = redactDashboardForModel(dashboard);
+        const safeMc = safeDashboard.summaries?.['mission-control'];
         return {
-          content: [{ type: 'text', text: buildCompactStatusText(dashboard) }],
+          content: [{ type: 'text', text: buildCompactStatusText(safeDashboard) }],
           structuredContent: {
-            generatedAtUtc: dashboard.generatedAtUtc,
-            alerts: dashboard.alerts,
+            generatedAtUtc: safeDashboard.generatedAtUtc,
+            alerts: safeDashboard.alerts,
             missionControl: safeMc,
-            usageTotals: dashboard.summaries['usage-economics']?.totals,
-            tokenCraft: dashboard.summaries['usage-economics']?.tokenCraft || null,
-            autoCalibrate: dashboard.summaries['usage-economics']?.autoCalibrate || null,
-            prGate: dashboard.summaries['pr-release-gate'],
+            usageTotals: safeDashboard.summaries['usage-economics']?.totals,
+            tokenCraft: safeDashboard.summaries['usage-economics']?.tokenCraft || null,
+            autoCalibrate: safeDashboard.summaries['usage-economics']?.autoCalibrate || null,
+            prGate: safeDashboard.summaries['pr-release-gate'],
           },
         };
       }

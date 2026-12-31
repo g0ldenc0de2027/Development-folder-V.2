@@ -6,6 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { ArbiterError, computeCardHash, sha256Hex } from '../src/ledger/db.mjs';
+import { SCHEMA_VERSION } from '../src/ledger/schema.mjs';
 import { releaseReservationNoEffectInTx, settleReservationInTx } from '../src/ledger/budget-tx.mjs';
 import { consumePermitInTx } from '../src/ledger/permits.mjs';
 import { ArbiterLedger } from '../src/ledger/state-machine.mjs';
@@ -78,7 +79,7 @@ test('T-276 #1: Safe v1 -> v2 migration preserves rows, CHECK constraints, telem
   // Opening with v2 ArbiterLedger migrates cleanly and idempotently
   const ledger = new ArbiterLedger(dbPath);
   try {
-    assert.equal(ledger.pragmas.schemaVersion, 2);
+    assert.equal(ledger.pragmas.schemaVersion, SCHEMA_VERSION);
     assert.equal(ledger.verifyChain().valid, true);
 
     const legacyRun = ledger.getRun('run-leg');
@@ -104,7 +105,7 @@ test('T-276 #1: Safe v1 -> v2 migration preserves rows, CHECK constraints, telem
   // Re-opening a second time is strictly idempotent
   const ledger2 = new ArbiterLedger(dbPath);
   try {
-    assert.equal(ledger2.pragmas.schemaVersion, 2);
+    assert.equal(ledger2.pragmas.schemaVersion, SCHEMA_VERSION);
     assert.equal(ledger2.getRun('run-leg').state, 'PAUSED');
     assert.equal(ledger2.verifyChain().valid, true);
   } finally {

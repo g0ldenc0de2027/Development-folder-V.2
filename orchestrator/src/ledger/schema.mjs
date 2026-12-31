@@ -2,7 +2,7 @@
  * ARBITER Core Ledger schema definitions and deterministic task state machine tables.
  */
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const TASK_STATES = Object.freeze([
   'QUEUED',
@@ -243,7 +243,7 @@ CREATE TABLE IF NOT EXISTS model_telemetry_stats (
     domain_scores_json   TEXT NOT NULL DEFAULT '{}',
     last_run_utc         TEXT,
     updated_at_utc       TEXT NOT NULL,
-    PRIMARY KEY (provider_id, model_id, channel)
+    PRIMARY KEY (provider_id, model_id, channel, effort_level)
 );
 
 CREATE TABLE IF NOT EXISTS reviews (

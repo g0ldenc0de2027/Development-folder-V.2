@@ -7,6 +7,16 @@ import zlib from 'node:zlib';
 import { createExtraTelemetryCollectors } from './telemetry-providers-extra.mjs';
 import { createIdeTelemetryCollectors } from './telemetry-providers-ide.mjs';
 import { buildHourlySeries24, extractAdapterAccountName } from './multi-account-telemetry.mjs';
+import {
+  addUsageToWindows,
+  createWindowedStats,
+  estimateCacheSavingsUsd,
+  estimateCostUsd,
+  finalizeWindowed,
+  resolvePricingRate,
+} from './telemetry-pricing.mjs';
+
+export { estimateCacheSavingsUsd, estimateCostUsd, resolvePricingRate };
 
 let _sqliteDatabaseSyncPromise = null;
 async function getSqliteDatabaseSync() {
@@ -60,173 +70,8 @@ async function readJsonlLinesStreaming(filePath, onLine) {
   }
 }
 
-function createEmptyBucket() {
-  return {
-    inputTokens: 0,
-    uncachedInputTokens: 0,
-    cachedInputTokens: 0,
-    cacheWriteTokens: 0,
-    outputTokens: 0,
-    reasoningOutputTokens: 0,
-    totalTokens: 0,
-    sessions: 0,
-    recordedCostUsd: 0,
-    estimatedApiCostUsd: 0,
-    cacheSavingsUsd: 0,
-    cacheHitPercent: 0,
-  };
-}
-
-function createWindowedStats() {
-  return {
-    lastHour: createEmptyBucket(),
-    today: createEmptyBucket(),
-    week: createEmptyBucket(),
-    month: createEmptyBucket(),
-    allTime: createEmptyBucket(),
-  };
-}
-
-function finalizeBucket(b) {
-  const promptDenom = b.uncachedInputTokens + b.cachedInputTokens + b.cacheWriteTokens;
-  b.cacheHitPercent = promptDenom > 0 ? Math.round((b.cachedInputTokens / promptDenom) * 1000) / 10 : 0;
-  b.recordedCostUsd = Math.round(b.recordedCostUsd * 10000) / 10000;
-  b.estimatedApiCostUsd = Math.round(b.estimatedApiCostUsd * 10000) / 10000;
-  b.cacheSavingsUsd = Math.round((b.cacheSavingsUsd || 0) * 10000) / 10000;
-  return b;
-}
-
-function finalizeWindowed(w) {
-  finalizeBucket(w.lastHour);
-  finalizeBucket(w.today);
-  finalizeBucket(w.week);
-  finalizeBucket(w.month);
-  finalizeBucket(w.allTime);
-  return w;
-}
-
-function normalizeModelPricingAlias(pid, rawMid) {
-  const s = String(rawMid || '').trim();
-  const agMatch = pid === 'antigravity' ? /^(?:gemini\s+(neon|carbon|hydrogen|helium)|orchestrator)\b/i.exec(s) : null;
-  return agMatch ? (agMatch[1] ? `gemini-4-${agMatch[1].toLowerCase()}` : 'orchestrator') : s;
-}
-
-export function resolvePricingRate({ providerId, modelId, pricingCatalog, customPricing = {} }) {
-  const pid = String(providerId || '').toLowerCase();
-  const mid = String(modelId || 'default').trim() || 'default';
-  const normalizedMid = normalizeModelPricingAlias(pid, mid);
-  const rates = pricingCatalog?.rates || {};
-  const exactCustomKey = `${pid}:${mid}`;
-  if (customPricing[exactCustomKey]) return { ...customPricing[exactCustomKey], key: exactCustomKey, rateSource: 'custom_override' };
-  if (customPricing[mid]) return { ...customPricing[mid], key: mid, rateSource: 'custom_override' };
-  const normalizedKey = `${pid}:${normalizedMid}`;
-  const catalogHit = rates[exactCustomKey]
-    ? [exactCustomKey, rates[exactCustomKey]]
-    : (normalizedMid !== mid && rates[normalizedKey] ? [normalizedKey, rates[normalizedKey]] : null);
-  if (catalogHit) return { ...catalogHit[1], billingMode: catalogHit[1].billingModeDefault || 'subscription_included', key: catalogHit[0], rateSource: 'reference_catalog' };
-
-  // Longest prefix match inside provider namespace
-  const sortedKeys = Object.keys(rates)
-    .filter((k) => k.startsWith(`${pid}:`))
-    .sort((a, b) => b.length - a.length);
-  const lowMid = normalizedMid.toLowerCase();
-  for (const k of sortedKeys) {
-    const suffix = k.slice(pid.length + 1).toLowerCase();
-    if (suffix !== 'default' && lowMid.startsWith(suffix)) {
-      const r = rates[k];
-      return {
-        inputPer1M: Number(r.inputPer1M || 0),
-        cachedInputPer1M: Number(r.cachedInputPer1M || 0),
-        outputPer1M: Number(r.outputPer1M || 0),
-        billingMode: r.billingModeDefault || 'subscription_included',
-        key: k,
-        rateSource: 'reference_catalog',
-      };
-    }
-  }
-
-  const fb = rates[`${pid}:default`];
-  if (fb) {
-    return {
-      inputPer1M: Number(fb.inputPer1M || 0),
-      cachedInputPer1M: Number(fb.cachedInputPer1M || 0),
-      outputPer1M: Number(fb.outputPer1M || 0),
-      billingMode: fb.billingModeDefault || 'subscription_included',
-      key: `${pid}:default`,
-      rateSource: 'provider_fallback',
-    };
-  }
-
-  return {
-    inputPer1M: 0,
-    cachedInputPer1M: 0,
-    outputPer1M: 0,
-    billingMode: 'api_payg',
-    key: exactCustomKey,
-    rateSource: 'unconfigured',
-  };
-}
-
-export function estimateCostUsd(usage, rate) {
-  if (!rate) return 0;
-  // Honor explicit uncachedInputTokens when provided instead of re-subtracting cachedInputTokens
-  const cached = Math.max(0, Number(usage.cachedInputTokens || 0));
-  const rawInput = Math.max(0, Number(usage.inputTokens || 0));
-  const hasExplicitUncached =
-    usage.uncachedInputTokens !== undefined &&
-    usage.uncachedInputTokens !== null &&
-    Number.isFinite(Number(usage.uncachedInputTokens));
-  const nonCached = hasExplicitUncached
-    ? Math.max(0, Number(usage.uncachedInputTokens))
-    : Math.max(0, rawInput >= cached ? rawInput - cached : rawInput);
-  const cacheWrite = Math.max(0, Number(usage.cacheWriteTokens || 0));
-  const output = Math.max(0, Number(usage.outputTokens || 0));
-
-  const cost =
-    ((nonCached + cacheWrite) * Number(rate.inputPer1M || 0) +
-      cached * Number(rate.cachedInputPer1M || 0) +
-      output * Number(rate.outputPer1M || 0)) /
-    1_000_000;
-  return Number.isFinite(cost) ? cost : 0;
-}
-
-export function estimateCacheSavingsUsd(usage, rate) {
-  if (!rate) return 0;
-  const cached = Math.max(0, Number(usage.cachedInputTokens || 0));
-  const diffPer1M = Math.max(0, Number(rate.inputPer1M || 0) - Number(rate.cachedInputPer1M || 0));
-  const saved = (cached * diffPer1M) / 1_000_000;
-  return Number.isFinite(saved) ? saved : 0;
-}
-
-function addUsageToBucket(bucket, usage, estCost, cacheSaved = 0, isNewSession = false) {
-  const rawIn = Number(usage.inputTokens || 0);
-  const cachedIn = Number(usage.cachedInputTokens || 0);
-  const uncachedIn = usage.uncachedInputTokens !== undefined
-    ? Math.max(0, Number(usage.uncachedInputTokens || 0))
-    : Math.max(0, rawIn >= cachedIn ? rawIn - cachedIn : rawIn);
-  bucket.inputTokens += rawIn;
-  bucket.uncachedInputTokens += uncachedIn;
-  bucket.cachedInputTokens += cachedIn;
-  bucket.cacheWriteTokens += Number(usage.cacheWriteTokens || 0);
-  bucket.outputTokens += Number(usage.outputTokens || 0);
-  bucket.reasoningOutputTokens += Number(usage.reasoningOutputTokens || 0);
-  bucket.totalTokens += Number(usage.totalTokens || 0);
-  if (isNewSession) bucket.sessions += 1;
-  bucket.recordedCostUsd += Number(usage.recordedCostUsd || 0);
-  bucket.estimatedApiCostUsd += Number(estCost || 0);
-  bucket.cacheSavingsUsd += Number(cacheSaved || 0);
-}
-
-function addUsageToWindows(windowed, tsMs, nowMs, todayStartMs, usage, estCost, cacheSaved = 0, isNewSession = false) {
-  addUsageToBucket(windowed.allTime, usage, estCost, cacheSaved, isNewSession);
-  if (tsMs >= nowMs - 60 * 60 * 1000 && tsMs <= nowMs + 60_000) addUsageToBucket(windowed.lastHour, usage, estCost, cacheSaved, isNewSession);
-  if (tsMs >= todayStartMs) addUsageToBucket(windowed.today, usage, estCost, cacheSaved, isNewSession);
-  if (tsMs >= nowMs - 7 * DAY_MS) addUsageToBucket(windowed.week, usage, estCost, cacheSaved, isNewSession);
-  if (tsMs >= nowMs - 30 * DAY_MS) addUsageToBucket(windowed.month, usage, estCost, cacheSaved, isNewSession);
-}
-
 export async function listJsonlFilesSorted(rootDir, limit = MAX_SESSION_FILES) {
-  const found = [];
+  const paths = [];
   async function walk(dir, depth) {
     if (depth > 5) return;
     let entries;
@@ -240,14 +85,27 @@ export async function listJsonlFilesSorted(rootDir, limit = MAX_SESSION_FILES) {
       if (ent.isDirectory()) {
         await walk(full, depth + 1);
       } else if (ent.isFile() && ent.name.endsWith('.jsonl')) {
-        try {
-          const st = await fs.stat(full);
-          found.push({ path: full, mtimeMs: st.mtimeMs, size: st.size });
-        } catch {}
+        paths.push(full);
       }
     }
   }
   await walk(rootDir, 0);
+  const found = [];
+  const STAT_BATCH_SIZE = 16;
+  for (let i = 0; i < paths.length; i += STAT_BATCH_SIZE) {
+    const batch = paths.slice(i, i + STAT_BATCH_SIZE);
+    const results = await Promise.all(batch.map(async (full) => {
+      try {
+        const st = await fs.stat(full);
+        return { path: full, mtimeMs: st.mtimeMs, size: st.size };
+      } catch {
+        return null;
+      }
+    }));
+    for (const item of results) {
+      if (item) found.push(item);
+    }
+  }
   found.sort((a, b) => b.mtimeMs - a.mtimeMs);
   return {
     files: found.slice(0, limit),
@@ -267,17 +125,19 @@ export async function collectCodexTelemetry({ codexHome, nowMs = Date.now(), tod
 
   for (const fileInfo of files) {
     const cacheKey = `codex:${fileInfo.path}`;
-    const cached = parsedFileCache.get(cacheKey);
+    const cached = getCachedFileEntry(cacheKey);
     let parsed;
     if (cached && cached.mtimeMs === fileInfo.mtimeMs && cached.size === fileInfo.size) {
       parsed = cached.parsed;
     } else {
       let sessionModel = 'codex-default';
       let lastTokenPayload = null;
+      let prevCumulativeTotal = null;
       let lastEventTs = fileInfo.mtimeMs;
       let sessionContextWindow = 0;
       let fileLatestRateLimits = null;
       let fileLatestRateLimitTs = 0;
+      const byModelHour = new Map();
 
       try {
         await readJsonlLinesStreaming(fileInfo.path, (line) => {
@@ -304,41 +164,117 @@ export async function collectCodexTelemetry({ codexHome, nowMs = Date.now(), tod
               fileLatestRateLimitTs = lastEventTs;
               fileLatestRateLimits = obj.payload.rate_limits;
             }
+            const totalObj = obj.payload?.info?.total_token_usage;
+            if (totalObj && typeof totalObj === 'object') {
+              const curIn = Number(totalObj.input_tokens || 0);
+              const curCached = Number(totalObj.cached_input_tokens || 0);
+              const curCacheWrite = Number(totalObj.cache_write_input_tokens || 0);
+              const curOut = Number(totalObj.output_tokens || 0);
+              const curReason = Number(totalObj.reasoning_output_tokens || 0);
+              const curTot = Number(totalObj.total_tokens || curIn + curOut);
+              if (prevCumulativeTotal && (curTot < prevCumulativeTotal.totalTokens || curIn < prevCumulativeTotal.inputTokens)) {
+                // Cumulative counter reset inside session — reset delta baseline only, preserving prior hourly usage.
+                prevCumulativeTotal = null;
+              }
+              const dIn = prevCumulativeTotal ? Math.max(0, curIn - prevCumulativeTotal.inputTokens) : curIn;
+              const dCached = prevCumulativeTotal ? Math.max(0, curCached - prevCumulativeTotal.cachedInputTokens) : curCached;
+              const dCacheWrite = prevCumulativeTotal ? Math.max(0, curCacheWrite - prevCumulativeTotal.cacheWriteTokens) : curCacheWrite;
+              const dOut = prevCumulativeTotal ? Math.max(0, curOut - prevCumulativeTotal.outputTokens) : curOut;
+              const dReason = prevCumulativeTotal ? Math.max(0, curReason - prevCumulativeTotal.reasoningOutputTokens) : curReason;
+              const dTot = prevCumulativeTotal ? Math.max(0, curTot - prevCumulativeTotal.totalTokens) : curTot;
+              prevCumulativeTotal = {
+                inputTokens: curIn,
+                cachedInputTokens: curCached,
+                cacheWriteTokens: curCacheWrite,
+                outputTokens: curOut,
+                reasoningOutputTokens: curReason,
+                totalTokens: curTot,
+              };
+              if (dTot > 0 || dIn > 0) {
+                const hourBucket = Math.floor(lastEventTs / 3600_000);
+                const bKey = `${sessionModel}::${hourBucket}`;
+                const cur = byModelHour.get(bKey) || {
+                  modelId: sessionModel,
+                  tsMs: lastEventTs,
+                  contextWindow: sessionContextWindow,
+                  inputTokens: 0,
+                  cachedInputTokens: 0,
+                  cacheWriteTokens: 0,
+                  outputTokens: 0,
+                  reasoningOutputTokens: 0,
+                  totalTokens: 0,
+                };
+                cur.tsMs = Math.max(cur.tsMs, lastEventTs);
+                cur.contextWindow = sessionContextWindow || cur.contextWindow;
+                cur.inputTokens += dIn;
+                cur.cachedInputTokens += dCached;
+                cur.cacheWriteTokens += dCacheWrite;
+                cur.outputTokens += dOut;
+                cur.reasoningOutputTokens += dReason;
+                cur.totalTokens += dTot;
+                byModelHour.set(bKey, cur);
+              }
+            }
           }
         });
       } catch {
         continue;
       }
 
-      const total = lastTokenPayload?.info?.total_token_usage;
-      let record = null;
-      if (total && typeof total === 'object') {
-        const inputTokens = Number(total.input_tokens || 0);
-        const cachedInputTokens = Number(total.cached_input_tokens || 0);
-        const cacheWriteTokens = Number(total.cache_write_input_tokens || 0);
-        const outputTokens = Number(total.output_tokens || 0);
-        const reasoningOutputTokens = Number(total.reasoning_output_tokens || 0);
-        const totalTokens = Number(total.total_tokens || inputTokens + outputTokens);
-        if (totalTokens > 0 || inputTokens > 0) {
-          record = {
+      const fileRecords = [];
+      if (byModelHour.size > 0) {
+        let isFirst = true;
+        for (const agg of byModelHour.values()) {
+          fileRecords.push({
             providerId: 'codex',
-            modelId: sessionModel,
-            tsMs: lastEventTs,
-            contextWindow: sessionContextWindow,
+            modelId: agg.modelId,
+            tsMs: agg.tsMs,
+            contextWindow: agg.contextWindow,
+            isSessionStart: isFirst,
             usage: {
-              inputTokens,
-              uncachedInputTokens: Math.max(0, inputTokens - cachedInputTokens),
-              cachedInputTokens,
-              cacheWriteTokens,
-              outputTokens,
-              reasoningOutputTokens,
-              totalTokens,
+              inputTokens: agg.inputTokens,
+              uncachedInputTokens: Math.max(0, agg.inputTokens - agg.cachedInputTokens),
+              cachedInputTokens: agg.cachedInputTokens,
+              cacheWriteTokens: agg.cacheWriteTokens,
+              outputTokens: agg.outputTokens,
+              reasoningOutputTokens: agg.reasoningOutputTokens,
+              totalTokens: agg.totalTokens,
               recordedCostUsd: 0,
             },
-          };
+          });
+          isFirst = false;
+        }
+      } else {
+        const total = lastTokenPayload?.info?.total_token_usage;
+        if (total && typeof total === 'object') {
+          const inputTokens = Number(total.input_tokens || 0);
+          const cachedInputTokens = Number(total.cached_input_tokens || 0);
+          const cacheWriteTokens = Number(total.cache_write_input_tokens || 0);
+          const outputTokens = Number(total.output_tokens || 0);
+          const reasoningOutputTokens = Number(total.reasoning_output_tokens || 0);
+          const totalTokens = Number(total.total_tokens || inputTokens + outputTokens);
+          if (totalTokens > 0 || inputTokens > 0) {
+            fileRecords.push({
+              providerId: 'codex',
+              modelId: sessionModel,
+              tsMs: lastEventTs,
+              contextWindow: sessionContextWindow,
+              isSessionStart: true,
+              usage: {
+                inputTokens,
+                uncachedInputTokens: Math.max(0, inputTokens - cachedInputTokens),
+                cachedInputTokens,
+                cacheWriteTokens,
+                outputTokens,
+                reasoningOutputTokens,
+                totalTokens,
+                recordedCostUsd: 0,
+              },
+            });
+          }
         }
       }
-      parsed = { record, fileLatestRateLimits, fileLatestRateLimitTs };
+      parsed = { records: fileRecords, record: fileRecords[0] || null, fileLatestRateLimits, fileLatestRateLimitTs };
       setCachedFileEntry(cacheKey, { mtimeMs: fileInfo.mtimeMs, size: fileInfo.size, parsed });
     }
 
@@ -346,7 +282,9 @@ export async function collectCodexTelemetry({ codexHome, nowMs = Date.now(), tod
       latestRateLimitTs = parsed.fileLatestRateLimitTs;
       latestRateLimits = parsed.fileLatestRateLimits;
     }
-    if (parsed.record) {
+    if (Array.isArray(parsed.records) && parsed.records.length > 0) {
+      records.push(...parsed.records);
+    } else if (parsed.record) {
       records.push(parsed.record);
     }
   }
@@ -405,7 +343,7 @@ export async function collectClaudeTelemetry({ claudeHome, nowMs = Date.now(), t
   const records = [];
   for (const fileInfo of files) {
     const cacheKey = `claude:${fileInfo.path}`;
-    const cached = parsedFileCache.get(cacheKey);
+    const cached = getCachedFileEntry(cacheKey);
     let fileRecords;
     if (cached && cached.mtimeMs === fileInfo.mtimeMs && cached.size === fileInfo.size) {
       fileRecords = cached.fileRecords;
@@ -456,10 +394,12 @@ export async function collectClaudeTelemetry({ claudeHome, nowMs = Date.now(), t
 
       fileRecords = [];
       if (messagesById.size > 0) {
-        // Group per model within session
+        // Group per (modelId, hourBucket) within session so multi-day turns land in the right bucket
         const byModel = new Map();
         for (const msg of messagesById.values()) {
-          const cur = byModel.get(msg.modelId) || {
+          const hourBucket = Math.floor(msg.tsMs / 3600_000);
+          const bKey = `${msg.modelId}::${hourBucket}`;
+          const cur = byModel.get(bKey) || {
             modelId: msg.modelId,
             tsMs: msg.tsMs,
             inputTokens: 0,
@@ -476,9 +416,10 @@ export async function collectClaudeTelemetry({ claudeHome, nowMs = Date.now(), t
           cur.outputTokens += msg.outputTokens;
           cur.totalTokens += msg.totalTokens;
           cur.recordedCostUsd += msg.costUsd;
-          byModel.set(msg.modelId, cur);
+          byModel.set(bKey, cur);
         }
 
+        let isFirst = true;
         for (const agg of byModel.values()) {
           if (agg.totalTokens <= 0) continue;
           fileRecords.push({
@@ -486,6 +427,7 @@ export async function collectClaudeTelemetry({ claudeHome, nowMs = Date.now(), t
             modelId: agg.modelId || sessionModel,
             tsMs: agg.tsMs,
             contextWindow: 0,
+            isSessionStart: isFirst,
             usage: {
               inputTokens: agg.inputTokens,
               uncachedInputTokens: agg.inputTokens,
@@ -497,6 +439,7 @@ export async function collectClaudeTelemetry({ claudeHome, nowMs = Date.now(), t
               recordedCostUsd: agg.recordedCostUsd,
             },
           });
+          isFirst = false;
         }
       }
       setCachedFileEntry(cacheKey, { mtimeMs: fileInfo.mtimeMs, size: fileInfo.size, fileRecords });
@@ -526,7 +469,7 @@ export async function collectWorkBuddyTelemetry({ codebuddyHome = '', nowMs = Da
   const records = [];
   for (const fileInfo of files) {
     const cacheKey = `workbuddy:${fileInfo.path}`;
-    const cached = parsedFileCache.get(cacheKey);
+    const cached = getCachedFileEntry(cacheKey);
     let fileRecords;
     if (cached && cached.mtimeMs === fileInfo.mtimeMs && cached.size === fileInfo.size) {
       fileRecords = cached.fileRecords;
@@ -587,7 +530,9 @@ export async function collectWorkBuddyTelemetry({ codebuddyHome = '', nowMs = Da
       if (messagesById.size > 0) {
         const byModel = new Map();
         for (const msg of messagesById.values()) {
-          const cur = byModel.get(msg.modelId) || {
+          const hourBucket = Math.floor(msg.tsMs / 3600_000);
+          const bKey = `${msg.modelId}::${hourBucket}`;
+          const cur = byModel.get(bKey) || {
             modelId: msg.modelId,
             tsMs: msg.tsMs,
             inputTokens: 0,
@@ -606,8 +551,9 @@ export async function collectWorkBuddyTelemetry({ codebuddyHome = '', nowMs = Da
           cur.outputTokens += msg.outputTokens;
           cur.reasoningOutputTokens += msg.reasoningOutputTokens;
           cur.totalTokens += msg.totalTokens;
-          byModel.set(msg.modelId, cur);
+          byModel.set(bKey, cur);
         }
+        let isFirst = true;
         for (const agg of byModel.values()) {
           if (agg.totalTokens <= 0) continue;
           fileRecords.push({
@@ -615,6 +561,7 @@ export async function collectWorkBuddyTelemetry({ codebuddyHome = '', nowMs = Da
             modelId: agg.modelId,
             tsMs: agg.tsMs,
             contextWindow: 0,
+            isSessionStart: isFirst,
             usage: {
               inputTokens: agg.inputTokens,
               uncachedInputTokens: agg.uncachedInputTokens,
@@ -626,6 +573,7 @@ export async function collectWorkBuddyTelemetry({ codebuddyHome = '', nowMs = Da
               recordedCostUsd: 0,
             },
           });
+          isFirst = false;
         }
       }
       setCachedFileEntry(cacheKey, { mtimeMs: fileInfo.mtimeMs, size: fileInfo.size, fileRecords });
@@ -961,7 +909,7 @@ export async function collectKimiTelemetry({ kimiHome = '', kimiDesktopAppData =
 
   for (const wf of wireFiles) {
     const cacheKey = `kimi_wire:${wf.path}`;
-    const cached = parsedFileCache.get(cacheKey);
+    const cached = getCachedFileEntry(cacheKey);
     if (cached && cached.mtimeMs === wf.mtimeMs && cached.size === wf.size) {
       records.push(...cached.fileRecords);
       continue;
@@ -1023,7 +971,7 @@ export async function collectKimiTelemetry({ kimiHome = '', kimiDesktopAppData =
   try {
     const st = await fs.stat(ccuPath);
     const cacheKey = `kimi_desktop:${ccuPath}`;
-    const cached = parsedFileCache.get(cacheKey);
+    const cached = getCachedFileEntry(cacheKey);
     if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
       desktopConversations = cached.desktopConversations;
       records.push(...cached.fileRecords);
@@ -1358,11 +1306,12 @@ export async function collectAllTelemetry({
     });
     const estCost = estimateCostUsd(rec.usage, rate);
     const cacheSaved = estimateCacheSavingsUsd(rec.usage, rate);
+    const isNewSession = rec.isSessionStart !== false;
 
-    addUsageToWindows(totals, rec.tsMs, nowMs, todayStartMs, rec.usage, estCost, cacheSaved, true);
+    addUsageToWindows(totals, rec.tsMs, nowMs, todayStartMs, rec.usage, estCost, cacheSaved, isNewSession);
     if (byProvider[pid]) {
       byProvider[pid].telemetryAvailable = true;
-      addUsageToWindows(byProvider[pid].windows, rec.tsMs, nowMs, todayStartMs, rec.usage, estCost, cacheSaved, true);
+      addUsageToWindows(byProvider[pid].windows, rec.tsMs, nowMs, todayStartMs, rec.usage, estCost, cacheSaved, isNewSession);
     }
 
     const recDate = new Date(rec.tsMs);
@@ -1374,7 +1323,7 @@ export async function collectAllTelemetry({
       dayBucket.cachedTokens += Number(rec.usage.cachedInputTokens || 0);
       dayBucket.cacheWriteTokens += Number(rec.usage.cacheWriteTokens || 0);
       dayBucket.outputTokens += Number(rec.usage.outputTokens || 0);
-      dayBucket.sessions += 1;
+      if (isNewSession) dayBucket.sessions += 1;
       dayBucket.estimatedApiCostUsd += estCost;
       dayBucket.cacheSavingsUsd += cacheSaved;
     }
@@ -1398,7 +1347,7 @@ export async function collectAllTelemetry({
     if (!mEntry.contextWindow && rec.contextWindow) {
       mEntry.contextWindow = rec.contextWindow;
     }
-    addUsageToWindows(mEntry.windows, rec.tsMs, nowMs, todayStartMs, rec.usage, estCost, cacheSaved, true);
+    addUsageToWindows(mEntry.windows, rec.tsMs, nowMs, todayStartMs, rec.usage, estCost, cacheSaved, isNewSession);
   }
 
   // Also include catalog models with live quota or specs even if 0 recorded tokens locally (Antigravity + visible Codex)

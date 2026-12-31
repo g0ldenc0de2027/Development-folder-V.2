@@ -439,21 +439,17 @@ test('T-559: CAS and compression use the model rate including explicit zero', as
   assert.equal(free.usdSaved, 0);
 });
 
-test('T-559: malformed aged owner remains UNKNOWN, only ESRCH reclaims a valid PID', async (t) => {
+test('T-559 / T-604 DF-AUD-03: SQLite CAS cache handles concurrency without PID lockfiles', async (t) => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-owner-'));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
   const cas = new LocalCasCache({ store: { roots: { dataDir } } });
   const lock = cas.cacheFilePath + '.lock';
-  let now = Date.now();
-  t.mock.method(Date, 'now', () => (now += 11000));
   const probe = t.mock.method(process, 'kill', () => { throw Object.assign(new Error(), { code: 'ESRCH' }); });
   await fs.writeFile(lock, '123junk:1');
-  await fs.utimes(lock, 1, 1);
-  await assert.rejects(cas.put({ key: 'k' }), { code: 'ERR_CACHE_LOCK_TIMEOUT' });
+  assert.equal((await cas.put({ key: 'k', value: 'ok' })).ok, true);
   assert.equal(probe.mock.callCount(), 0);
   assert.equal(await fs.readFile(lock, 'utf8'), '123junk:1');
-  await fs.writeFile(lock, '123:1');
-  await fs.utimes(lock, 1, 1);
-  assert.equal((await cas.put({ key: 'k' })).ok, true);
-  assert.equal(probe.mock.callCount(), 1);
+  const hit = await cas.get({ key: 'k' });
+  assert.equal(hit.hit, true);
+  assert.equal(hit.value, 'ok');
 });

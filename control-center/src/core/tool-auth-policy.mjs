@@ -102,6 +102,22 @@ export function getToolConfirmedActions(toolName) {
   return CONFIRMED_ACTIONS_BY_TOOL[key] || [];
 }
 
+const DESTRUCTIVE_POLICY_TOOLS = Object.freeze(new Set([
+  'app_delete_ai_ticket',
+  'app_remove_extension',
+  'app_remove_provider',
+  'app_rebuild_panel',
+]));
+
+export function isToolDestructiveByPolicy(toolName, declaredPolicy = null) {
+  const key = normalizeToolName(toolName);
+  const { authClass } = resolveToolAuthClass(key, {}, declaredPolicy);
+  if (authClass === 'public-read' || authClass === 'authenticated-read') return false;
+  if (authClass === 'confirmed-write') return true;
+  if (DESTRUCTIVE_POLICY_TOOLS.has(key)) return true;
+  return getToolConfirmedActions(key).length > 0;
+}
+
 export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({
   // Always mutating + confirmed
   app_rebuild_panel: () => 'confirmed-write',

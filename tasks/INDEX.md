@@ -517,3 +517,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-601 | done | T-601 — Migrate `control-center/src/ui/styles.css` to Semantic `--df-*` Tokens & Enforce in `ds:audit` | [T-601-styles-css-design-system-audit.md](T-601-styles-css-design-system-audit.md) |
 | T-602 | done | T-602 — Expand Wire 8 Dead-Import Scan to `../` & Eliminate 28 `typeof === 'function'` Checks | [T-602-wire8-parent-dead-imports-orch-cli.md](T-602-wire8-parent-dead-imports-orch-cli.md) |
 | T-603 | done | T-603 — Wave S0 Anti-Theatre Fixes & DF Defect Immunity Engine (IMM-01..07) | [T-603-wave-s0-anti-theatre-and-immunity-engine.md](T-603-wave-s0-anti-theatre-and-immunity-engine.md) |
+| T-604 | done | T-604 — Wave S1: SQLite CAS Cache, Telemetry & Honest Statuses, MCP Parity, Ledger v3 & Router Scoring | [T-604-wave-s1-perf-telemetry-ledger-parity.md](T-604-wave-s1-perf-telemetry-ledger-parity.md) |
