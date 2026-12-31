@@ -93,6 +93,7 @@ if ($IdentityOnly) {
 }
 
 # Repository-wide settings remain common; identity above is deliberately worktree-scoped.
+$global:LASTEXITCODE = 0
 & (Join-Path $PSScriptRoot 'install-portable-hooks.ps1') -RepositoryRoot $repoRoot
 if ($LASTEXITCODE -ne 0) { throw 'Could not install portable repository Git hook shims' }
 git -C $repoRoot config --local fetch.prune true

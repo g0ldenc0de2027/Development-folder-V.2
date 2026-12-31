@@ -789,15 +789,39 @@ try {
     $discoveredChecks = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests') -Filter '*-checks.ps1' -File |
         Select-Object -ExpandProperty Name)
     if ($discoveredChecks.Count -gt 0) {
-        $suiteSources = @($parallelSuites | ForEach-Object { [System.IO.File]::ReadAllText($_.Path) })
-        $uncoveredChecks = @($discoveredChecks | Where-Object {
-            $checkName = $_
-            if ($checkName -cin $registeredNames) { return $false }
-            $pattern = '(?i)(?:^|[^A-Za-z0-9_.-])' + [regex]::Escape($checkName) + '(?:$|[^A-Za-z0-9_.-])'
-            foreach ($src in $suiteSources) {
-                if ([regex]::IsMatch($src, $pattern)) { return $false }
+        $invokedCheckNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($suite in $parallelSuites) {
+            $parseTokens = $null; $parseErrs = $null
+            $ast = [Management.Automation.Language.Parser]::ParseFile($suite.Path, [ref]$parseTokens, [ref]$parseErrs)
+            $varToCheck = @{}
+            foreach ($assign in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] }, $true)) {
+                if ($assign.Left -is [Management.Automation.Language.VariableExpressionAst]) {
+                    $rhsText = $assign.Right.Extent.Text
+                    foreach ($c in $discoveredChecks) {
+                        if ($rhsText.IndexOf($c, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                            $varToCheck[$assign.Left.VariablePath.UserPath] = $c
+                        }
+                    }
+                }
             }
-            return $true
+            foreach ($cmd in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $true)) {
+                foreach ($strAst in $cmd.FindAll({ param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] }, $true)) {
+                    foreach ($c in $discoveredChecks) {
+                        if ($strAst.Value.EndsWith($c, [StringComparison]::OrdinalIgnoreCase)) {
+                            [void]$invokedCheckNames.Add($c)
+                        }
+                    }
+                }
+                foreach ($vAst in $cmd.FindAll({ param($n) $n -is [Management.Automation.Language.VariableExpressionAst] }, $true)) {
+                    $vName = $vAst.VariablePath.UserPath
+                    if ($varToCheck.ContainsKey($vName)) {
+                        [void]$invokedCheckNames.Add($varToCheck[$vName])
+                    }
+                }
+            }
+        }
+        $uncoveredChecks = @($discoveredChecks | Where-Object {
+            ($_ -cnotin $registeredNames) -and (-not $invokedCheckNames.Contains($_))
         })
         if ($uncoveredChecks.Count -gt 0) {
             throw ('QUALITY-GATE: uncovered checks script(s): ' + ($uncoveredChecks -join ', '))
@@ -817,6 +841,7 @@ try {
     $gitleaksArchive = Join-Path (Join-Path $toolCacheRoot 'gitleaks') ($manifest.tools.gitleaks.sha256.ToLowerInvariant() + '.zip')
     if ($SkipRegressionSuites) {
         Write-Output 'QUALITY-GATE: regression suite pool delegated to sharded CI jobs (-SkipRegressionSuites)'
+        $gateChecks.Add(@{ name = 'regression-suites'; status = 'SKIPPED'; required = $false })
     } else {
         if ($selectedSuites.Count -eq 0) {
             throw "QUALITY-GATE: shard $SuiteShardIndex/$SuiteShardTotal selected 0 suites"
@@ -1186,6 +1211,10 @@ finally {
     }
 }
 if ($gateExit -eq 0) {
-    Write-Output 'QUALITY-GATE=PASS'
+    if ($SkipRegressionSuites -and $env:GITHUB_ACTIONS -cne 'true' -and $SuiteShardTotal -eq 1) {
+        Write-Output 'QUALITY-GATE=PASS-PARTIAL'
+    } else {
+        Write-Output 'QUALITY-GATE=PASS'
+    }
 }
 exit $gateExit

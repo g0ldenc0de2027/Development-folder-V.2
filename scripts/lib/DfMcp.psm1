@@ -281,7 +281,7 @@ function Write-McpAuditEntry {
 }
 
 function Get-McpToolDefinitions {
-    @(
+    $defs = @(
         [ordered]@{
             name        = 'project_brief'
             description = 'Return compact project passport, NDA classification, active branch/HEAD, task summary, and deterministic mental model (<= 2048 B).'
@@ -773,6 +773,16 @@ function Get-McpToolDefinitions {
             }
         }
     )
+    foreach ($def in $defs) {
+        $isMutating = ($def['name'] -in @('kb_capture_draft'))
+        $def['annotations'] = [ordered]@{
+            readOnlyHint    = (-not $isMutating)
+            destructiveHint = $false
+            idempotentHint  = (-not $isMutating)
+            openWorldHint   = $false
+        }
+    }
+    return $defs
 }
 
 function Invoke-McpArbiterReadQuery {

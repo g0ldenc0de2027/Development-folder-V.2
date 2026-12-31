@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -198,7 +198,12 @@ function New-DfProject {
         if ($seenProf.Add($normPid)) { $selectedProfiles.Add($profileMap[$normPid]) }
     }
 
-    $destFull = Assert-KbLocalPath -Path $Destination -MustExist $false
+    $resolvedDestination = if ([IO.Path]::IsPathRooted($Destination)) {
+        $Destination
+    } else {
+        $PSCmdlet.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
+    }
+    $destFull = Assert-KbLocalPath -Path $resolvedDestination -MustExist $false
     $targetDir = Assert-KbLocalPath -Path (Join-Path $destFull $Name) -MustExist $false
     if (Test-Path -LiteralPath $targetDir) {
         $existing = @(Get-ChildItem -LiteralPath $targetDir -Force)
