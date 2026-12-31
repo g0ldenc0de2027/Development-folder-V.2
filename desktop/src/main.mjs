@@ -226,15 +226,8 @@ function readArbiterDetailsFromDisk(dataRoot, arbiterDbPath = '', v2Root = '') {
       if (hasRuns) {
         const rc = cols('runs');
         const sel = ['run_id', 'state'];
-        for (const c of ['task_id', 'started_at']) {
-          if (rc.has(c)) sel.push(c);
-        }
-        const mapRun = (r) => ({
-          id: String(r.run_id || ''),
-          taskId: String(r.task_id || ''),
-          state: String(r.state || ''),
-          startedAt: String(r.started_at || ''),
-        });
+        for (const c of ['task_id', 'started_at', 'created_at_utc', 'provider_id', 'model_id']) if (rc.has(c)) sel.push(c);
+        const mapRun = (r) => ({ id: String(r.run_id || ''), taskId: String(r.task_id || ''), state: String(r.state || ''), agent: String(r.provider_id || ''), model: String(r.model_id || ''), startedAt: String(r.started_at || r.created_at_utc || '') });
         runRows = db.prepare(`SELECT ${sel.join(', ')} FROM runs LIMIT 100`).all().map(mapRun);
         activeRunRows = db.prepare(`SELECT ${sel.join(', ')} FROM runs WHERE UPPER(state) IN ('STARTING', 'RUNNING') LIMIT 100`).all().map(mapRun);
       }
@@ -808,7 +801,7 @@ async function buildDesktopDashboard({ dataRoot, arbiterDbPath, desktopState, kb
       'workspace-picker': wsSnap.summaryData,
       'queue-workbenches': { tickets, collisions: [], manifests: [], arbiterEvents: telemetry.events },
       'logs-scoreboard': {
-        jobs: arbiter.runRows.map((r) => ({ jobId: r.id, kind: 'arbiter-run', ticketId: r.taskId || r.id, status: r.state })),
+        jobs: arbiter.runRows.map((r) => ({ jobId: r.id, kind: 'arbiter-run', ticketId: r.taskId || r.id, agent: r.agent || 'arbiter', model: r.model || 'default', startedAtUtc: r.startedAt || '', status: r.state })),
         logFiles: listSafeDesktopLogFiles(dataRoot),
         sources: telemetry.source !== 'none' ? [{ id: telemetry.source, name: telemetry.source, path: telemetry.source }] : [],
         recentEvents: telemetry.events,

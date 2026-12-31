@@ -283,3 +283,35 @@ export function verifyPidStartTimeStatus(run, getStartTimeFn = getProcessStartTi
 export function defaultVerifyPidStartTime(run, getStartTimeFn = getProcessStartTimeUtc) {
   return verifyPidStartTimeStatus(run, getStartTimeFn).status === 'MATCH';
 }
+
+export function queryEventsPage(db, {
+  limit = 50,
+  taskId = null,
+  runId = null,
+  eventType = null,
+  correlationId = null,
+  beforeSeq = null,
+  afterSeq = null,
+} = {}) {
+  const safeLimit = Math.max(1, Math.min(1000, Number(limit) || 50));
+  const where = [];
+  const params = [];
+  if (taskId) { where.push('task_id = ?'); params.push(String(taskId)); }
+  if (runId) { where.push('run_id = ?'); params.push(String(runId)); }
+  if (eventType) { where.push('event_type = ?'); params.push(String(eventType)); }
+  if (correlationId) { where.push('correlation_id = ?'); params.push(String(correlationId)); }
+  if (beforeSeq !== null && beforeSeq !== undefined && beforeSeq !== '') {
+    const n = Number(beforeSeq);
+    if (Number.isSafeInteger(n) && n >= 0) { where.push('seq < ?'); params.push(n); }
+  }
+  if (afterSeq !== null && afterSeq !== undefined && afterSeq !== '') {
+    const n = Number(afterSeq);
+    if (Number.isSafeInteger(n) && n >= 0) { where.push('seq > ?'); params.push(n); }
+  }
+  const sql = `SELECT * FROM events${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY seq DESC LIMIT ?`;
+  const rows = db.prepare(sql).all(...params, safeLimit + 1);
+  const hasMore = rows.length > safeLimit;
+  const items = hasMore ? rows.slice(0, safeLimit) : rows;
+  const nextBeforeSeq = hasMore && items.length > 0 ? items[items.length - 1].seq : null;
+  return { items, nextBeforeSeq, hasMore };
+}

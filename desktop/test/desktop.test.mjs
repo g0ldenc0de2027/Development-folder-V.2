@@ -1624,3 +1624,38 @@ test('Deep polish regressions: lite readers >100 rows, mergeProjects same basena
   assert.equal(unknownProj.status, 404);
   assert.equal((await unknownProj.json()).error, 'PROJECT_NOT_FOUND');
 });
+
+test('T-600: desktop readArbiterDetailsFromDisk projects agent, model, and created_at_utc for runs', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desktop-runs-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dbPath = path.join(dir, 'runtime.sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE tasks (task_id TEXT PRIMARY KEY);
+    CREATE TABLE waves (wave_id TEXT PRIMARY KEY);
+    CREATE TABLE runs (run_id TEXT PRIMARY KEY, task_id TEXT, state TEXT NOT NULL, provider_id TEXT, model_id TEXT, created_at_utc TEXT);
+    INSERT INTO runs VALUES ('R-LIVE', 'T-10', 'RUNNING', 'codex', 'gpt-6-luna', '2026-12-31T10:00:00Z');
+  `);
+  db.close();
+  const srv = createDesktopServer({ dataRoot: dir, arbiterDbPath: dbPath });
+  await srv.listen();
+  t.after(() => srv.close());
+  const headers = { Authorization: `Bearer ${srv.token}`, 'Content-Type': 'application/json' };
+  const dashResp = await fetch(`http://${srv.host}:${srv.port}/api/ui/tool`, {
+    method: 'POST', headers, body: JSON.stringify({ name: 'app_get_dashboard', arguments: {} }),
+  });
+  assert.equal(dashResp.status, 200);
+  const dashPayload = await dashResp.json();
+  const dash = dashPayload?.structuredContent || {};
+  const activeJobs = dash?.summaries?.['mission-control']?.activeJobs || [];
+  const logJobs = dash?.summaries?.['logs-scoreboard']?.jobs || [];
+  const foundActive = activeJobs.find((r) => r.jobId === 'R-LIVE');
+  const foundLog = logJobs.find((r) => r.jobId === 'R-LIVE');
+  assert.ok(foundActive, 'mission-control.activeJobs must include R-LIVE');
+  assert.equal(foundActive.agent, 'codex');
+  assert.equal(foundActive.model, 'gpt-6-luna');
+  assert.equal(foundActive.startedAtUtc, '2026-12-31T10:00:00Z');
+  assert.ok(foundLog, 'logs-scoreboard.jobs must include R-LIVE');
+  assert.equal(foundLog.agent, 'codex');
+  assert.equal(foundLog.model, 'gpt-6-luna');
+});

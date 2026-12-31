@@ -172,11 +172,11 @@
       "group": "delivery",
       "title": "Логи и Рейтинг ИИ",
       "shortTitle": "Логи",
-      "icon": "≣",
+      "icon": "≡",
       "order": 45,
       "status": "active",
       "description": "Потоковые и архивные логи воркеров/тестов, байесовский рейтинг калибровки агентов и журнал действий оператора.",
-      "tools": [],
+      "tools": ["app_read_log", "app_read_artifact"],
       "ctrl03Safe": true
     },
     {

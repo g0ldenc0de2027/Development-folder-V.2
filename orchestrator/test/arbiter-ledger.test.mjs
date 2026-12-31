@@ -916,3 +916,47 @@ test('T-418 (F02 / A04-A05): recordReview & computeDerivedTaskStatus enforce hea
     ledger.close();
   }
 });
+
+test('T-600: listEventsPage supports taskId, runId, eventType, correlationId, beforeSeq, afterSeq and idx_events_type exists', () => {
+  const dir = makeTempDir('t600-events-');
+  const ledger = new ArbiterLedger(path.join(dir, 'events-page.sqlite'));
+  try {
+    const idx = ledger.db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_events_type'").get();
+    assert.ok(idx, 'idx_events_type index must exist');
+    for (let i = 1; i <= 5; i += 1) {
+      ledger.db.prepare(`
+        INSERT INTO events (event_id, correlation_id, task_id, run_id, event_type, payload_json, prev_hash, event_hash)
+        VALUES (?, ?, ?, ?, ?, '{}', ?, ?)
+      `).run(
+        `evt-p-${i}`,
+        i <= 3 ? 'corr-A' : 'corr-B',
+        i % 2 === 1 ? 'T-ODD' : 'T-EVEN',
+        `run-${i}`,
+        i <= 3 ? 'TASK_UPDATED' : 'RUN_FINISHED',
+        '0'.repeat(64),
+        String(i).repeat(64).slice(0, 64),
+      );
+    }
+    const page1 = ledger.listEventsPage({ limit: 2 });
+    assert.equal(page1.items.length, 2);
+    assert.equal(page1.hasMore, true);
+    assert.ok(Number.isInteger(page1.nextBeforeSeq));
+
+    const page2 = ledger.listEventsPage({ limit: 2, beforeSeq: page1.nextBeforeSeq });
+    assert.equal(page2.items.length, 2);
+    assert.ok(page2.items[0].seq < page1.items[1].seq);
+
+    const byType = ledger.listEvents({ eventType: 'RUN_FINISHED', correlationId: 'corr-B' });
+    assert.equal(byType.length, 2);
+    assert.ok(byType.every((e) => e.event_type === 'RUN_FINISHED' && e.correlation_id === 'corr-B'));
+
+    const byRun = ledger.listEvents({ runId: 'run-3' });
+    assert.equal(byRun.length, 1);
+    assert.equal(byRun[0].task_id, 'T-ODD');
+
+    const after = ledger.listEvents({ afterSeq: page1.nextBeforeSeq - 1 });
+    assert.ok(after.every((e) => e.seq > page1.nextBeforeSeq - 1));
+  } finally {
+    ledger.close();
+  }
+});

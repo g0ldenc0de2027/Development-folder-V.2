@@ -91,7 +91,7 @@ export function registerAppClickHandler({
         a.href = url;
         a.download = `df-fleet-analytics-${state.usagePeriod || 'today'}.${ext}`;
         a.click();
-        URL.revokeObjectURL(url);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
         return addToast(`Экспортировано (${rows.length} строк) в ${ext.toUpperCase()}`);
       }
       if (action === 'open-cmdk') {
@@ -328,17 +328,25 @@ export function registerAppClickHandler({
       if (action === 'check-cli-freshness') {
         const res = await transport.callTool('app_check_cli_freshness', { force: true });
         await refreshDashboard(true);
-        const upd = res?.freshness?.summary?.updateAvailableCount ?? 0;
-        const tot = res?.freshness?.summary?.totalChecked ?? 0;
-        const fail = res?.freshness?.summary?.failedCount ?? 0;
+        const s = res?.structuredContent ?? res;
+        if (s?.ok === false || s?.skipped === true || res?.isError === true) {
+          return tr(res, '', 'Не удалось проверить свежесть CLI');
+        }
+        const upd = s?.freshness?.summary?.updateAvailableCount ?? 0;
+        const tot = s?.freshness?.summary?.totalChecked ?? 0;
+        const fail = s?.freshness?.summary?.failedCount ?? 0;
         if (tot > 0 && fail === tot) {
           return addToast(`Не удалось проверить CLI (ошибок: ${fail})`, 'err');
         }
         return addToast(`Свежесть CLI проверена (${tot} пров., обновлений: ${upd}${fail ? `, ошибок: ${fail}` : ''})`);
       }
       if (action === 'refresh-usage') {
-        await transport.callTool('app_refresh_usage', {});
+        const res = await transport.callTool('app_refresh_usage', {});
         await refreshDashboard(true);
+        const s = res?.structuredContent ?? res;
+        if (s?.ok === false || s?.skipped === true || res?.isError === true) {
+          return tr(res, '', 'Не удалось пересчитать телеметрию');
+        }
         return addToast('Телеметрия и стоимость пересчитаны');
       }
       if (action === 'set-usage-period') {
@@ -412,6 +420,7 @@ export function registerAppClickHandler({
         state.createAiTicketModal = false; state.newV2TaskModal = false; state.projectPlanModal = null;
         state.addExtensionModal = false; state.todoImportModal = false; state.artifactModal = null;
         state.workspaceModalOpen = false; state.quotaModalProviderId = ''; state.dsQuickModalOpen = false;
+        state.signalsDrawerOpen = false; state.sharedKbModalOpen = false;
         return render();
       }
       if (action === 'set-tasks-mode') {
@@ -513,10 +522,15 @@ export function registerAppClickHandler({
           reasoningEffort: document.getElementById('drawer-effort')?.value || '',
         });
         await refreshDashboard(true);
-        return addToast(`${cmd} (${tid}): ${res?.job?.jobId || 'OK'}`);
+        const s = res?.structuredContent ?? res;
+        if (s?.ok === false || s?.skipped === true || res?.isError === true) {
+          return tr(res, '', `Ошибка ${cmd} (${tid})`);
+        }
+        return addToast(`${cmd} (${tid}): ${s?.job?.jobId || 'OK'}`);
       }
       if (action === 'read-ticket-artifact') {
         const res = await transport.callTool('app_read_artifact', { kind: btn.dataset.kind, ticketId: btn.dataset.ticket });
+        if (res?.ok === false || res?.skipped === true || res?.isError === true) return tr(res, '', 'Не удалось прочитать артефакт');
         state.artifactModal = { title: res.title, content: res.content };
         return render();
       }

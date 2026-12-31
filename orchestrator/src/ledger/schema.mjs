@@ -391,6 +391,7 @@ CREATE TABLE IF NOT EXISTS pilot_submissions (
 CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(project_id, lifecycle_state);
 CREATE INDEX IF NOT EXISTS idx_runs_model ON runs(provider_id, model_id, created_at_utc);
 CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id, seq);
+CREATE INDEX IF NOT EXISTS idx_events_type ON events(event_type, seq);
 CREATE INDEX IF NOT EXISTS idx_assignments_task ON assignments(task_id, status);
 CREATE INDEX IF NOT EXISTS idx_merge_train_status ON merge_train(status, position);
 CREATE INDEX IF NOT EXISTS idx_permits_project_state ON permits(project_id, state);
