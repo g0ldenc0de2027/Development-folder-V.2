@@ -1,10 +1,10 @@
 import crypto from 'node:crypto';
 
 export const SESSION_CAPABILITY_HEADER = 'x-df-session-capability';
-export const SESSION_COOKIE_NAME = 'df_session';
-export const MAX_LOCAL_SESSION_TTL_MS = 12 * 3600 * 1000;
-export const DEFAULT_TRUSTED_SERVER_ORIGIN = 'http://127.0.0.1:4300';
-export const DEFAULT_ALLOWED_ORIGINS = Object.freeze([
+const SESSION_COOKIE_NAME = 'df_session';
+const MAX_LOCAL_SESSION_TTL_MS = 12 * 3600 * 1000;
+const DEFAULT_TRUSTED_SERVER_ORIGIN = 'http://127.0.0.1:4300';
+const DEFAULT_ALLOWED_ORIGINS = Object.freeze([
   'http://127.0.0.1:4300',
   'http://127.0.0.1:5173',
   'http://localhost:5173',

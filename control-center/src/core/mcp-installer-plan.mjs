@@ -145,7 +145,7 @@ function joinWinAware(base, seg) {
   return `${b}${sep}${seg.replace(/\//g, sep)}`;
 }
 
-export function formatEntryForTarget(entry, entryFormat = '') {
+function formatEntryForTarget(entry, entryFormat = '') {
   if (entryFormat === 'opencode-local') {
     const cmdArr = [entry?.command || '', ...(Array.isArray(entry?.args) ? entry.args : [])].filter((x) => String(x).length > 0);
     return { type: 'local', command: cmdArr };

@@ -13,6 +13,7 @@ import {
   buildAlpLutClientEnvelope,
   evaluateReleasePassport,
 } from '../core/alp-lut-release-passport.mjs';
+import { analyzeRepoStructuralDiff } from '../core/pr-structural-diff.mjs';
 import {
   computeDelimiterAwareStructuralDiff,
   getLanguageSyntaxConfig,
@@ -124,6 +125,7 @@ export function buildBatchMergeSummary(repos = []) {
 export function createPrReleaseGateModule() {
   let cachedPrs = null;
   let cachedRunnerState = null;
+  let cachedStructuralDiff = null;
 
   async function refreshAll(ctx) {
     const [v2, kb] = await Promise.all([
@@ -512,13 +514,13 @@ export function createPrReleaseGateModule() {
           type: 'object',
           additionalProperties: false,
           properties: {
-            action: { type: 'string', enum: ['evaluate_passport', 'build_alp_lut_envelope'] },
+            action: { type: 'string', enum: ['evaluate_passport', 'build_alp_lut_envelope', 'analyze_structural_diff'] },
             payload: { type: 'object', additionalProperties: true },
           },
           required: ['action'],
         },
         visibility: ['app'],
-        async handler(args) {
+        async handler(args, ctx) {
           const action = String(args?.action || '').trim();
           const payload = args?.payload && typeof args.payload === 'object' && !Array.isArray(args.payload)
             ? args.payload
@@ -529,6 +531,14 @@ export function createPrReleaseGateModule() {
           if (action === 'evaluate_passport') {
             const generatedAt = payload.generatedAt || new Date().toISOString();
             return evaluateReleasePassport({ ...payload, generatedAt });
+          }
+          if (action === 'analyze_structural_diff') {
+            const repoRoot = payload.repoRoot || ctx?.roots?.v2Root || ctx?.workspaceRoot || '';
+            return analyzeRepoStructuralDiff({
+              repoRoot,
+              baseRef: String(payload.baseRef || ''),
+              headRef: String(payload.headRef || ''),
+            });
           }
           return { ok: false, recoverable: true, code: 'INVALID_RELEASE_PASSPORT_ACTION', guidance: `Unsupported action: ${action}` };
         },
@@ -560,12 +570,17 @@ export function createPrReleaseGateModule() {
           runners: null,
         },
       };
+      const DIFF_CACHE_TTL_MS = 60_000;
+      const diffRepoRoot = ctx?.roots?.v2Root || ctx?.workspaceRoot || '';
+      const nowDiffMs = Date.now();
+      if (!cachedStructuralDiff || cachedStructuralDiff.repoRoot !== diffRepoRoot || (nowDiffMs - cachedStructuralDiff.atMs) > DIFF_CACHE_TTL_MS) {
+        const diffSummary = await analyzeRepoStructuralDiff({ repoRoot: diffRepoRoot });
+        cachedStructuralDiff = { repoRoot: diffRepoRoot, atMs: nowDiffMs, summary: diffSummary };
+      }
       data.structuralDiffSummary = {
-        available: false,
-        mode: 'awaiting_pr_diff',
+        ...cachedStructuralDiff.summary,
         openPrs: data.totalOpen,
-        reason: data.totalOpen > 0 ? 'PR_DIFF_NOT_FETCHED' : 'NO_PR_DIFF_INPUTS',
-        checker: 'checkPrReleaseReadiness',
+        checker: 'analyzeRepoStructuralDiff',
       };
       return {
         descriptor: {

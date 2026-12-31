@@ -3,6 +3,10 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import { finished } from 'node:stream/promises';
 import { ArbiterError } from '../ledger/db.mjs';
+import {
+  resolveAppContainerCapabilities,
+  runInWindowsAppContainer,
+} from './appcontainer-sandbox.mjs';
 import { killProcessTree, runWithWin32JobObject, spawnJobBoundProcess } from './job-object.mjs';
 import { validateToolExecution } from './malfex-guard.mjs';
 
@@ -129,6 +133,9 @@ export async function runSandboxedCommand({
   sandboxActive = false,
   readOnlySafe = false,
   useWin32JobObject = false,
+  sandboxMode = 'job_object',
+  workspaceDir = '',
+  capabilities = null,
 } = {}) {
   const perm = resolvePermissionLevel({
     runnerVerified,
@@ -158,6 +165,42 @@ export async function runSandboxedCommand({
 
   if (typeof command !== 'string' || command.trim().length === 0 || /[&|;><`$()\r\n]/.test(command)) {
     throw new ArbiterError('ERR_UNSAFE_COMMAND', 400, `Command "${command}" contains invalid characters or is empty.`);
+  }
+
+  if (sandboxMode === 'appcontainer') {
+    const startedAtAppC = Date.now();
+    const resolvedCaps = resolveAppContainerCapabilities({
+      permissionLevel: perm.effectiveLevel,
+      requested: capabilities || { workspaceRead: true, workspaceWrite: perm.effectiveLevel !== 'P0' },
+    });
+    const appcRes = await runInWindowsAppContainer({
+      command,
+      args,
+      cwd,
+      workspaceDir: workspaceDir || cwd,
+      capabilities: resolvedCaps.effective,
+      permissionLevel: perm.effectiveLevel,
+      timeoutMs,
+      maxOutputBytes: Math.max(1024, Number(maxBufferBytes) || DEFAULT_MAX_BUFFER_BYTES),
+    });
+    return {
+      ok: appcRes.ok,
+      supported: appcRes.supported,
+      exitCode: appcRes.exitCode,
+      signal: appcRes.timedOut ? 'SIGKILL' : null,
+      timedOut: appcRes.timedOut,
+      sandboxMode: 'appcontainer',
+      appContainerSid: appcRes.appContainerSid,
+      capabilities: appcRes.capabilities,
+      durationMs: Date.now() - startedAtAppC,
+      stdout: appcRes.stdout,
+      stderr: appcRes.stderr,
+      errorCode: appcRes.errorCode || '',
+      stdoutPath: null,
+      stderrPath: null,
+      permissionLevel: perm.effectiveLevel,
+      degradedToReadOnly: perm.degraded,
+    };
   }
 
   if (useWin32JobObject) {

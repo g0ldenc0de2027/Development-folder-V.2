@@ -5,16 +5,12 @@ import {
   buildInspectorInvocation,
   defaultCliExecutor,
 } from './improvement-inspector-runner.mjs';
-import { getGlobalLlmCircuitBreaker } from './llm-circuit-breaker.mjs';
+import { getPersistentLlmCircuitBreaker } from './llm-circuit-breaker-store.mjs';
 import {
   hasRetrievalSubject,
   hybridRankCatalogRecords,
   quotaRoundRobinByBlockType,
 } from './kb-hybrid-search.mjs';
-import {
-  orderAvailableEnginesIdleFirst,
-  selectMemoryModel,
-} from './kb-provenance-consolidation.mjs';
 import { redactSecrets } from './redaction.mjs';
 
 const MAX_REPLY_CHARS = 12000;
@@ -191,7 +187,7 @@ export async function runFleetPrompt({
       latencyMs: 0,
     };
   }
-  const breaker = bypassCircuitBreaker ? null : (circuitBreaker || getGlobalLlmCircuitBreaker());
+  const breaker = bypassCircuitBreaker ? null : (circuitBreaker || getPersistentLlmCircuitBreaker());
   const nowStart = Date.now();
   let startGeneration = null;
   if (breaker) {
@@ -276,14 +272,6 @@ async function readCatalogRecords(catalogPath) {
   } catch {
     return [];
   }
-}
-
-export function orderFleetEnginesIdleFirst(engines = []) {
-  return orderAvailableEnginesIdleFirst(engines);
-}
-
-export function resolveMemoryModelTier(opts = {}) {
-  return selectMemoryModel(opts);
 }
 
 export async function recallKbContext({

@@ -165,7 +165,7 @@ async function probeDeclarativeProvider(spec, options = {}) {
   };
 }
 
-export async function discoverExtendedAndCustomProviders({
+async function discoverExtendedAndCustomProviders({
   store,
   controlConfig,
   workbuddyHomeOverride = '',

@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
  * Clean-room implementation for Wave 2 (T-587: DF-MEM-09, DF-MEM-11, IMP-0228/0229/0230/0215).
  */
 
-export const NON_INVALIDATING_OUTCOMES = Object.freeze(new Set([
+const NON_INVALIDATING_OUTCOMES = Object.freeze(new Set([
   'timeout', 'blocked', 'error', 'skipped', 'unavailable',
 ]));
 
@@ -50,7 +50,7 @@ function normWords(text) {
 /**
  * Hash a single turn pointer `[role, text]` using SHA-256 without retaining raw prose.
  */
-export function hashTurnPointer(role, text) {
+function hashTurnPointer(role, text) {
   return sha256Hex(JSON.stringify([String(role || ''), String(text || '')]));
 }
 
@@ -414,7 +414,7 @@ export function classifyMemorySentenceZeroLlm(text) {
 /**
  * Extract numeric, version, and unit anchors that must survive compaction verbatim.
  */
-export function extractNumericAnchors(text) {
+function extractNumericAnchors(text) {
   const matches = String(text || '').match(NUMERIC_ANCHOR_RE) || [];
   return [...new Set(matches.map((m) => m.toLowerCase()))];
 }

@@ -17,7 +17,7 @@ export const NPM_CLI_PACKAGES = Object.freeze({
   opencode: 'opencode-ai',
 });
 
-export const DEFAULT_FRESHNESS_TTL_MS = 6 * 3600 * 1000;
+const DEFAULT_FRESHNESS_TTL_MS = 6 * 3600 * 1000;
 const CACHE_FILENAME = 'cli-freshness-cache.json';
 
 export function parseSemverFromText(text) {

@@ -8,8 +8,8 @@ const LEGACY_CAS_FILENAME = 'local-cas-cache.json';
 const LEGACY_STATS_FILENAME = 'cache-engine-stats.json';
 const CAS_BUSY_DEADLINE_MS = 5000;
 const CAS_BUSY_STEP_TIMEOUT_MS = 250;
-export const DEFAULT_CAS_MAX_ENTRIES = 500;
-export const DEFAULT_CAS_TTL_MS = 6 * 3600 * 1000;
+const DEFAULT_CAS_MAX_ENTRIES = 500;
+const DEFAULT_CAS_TTL_MS = 6 * 3600 * 1000;
 export const CACHE_MODES = Object.freeze(['OFF', 'SHADOW', 'WRITE_ONLY', 'READ_ONLY', 'READ_WRITE']);
 export const FORBIDDEN_CACHE_TYPES = Object.freeze([
   'effect',
@@ -145,7 +145,7 @@ export function estimateTokens(text) {
   return Math.ceil(String(text || '').length / 3.5);
 }
 
-export function canonicalizeJson(value) {
+function canonicalizeJson(value) {
   if (Array.isArray(value)) {
     return `[${value.map((item) => canonicalizeJson(item)).join(',')}]`;
   }

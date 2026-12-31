@@ -48,6 +48,11 @@ import {
   exportOtelSpan,
 } from '../telemetry/otel-exporter.mjs';
 import { WatchdogSupervisor, resolveGovernanceRoleScope } from '../watchdog/supervisor-tiers.mjs';
+import {
+  intersectCapabilities,
+  probeAppContainerSandbox,
+  unionCapabilities,
+} from './appcontainer-sandbox.mjs';
 import { formatCommitTrailers, parseCommitTrailers } from './pull-git.mjs';
 import {
   SHARED_CAS_ENV_KEYS,
@@ -200,5 +205,22 @@ export function runTelemetryAuditCommand() {
     otelHttpExporterReady: Boolean(otelProbe),
     watchdogReady: witnessProbe[0]?.presumedDead === false,
     governanceScopeSample: scope,
+  };
+}
+
+/**
+ * Runs a real Windows AppContainer isolation self-probe (blocks outside write & P0 write, allows P1 workspace write).
+ */
+export async function runSandboxProbeCommand({ flags = {} } = {}) {
+  const capReadOnly = intersectCapabilities({ workspaceRead: true, workspaceWrite: true }, { workspaceRead: true });
+  const capUnion = unionCapabilities({ workspaceRead: true }, { networkLoopback: true });
+  const probe = await probeAppContainerSandbox({
+    workspaceDir: typeof flags.workspace === 'string' ? flags.workspace : '',
+    outsideProbeDir: typeof flags.outside === 'string' ? flags.outside : '',
+  });
+  return {
+    command: 'sandbox-probe',
+    ...probe,
+    capabilityAlgebraOk: capReadOnly.workspaceWrite === false && capUnion.networkLoopback === true,
   };
 }

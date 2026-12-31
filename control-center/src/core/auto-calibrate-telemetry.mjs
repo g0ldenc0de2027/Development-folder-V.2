@@ -4,7 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { redactSecrets } from './redaction.mjs';
 
-export function emptyAutoCalibrateSummary(sourceState = 'missing') {
+function emptyAutoCalibrateSummary(sourceState = 'missing') {
   return {
     available: false,
     sourceState,
@@ -32,7 +32,7 @@ export function emptyAutoCalibrateSummary(sourceState = 'missing') {
   };
 }
 
-export function resolveAutoCalibrateDbPath(explicitPath = '') {
+function resolveAutoCalibrateDbPath(explicitPath = '') {
   const cleanExplicit = String(explicitPath || '').trim();
   if (cleanExplicit) return path.resolve(cleanExplicit);
   const envPath = String(process.env.AUTO_CALIBRATE_DB || process.env.TOKEN_CRAFT_AC_DB || '').trim();

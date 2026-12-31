@@ -5,7 +5,6 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   SUPPORTED_CODE_EXTS,
   detectLanguage,
-  extractDiagramGraphEdges,
   extractFileGraph,
   renderNumberedSnippet,
 } from './code-graph-parser.mjs';
@@ -30,7 +29,6 @@ export function claimPublicationFence(fencePath, ownerTag = 'worker') {
   }
 }
 
-export { extractDiagramGraphEdges };
 import { createWalValve } from './sqlite-wal-valve.mjs';
 import { hardenNtfsDaclSync } from './win-safe-io.mjs';
 import { inspectGitWorktreeState } from './worktree-guard.mjs';

@@ -6,7 +6,7 @@
  */
 
 export const MAX_ACP_DENIAL_ROUNDS = 2;
-export const ACP_PERMISSION_MODES = Object.freeze(['readOnly', 'limited', 'full']);
+const ACP_PERMISSION_MODES = Object.freeze(['readOnly', 'limited', 'full']);
 
 const SHELL_META_RE = /[>|;&`\r\n]|\$\(/;
 const ALLOWED_READONLY_BASE = new Set([

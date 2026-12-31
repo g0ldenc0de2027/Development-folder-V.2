@@ -150,6 +150,7 @@ test('Improvement Journal exposes audit_shelfware and seeds deduplicated shelfwa
     await fs.mkdir(path.join(synRoot, 'config'), { recursive: true });
     await fs.copyFile(path.join(REPO_ROOT, 'scripts', 'verify-no-shelfware.mjs'), path.join(synRoot, 'scripts', 'verify-no-shelfware.mjs'));
     await fs.copyFile(path.join(REPO_ROOT, 'scripts', 'lib', 'dom-contract.mjs'), path.join(synRoot, 'scripts', 'lib', 'dom-contract.mjs'));
+    await fs.copyFile(path.join(REPO_ROOT, 'scripts', 'lib', 'esm-export-graph.mjs'), path.join(synRoot, 'scripts', 'lib', 'esm-export-graph.mjs'));
     await fs.writeFile(path.join(synRoot, 'control-center', 'src', 'server', 'mcp-server.mjs'), "export const ok = true;\n", 'utf8');
     await fs.writeFile(path.join(synRoot, 'control-center', 'src', 'core', 'orphan-demo.mjs'), "export const dead = 1;\n", 'utf8');
     await fs.writeFile(path.join(synRoot, 'control-center', 'src', 'ui', 'app.mjs'), "export const ui = true;\n", 'utf8');

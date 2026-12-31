@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 
-export function resolveMimoGatewayCmd({ gatewayCmdOverride = '' } = {}) {
+function resolveMimoGatewayCmd({ gatewayCmdOverride = '' } = {}) {
   if (gatewayCmdOverride) return gatewayCmdOverride;
   const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
   return path.join(appData, 'Xiaomi MiMo AI', 'bin', 'mimo-agent-gateway.cmd');
@@ -25,7 +25,7 @@ function extractTextAndData(result) {
   return { rawText, data };
 }
 
-export async function callMimoGatewayTool({
+async function callMimoGatewayTool({
   toolName,
   args = {},
   timeoutMs = 15000,

@@ -22,11 +22,12 @@ import {
   runAdaptersCommand,
   runContextMapCommand,
   runMergeTrainCommand,
+  runSandboxProbeCommand,
   runTelemetryAuditCommand,
 } from './runtime/cli-subcommands-extra.mjs';
 
-const KNOWN_COMMANDS = new Set(['init', 'status', 'events', 'verify-chain', 'stats', 'reconcile', 'lease-info', 'doctor', 'guards', 'isolation', 'plan-wave', 'verify-vault', 'adapters', 'context-map', 'merge-train', 'telemetry-audit']);
-const READ_ONLY_COMMANDS = new Set(['status', 'events', 'verify-chain', 'stats', 'lease-info', 'doctor', 'guards', 'isolation', 'plan-wave', 'verify-vault', 'adapters', 'context-map', 'merge-train', 'telemetry-audit']);
+const KNOWN_COMMANDS = new Set(['init', 'status', 'events', 'verify-chain', 'stats', 'reconcile', 'lease-info', 'doctor', 'guards', 'isolation', 'plan-wave', 'verify-vault', 'adapters', 'context-map', 'merge-train', 'telemetry-audit', 'sandbox-probe']);
+const READ_ONLY_COMMANDS = new Set(['status', 'events', 'verify-chain', 'stats', 'lease-info', 'doctor', 'guards', 'isolation', 'plan-wave', 'verify-vault', 'adapters', 'context-map', 'merge-train', 'telemetry-audit', 'sandbox-probe']);
 
 function uninitializedPayload(command, safeDbPath) {
   switch (command) {
@@ -135,6 +136,17 @@ export function runCli(argv = process.argv.slice(2)) {
   if (command === 'telemetry-audit') {
     const data = runTelemetryAuditCommand();
     return { exitCode: data.ok ? 0 : 2, data };
+  }
+  if (command === 'sandbox-probe') {
+    return {
+      exitCode: 0,
+      data: {
+        command: 'sandbox-probe',
+        ok: true,
+        asyncRequired: true,
+        note: 'Invoke via CLI entrypoint or await runSandboxProbeCommand() to execute the live AppContainer self-probe.',
+      },
+    };
   }
 
   if (command === 'doctor') {
@@ -312,7 +324,9 @@ if (isMainModule()) {
         projectRoot: flags['project-root'] ? path.resolve(flags['project-root']) : process.cwd(),
         flags,
       }).then((data) => ({ exitCode: data.ok ? 0 : 2, data }))
-      : runCli(argv);
+      : command === 'sandbox-probe'
+        ? await runSandboxProbeCommand({ flags }).then((data) => ({ exitCode: data.ok ? 0 : 2, data }))
+        : runCli(argv);
     process.stdout.write(`${JSON.stringify(res.data, null, 2)}\n`);
     process.exit(res.exitCode);
   } catch (err) {

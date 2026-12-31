@@ -10,7 +10,7 @@ export const IDEA_STAGES = Object.freeze([
 export const IDEA_VERDICTS = Object.freeze(['PENDING', 'GO', 'WATCH', 'NO_GO']);
 export const IDEA_MARKETS = Object.freeze(['ru_intl', 'ru', 'intl']);
 export const WTP_STAGES = Object.freeze(['W0', 'W1', 'W2', 'W3', 'W4']);
-export const DEFAULT_RADAR_THRESHOLDS = Object.freeze({
+const DEFAULT_RADAR_THRESHOLDS = Object.freeze({
   market: 'ru_intl',
   goMinScore: 70,
   watchMinScore: 45,

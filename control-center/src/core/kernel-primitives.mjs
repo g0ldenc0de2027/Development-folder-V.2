@@ -50,7 +50,7 @@ function normalizeForCanonicalJson(value, seen = new WeakSet()) {
   }
 }
 
-export function canonicalJsonStringify(value) {
+function canonicalJsonStringify(value) {
   return JSON.stringify(normalizeForCanonicalJson(value));
 }
 

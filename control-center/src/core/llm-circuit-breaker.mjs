@@ -4,7 +4,7 @@
  * Strict pure L1a: zero node:* imports, explicit clock (nowMs), no global IO.
  */
 
-export const DEFAULT_COOLDOWN_LADDER_MS = Object.freeze([
+const DEFAULT_COOLDOWN_LADDER_MS = Object.freeze([
   60_000,
   300_000,
   1_800_000,
@@ -170,11 +170,57 @@ export function createLlmCircuitBreaker({ cooldownLadderMs = DEFAULT_COOLDOWN_LA
       }
       states.delete(String(providerId).trim().toLowerCase());
     },
+
+    exportState(nowMs = 0) {
+      const ts = Number.isFinite(Number(nowMs)) ? Number(nowMs) : 0;
+      const providers = {};
+      for (const [key, st] of states.entries()) {
+        if (st.openUntilMs > ts || st.fails > 0) {
+          providers[key] = {
+            fails: st.fails,
+            trips: st.trips,
+            openUntilMs: st.openUntilMs,
+            generation: st.generation,
+            lastKind: st.lastKind,
+            lastReason: st.lastReason,
+          };
+        }
+      }
+      return { schemaVersion: 1, savedAtMs: ts, providers };
+    },
+
+    hydrateState(saved, nowMs = 0) {
+      const ts = Number.isFinite(Number(nowMs)) ? Number(nowMs) : 0;
+      const providers = saved && typeof saved === 'object' && saved.providers && typeof saved.providers === 'object'
+        ? saved.providers
+        : null;
+      if (!providers) return { restoredCount: 0, prunedCount: 0 };
+      let restoredCount = 0;
+      let prunedCount = 0;
+      for (const [rawKey, entry] of Object.entries(providers)) {
+        const key = String(rawKey || '').trim().toLowerCase();
+        if (!key || !entry || typeof entry !== 'object') {
+          prunedCount += 1;
+          continue;
+        }
+        const openUntilMs = Number(entry.openUntilMs || 0);
+        if (!Number.isFinite(openUntilMs) || openUntilMs <= ts) {
+          prunedCount += 1;
+          continue;
+        }
+        const cur = states.get(key);
+        const nextGen = Math.max(cur?.generation || 0, Math.max(0, Math.floor(Number(entry.generation) || 0))) + 1;
+        states.set(key, {
+          fails: Math.max(0, Math.floor(Number(entry.fails) || 0)),
+          trips: Math.max(0, Math.floor(Number(entry.trips) || 0)),
+          openUntilMs,
+          generation: nextGen,
+          lastKind: String(entry.lastKind || ''),
+          lastReason: String(entry.lastReason || ''),
+        });
+        restoredCount += 1;
+      }
+      return { restoredCount, prunedCount };
+    },
   };
-}
-
-const GLOBAL_LLM_BREAKER = createLlmCircuitBreaker();
-
-export function getGlobalLlmCircuitBreaker() {
-  return GLOBAL_LLM_BREAKER;
 }

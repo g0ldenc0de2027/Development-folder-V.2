@@ -66,7 +66,7 @@ async function probeSingleBin(name) {
   }
 }
 
-export async function probeLocalToolchain({ forceRefresh = false } = {}) {
+async function probeLocalToolchain({ forceRefresh = false } = {}) {
   const now = Date.now();
   if (!forceRefresh && cachedToolchain && (now - cachedToolchainAt) < TOOLCHAIN_TTL_MS) {
     return cachedToolchain;
@@ -79,7 +79,7 @@ export async function probeLocalToolchain({ forceRefresh = false } = {}) {
   return result;
 }
 
-export async function checkWindowsIntegrityRisk(dirPath) {
+async function checkWindowsIntegrityRisk(dirPath) {
   const raw = String(dirPath || '').trim();
   const warnings = [];
   if (!raw) return warnings;

@@ -11,7 +11,7 @@ import { EFFECT_CLASSES, evaluatePolicyKernel, policyValueDigest } from './polic
  *  - Module policies can strengthen built-in requirements.
  */
 
-export const AUTH_CLASSES = Object.freeze([
+const AUTH_CLASSES = Object.freeze([
   'public-read',
   'authenticated-read',
   'authenticated-write',

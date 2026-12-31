@@ -210,7 +210,7 @@ export function writeNewFileExclusive(rootDir, relativeInput, content, { encodin
 // 2. safeExec (Hardened subprocess runner)
 // ============================================================================
 
-export function buildFilteredEnv(sourceEnv, allowedKeys = []) {
+function buildFilteredEnv(sourceEnv, allowedKeys = []) {
   const definedOnly = Object.create(null);
   for (const [k, v] of Object.entries(sourceEnv || {})) {
     if (v !== undefined) definedOnly[k] = v;

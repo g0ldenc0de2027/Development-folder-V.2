@@ -9,9 +9,9 @@ export const CEM_BRIEF_VERSION = 'cem-brief.v1';
 export const CEM_DEFAULT_MAX_BYTES = 8192;
 export const CEM_EXTENDED_MAX_BYTES = 16384;
 
-export const ALLOWED_IDES = Object.freeze(['codex', 'antigravity']);
-export const ALLOWED_PROVIDER_MODES = Object.freeze(['local', 'external', 'unknown']);
-export const SECTION_ORDER = Object.freeze([
+const ALLOWED_IDES = Object.freeze(['codex', 'antigravity']);
+const ALLOWED_PROVIDER_MODES = Object.freeze(['local', 'external', 'unknown']);
+const SECTION_ORDER = Object.freeze([
   'goal_constraint',
   'owner_decision',
   'observed_fact',
@@ -19,9 +19,9 @@ export const SECTION_ORDER = Object.freeze([
   'hypothesis',
   'open_question_next_step',
 ]);
-export const ALLOWED_ACTIONS = Object.freeze(['keep', 'summarize', 'exclude']);
-export const ALLOWED_VERIFICATION_STATUSES = Object.freeze(['PASS', 'FAIL', 'NOT_RUN', 'UNKNOWN']);
-export const ALLOWED_SOURCE_TYPES = Object.freeze(['fragment', 'repo_file']);
+const ALLOWED_ACTIONS = Object.freeze(['keep', 'summarize', 'exclude']);
+const ALLOWED_VERIFICATION_STATUSES = Object.freeze(['PASS', 'FAIL', 'NOT_RUN', 'UNKNOWN']);
+const ALLOWED_SOURCE_TYPES = Object.freeze(['fragment', 'repo_file']);
 
 const UTF8_ENCODER = new TextEncoder();
 
@@ -211,7 +211,7 @@ function normalizeRelativeRepoPath(relPath) {
 /**
  * Creates an empty in-memory binding registry (CEM-001). Never auto-discovers by name/origin.
  */
-export function createBindingRegistry() {
+function createBindingRegistry() {
   return {
     entries: new Map(),
     ambiguousKeys: new Set(),
@@ -228,7 +228,7 @@ function bindingKey(projectId, worktreeId) {
  * @param {ReturnType<createBindingRegistry>} registry
  * @param {object} binding
  */
-export function registerBinding(registry, binding) {
+function registerBinding(registry, binding) {
   if (!registry || !(registry.entries instanceof Map) || !(registry.ambiguousKeys instanceof Set)) {
     return { ok: false, errorCode: 'INVALID_REGISTRY' };
   }
@@ -304,7 +304,7 @@ export function registerBinding(registry, binding) {
  * @param {ReturnType<createBindingRegistry>} registry
  * @param {object} query
  */
-export function resolveBinding(registry, query) {
+function resolveBinding(registry, query) {
   if (!query || typeof query !== 'object') {
     return { ok: false, errorCode: 'INVALID_QUERY' };
   }

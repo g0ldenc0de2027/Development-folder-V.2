@@ -134,7 +134,7 @@ export function hardenNtfsDaclSync(targetPath, { isDir = false, strict = true, f
   }
 }
 
-export async function hardenNtfsDacl(targetPath, opts = {}) {
+async function hardenNtfsDacl(targetPath, opts = {}) {
   return hardenNtfsDaclSync(targetPath, opts);
 }
 
@@ -191,7 +191,7 @@ function isPidAlive(pid) {
  * Probe OS process liveness and StartTime (with `windowsHide: true` on Win32)
  * to prevent PID-reuse false positives during stale-lock reclamation.
  */
-export function probeProcessStartTime(pid) {
+function probeProcessStartTime(pid) {
   const num = Number(pid);
   if (!Number.isInteger(num) || num <= 0) return { alive: false, startTime: '' };
   if (!isPidAlive(num)) return { alive: false, startTime: '' };
