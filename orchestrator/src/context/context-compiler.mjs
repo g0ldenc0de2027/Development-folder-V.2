@@ -43,13 +43,16 @@ export function resolvePlaceholders(templateText, placeholders = {}) {
 function sanitizePlaceholders(placeholders = {}, dropped = []) {
   const safe = {};
   for (const [k, v] of Object.entries(placeholders || {})) {
-    if (k.startsWith('LESSON:')) {
-      const scan = wrapUntrustedMarkdownAsData(k, String(v ?? ''));
+    const rawVal = typeof v === 'string' ? v : JSON.stringify(v ?? '');
+    if (k.startsWith('LESSON:') || k.startsWith('SPEC:') || k.startsWith('CONTRACT:')) {
+      const scan = wrapUntrustedMarkdownAsData(k, rawVal);
       if (scan.flagged) {
-        dropped.push({ category: 'lesson_placeholder', id: k, tokens: estimateTokens(String(v ?? '')), reason: 'lesson_injection_quarantined' });
-        safe[k] = '[QUARANTINED_LESSON]';
+        dropped.push({ category: 'lesson_placeholder', id: k, tokens: estimateTokens(rawVal), reason: 'lesson_injection_quarantined' });
+        safe[k] = k.startsWith('LESSON:') ? '[QUARANTINED_LESSON]' : '[QUARANTINED_PLACEHOLDER]';
         continue;
       }
+      safe[k] = scan.wrapped;
+      continue;
     }
     safe[k] = v;
   }
@@ -207,12 +210,13 @@ export function compileContextPack({
       (b?.priority ?? b?.relevance ?? 0) - (a?.priority ?? a?.relevance ?? 0)
     );
     for (const item of sorted) {
-      const payloadText = item?.text ?? item?.content ?? (typeof item === 'string' ? item : JSON.stringify(item ?? ''));
+      const rawPayload = item?.text ?? item?.content ?? (typeof item === 'string' ? item : JSON.stringify(item ?? ''));
+      const payloadText = typeof rawPayload === 'string' ? rawPayload : JSON.stringify(rawPayload ?? '');
       const mustWrap = item?.untrusted === true || (untrustedByDefaultCategories.has(category) && item?.trusted !== true);
       let finalPayload = payloadText;
       let injectionFlagged = false;
 
-      if (mustWrap && typeof payloadText === 'string') {
+      if (mustWrap) {
         const sanitized = wrapUntrustedMarkdownAsData(item?.sourcePath || item?.id || category, payloadText);
         if (sanitized.flagged) {
           dropped.push({
@@ -224,7 +228,7 @@ export function compileContextPack({
           continue;
         }
         finalPayload = sanitized.wrapped;
-        injectionFlagged = false;
+        injectionFlagged = Boolean(sanitized.flagged);
       }
 
       const estimated = estimateTokens(finalPayload);
@@ -255,14 +259,17 @@ export function compileContextPack({
   const { kept: keptHistory, usedTokens: T_history } = keepItems('history', historyItems);
   const { kept: keptEvidence, usedTokens: T_evidence } = keepItems('evidence', evidenceItems);
 
+  const hashStr = (s) => createHash('sha256').update(String(s ?? '')).digest('hex');
   const digestEntries = [
-    ...keptSkills.map((x, i) => `S:${x?.id ?? i}:${createHash('sha256').update(String(x?.text ?? x?.content ?? x ?? '')).digest('hex')}`),
-    ...keptRetrieval.map((x, i) => `R:${x?.id ?? i}:${createHash('sha256').update(String(x?.text ?? x?.content ?? x ?? '')).digest('hex')}`),
-    ...keptEvidence.map((x, i) => `E:${x?.id ?? i}:${createHash('sha256').update(String(x?.text ?? x?.content ?? x ?? '')).digest('hex')}`),
+    `RULES:${hashStr(resolvedRules)}`,
+    `TASK:${hashStr(resolvedTask)}`,
+    ...acceptanceCriteria.map((c, i) => `AC:${i}:${hashStr(typeof c === 'string' ? c : JSON.stringify(c))}`),
+    ...keptHistory.map((x, i) => `H:${x?.id ?? i}:${hashStr(x?.text ?? x?.content ?? JSON.stringify(x ?? ''))}`),
+    ...keptSkills.map((x, i) => `S:${x?.id ?? i}:${hashStr(x?.text ?? x?.content ?? JSON.stringify(x ?? ''))}`),
+    ...keptRetrieval.map((x, i) => `R:${x?.id ?? i}:${hashStr(x?.text ?? x?.content ?? JSON.stringify(x ?? ''))}`),
+    ...keptEvidence.map((x, i) => `E:${x?.id ?? i}:${hashStr(x?.text ?? x?.content ?? JSON.stringify(x ?? ''))}`),
   ].sort();
-  const contentDigest = digestEntries.length > 0
-    ? createHash('sha256').update(digestEntries.join('|')).digest('hex').slice(0, 16)
-    : '';
+  const contentDigest = createHash('sha256').update(digestEntries.join('|')).digest('hex').slice(0, 16);
 
   return {
     cacheKey: buildPromptCacheKey({ projectId, scope, specEpoch, modelId, contentDigest, retrievalDigest: contentDigest }),

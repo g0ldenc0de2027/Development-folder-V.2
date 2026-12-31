@@ -397,7 +397,7 @@ switch ($commandKey) {
     }
 
     'gate' {
-        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Intake', 'Contract', 'Lifecycle', 'Oracle', 'AgenticSbom', 'Capabilities', 'HighTrust', 'Design', 'LocalCi', 'TrackedEol', 'ZeQuick', 'ProjectCi', 'DesktopInstaller', 'SastCanaries', 'ReleaseCheck', 'SecurityWatch', 'OfflineOnly', 'RequireSemgrep', 'DryRun', 'RequireEvidenceReports', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'ProtocolPath', 'QuestionsPath', 'GlossaryPath', 'ContractPath', 'RiskProfile', 'StatePath', 'TargetState', 'TargetPaths', 'TrustedApprovalKeysPath', 'EvidenceDir', 'SarifOutPath', 'LocalCiAction', 'LocalCiTarget', 'OutDir', 'TempRoot', 'RulesPath', 'Version', 'PreviousVersion', 'Remote', 'PolicyPath', 'WatchRoot', 'ApproveProjectPath', 'RevokeProjectPath', 'BaselineReportPath', 'ReportDir')
+        $parsed = Parse-CliTokens -Tokens $rest -SwitchFlags @('Quick', 'Full', 'PushSize', 'Spec', 'SpecConverge', 'Intake', 'Contract', 'Lifecycle', 'Oracle', 'AgenticSbom', 'Capabilities', 'HighTrust', 'Design', 'LocalCi', 'TrackedEol', 'ZeQuick', 'ProjectCi', 'DesktopInstaller', 'SastCanaries', 'ReleaseCheck', 'SecurityWatch', 'OfflineOnly', 'RequireSemgrep', 'DryRun', 'RequireEvidenceReports', 'Strict', 'Json') -ValueFlags @('ProjectRoot', 'BaseRef', 'PushRange', 'MaxBlobBytes', 'MaxTotalBytes', 'SpecPath', 'TraceabilityPath', 'AcceptanceDir', 'AssumptionsPath', 'ProtocolPath', 'QuestionsPath', 'GlossaryPath', 'ContractPath', 'RiskProfile', 'StatePath', 'TargetState', 'TargetPaths', 'TrustedApprovalKeysPath', 'EvidenceDir', 'SarifOutPath', 'LocalCiAction', 'LocalCiTarget', 'LocalCiMode', 'LocalCiReport', 'LocalCiPin', 'LocalCiFilter', 'OutDir', 'TempRoot', 'RulesPath', 'Version', 'PreviousVersion', 'Remote', 'PolicyPath', 'WatchRoot', 'ApproveProjectPath', 'RevokeProjectPath', 'BaselineReportPath', 'ReportDir')
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         $modeCount = @($parsed.Switches['Quick'], $parsed.Switches['Full'], $parsed.Switches['PushSize'], $parsed.Switches['Spec'], $parsed.Switches['SpecConverge'], $parsed.Switches['Intake'], $parsed.Switches['Contract'], $parsed.Switches['Lifecycle'], $parsed.Switches['Oracle'], $parsed.Switches['AgenticSbom'], $parsed.Switches['Capabilities'], $parsed.Switches['HighTrust'], $parsed.Switches['Design'], $parsed.Switches['LocalCi'], $parsed.Switches['TrackedEol'], $parsed.Switches['ZeQuick'], $parsed.Switches['ProjectCi'], $parsed.Switches['DesktopInstaller'], $parsed.Switches['SastCanaries'], $parsed.Switches['ReleaseCheck'], $parsed.Switches['SecurityWatch'] | Where-Object { $_ }).Count
         if ($modeCount -gt 1) { Fail 'DF_GATE_CONFLICTING_MODES' }
@@ -436,6 +436,7 @@ switch ($commandKey) {
                 Pop-Location
             }
         } elseif ($parsed.Switches['PushSize']) {
+            $global:LASTEXITCODE = 0
             $psArgs = @{ RepositoryRoot = $ctx.ProjectRoot }
             if ($parsed.Values.Contains('BaseRef')) { $psArgs['BaseRef'] = Assert-SafeGitRef -RefValue ([string]$parsed.Values['BaseRef']) -ErrorCode 'DF_INVALID_BASEREF' }
             if ($parsed.Values.Contains('PushRange')) { $psArgs['PushRange'] = [string]$parsed.Values['PushRange'] }
@@ -543,17 +544,41 @@ switch ($commandKey) {
             if ($lcAction -ceq 'status') {
                 $available = [ordered]@{}
                 foreach ($k in $lcEntries.Keys) { $available[$k] = [IO.File]::Exists($lcEntries[$k]) }
+                $lcStatus = if (@($available.Values | Where-Object { -not $_ }).Count -eq 0) { 'ready' } else { 'incomplete' }
                 Write-OutputResult -Data ([ordered]@{
                     mode        = 'local-ci'
                     action      = 'status'
-                    status      = if (@($available.Values | Where-Object { -not $_ }).Count -eq 0) { 'ready' } else { 'incomplete' }
+                    status      = $lcStatus
                     entrypoints = $available
                 }) -AsJson ([bool]$parsed.Switches['Json'])
+                if ($lcStatus -cne 'ready') { $dfHandlerExit = 1; return }
             } elseif ($lcEntries.Contains($lcAction)) {
                 $lcScript = $lcEntries[$lcAction]
                 if (-not [IO.File]::Exists($lcScript)) { Fail "DF_LOCAL_CI_ENTRY_MISSING:$lcAction" }
                 $lcArgs = @()
-                if ($parsed.Values.Contains('LocalCiTarget')) { $lcArgs += [string]$parsed.Values['LocalCiTarget'] }
+                if ($lcAction -ceq 'studio') {
+                    if (-not $parsed.Values.Contains('LocalCiMode') -or -not $parsed.Values.Contains('LocalCiTarget')) {
+                        Fail 'DF_LOCAL_CI_ARGS_REQUIRED:studio requires -LocalCiMode (demo|show|serve) and -LocalCiTarget <pilot.sqlite>'
+                    }
+                    $lcMode = ([string]$parsed.Values['LocalCiMode']).Trim().ToLowerInvariant()
+                    if ($lcMode -ceq 'serve') { Fail 'DF_LOCAL_CI_SERVE_INTERACTIVE_ONLY: run node scripts/local-ci/studio.mjs serve <pilot.sqlite> directly' }
+                    if ($lcMode -cnotin @('demo', 'show')) { Fail "DF_LOCAL_CI_INVALID_MODE:$lcMode" }
+                    $lcArgs = @($lcMode, [string]$parsed.Values['LocalCiTarget'])
+                    if ($parsed.Values.Contains('LocalCiReport')) { $lcArgs += [string]$parsed.Values['LocalCiReport'] }
+                } elseif ($lcAction -ceq 'offline-matrix') {
+                    if (-not $parsed.Values.Contains('LocalCiTarget') -or -not $parsed.Values.Contains('LocalCiReport') -or -not $parsed.Values.Contains('LocalCiPin')) {
+                        Fail 'DF_LOCAL_CI_ARGS_REQUIRED:offline-matrix requires -LocalCiTarget <root> -LocalCiReport <matrix.json> -LocalCiPin <sha256>'
+                    }
+                    $lcArgs = @([string]$parsed.Values['LocalCiTarget'], [string]$parsed.Values['LocalCiReport'], [string]$parsed.Values['LocalCiPin'])
+                    if ($parsed.Values.Contains('LocalCiFilter')) { $lcArgs += [string]$parsed.Values['LocalCiFilter'] }
+                } elseif ($lcAction -ceq 'install') {
+                    if (-not $parsed.Values.Contains('LocalCiTarget') -or -not $parsed.Values.Contains('LocalCiMode')) {
+                        Fail 'DF_LOCAL_CI_ARGS_REQUIRED:install requires -LocalCiTarget <projectDir> and -LocalCiMode (--check|--install)'
+                    }
+                    $lcInstMode = ([string]$parsed.Values['LocalCiMode']).Trim()
+                    if ($lcInstMode -cnotin @('--check', '--install')) { Fail "DF_LOCAL_CI_INVALID_MODE:$lcInstMode" }
+                    $lcArgs = @([string]$parsed.Values['LocalCiTarget'], $lcInstMode)
+                }
                 $lcRes = Invoke-NodeJsonScript -ScriptPath $lcScript -ScriptArgs $lcArgs -WorkingDirectory $ctx.ProjectRoot
                 if ($lcRes.ExitCode -ne 0) { Fail ("DF_LOCAL_CI_FAILED:$lcAction`:exit=$($lcRes.ExitCode)") }
                 $lcOut = if ($null -ne $lcRes.StdOut) { ([string]$lcRes.StdOut).Trim() } else { '' }
@@ -620,6 +645,7 @@ switch ($commandKey) {
             }
             Write-OutputResult -Data $rcOut -AsJson ([bool]$parsed.Switches['Json'])
         } elseif ($parsed.Switches['SecurityWatch']) {
+            $global:LASTEXITCODE = 0
             $swRoot = if ($parsed.Values.Contains('WatchRoot')) { [string]$parsed.Values['WatchRoot'] } else { $ctx.ProjectRoot }
             $swArgs = @{ Root = $swRoot }
             if ($parsed.Values.Contains('ApproveProjectPath')) { $swArgs['ApproveProjectPath'] = [string]$parsed.Values['ApproveProjectPath'] }

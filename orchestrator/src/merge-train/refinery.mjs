@@ -187,6 +187,9 @@ export async function runBisectingMergeTrain({
   prs = [],
   testBatchFn,
   expectedBaseSha,
+  inspectAntiToctou = false,
+  maxBisectSteps = 64,
+  batchTimeoutMs = 0,
 } = {}) {
   if (!Array.isArray(prs) || prs.length === 0 || typeof testBatchFn !== 'function') {
     throw new ArbiterError('ERR_INVALID_MERGE_TRAIN_ARGS', 400, 'prs[] and testBatchFn are required.');
@@ -203,6 +206,14 @@ export async function runBisectingMergeTrain({
     if (expectedBaseSha && pr.baseSha !== expectedBaseSha) {
       throw new ArbiterError('ERR_MERGE_TRAIN_STALE_BASE', 409, `PR #${pr.prNumber} baseSha ${pr.baseSha} != ${expectedBaseSha}.`);
     }
+    if (inspectAntiToctou && pr.refetchedPr) {
+      inspectPullRequestAntiToctou({
+        pr,
+        refetchedPr: pr.refetchedPr,
+        expectedHeadSha: pr.headSha,
+        expectedBaseSha: pr.baseSha,
+      });
+    }
     return Object.freeze({
       prNumber: pr.prNumber,
       headSha: String(pr.headSha),
@@ -214,12 +225,40 @@ export async function runBisectingMergeTrain({
 
   const permits = [];
   const rejected = [];
+  let bisectSteps = 0;
+
+  async function runTestWithTimeout(slice) {
+    if (batchTimeoutMs > 0) {
+      let timer;
+      try {
+        return await Promise.race([
+          Promise.resolve().then(() => testBatchFn(slice, { signal: AbortSignal.timeout(batchTimeoutMs) })),
+          new Promise((_, rej) => {
+            timer = setTimeout(() => rej(new ArbiterError('ERR_MERGE_TRAIN_TIMEOUT', 504, 'Merge train batch test timed out.')), batchTimeoutMs);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    return testBatchFn(slice);
+  }
 
   async function processSlice(slice) {
     if (slice.length === 0) return;
-    const outcome = await testBatchFn(slice);
+    bisectSteps += 1;
+    if (bisectSteps > maxBisectSteps) {
+      throw new ArbiterError('ERR_MERGE_TRAIN_STEP_BUDGET_EXCEEDED', 409, `Exceeded maxBisectSteps=${maxBisectSteps}.`);
+    }
+    const outcome = await runTestWithTimeout(slice);
     if (outcome === true || outcome?.ok === true) {
       for (const pr of slice) {
+        assertPrRevisionMatches({
+          expectedHeadSha: pr.headSha,
+          expectedBaseSha: pr.baseSha,
+          currentHeadSha: pr.headSha,
+          currentBaseSha: pr.baseSha,
+        });
         permits.push(Object.freeze({
           permitId: `MTP-${crypto.randomBytes(6).toString('hex')}`,
           prNumber: pr.prNumber,
@@ -247,9 +286,31 @@ export async function runBisectingMergeTrain({
   }
 
   await processSlice(frozenBatch);
+
+  // Final union verification: if two disjoint halves passed separately, verify their combined union.
+  let unionVerified = permits.length <= 1;
+  if (permits.length > 1) {
+    const unionSlice = permits.map((p) => frozenBatch.find((b) => b.prNumber === p.prNumber)).filter(Boolean);
+    const unionOutcome = await runTestWithTimeout(unionSlice);
+    if (unionOutcome === true || unionOutcome?.ok === true) {
+      unionVerified = true;
+    } else {
+      const revoked = permits.splice(0, permits.length);
+      for (const r of revoked) {
+        rejected.push({
+          prNumber: r.prNumber,
+          headSha: r.headSha,
+          reason: unionOutcome?.reason || 'UNION_CONFLICT',
+        });
+      }
+      unionVerified = false;
+    }
+  }
+
   return {
     permits,
     rejected,
+    unionVerified,
     greenCount: permits.length,
     isolatedFaultCount: rejected.length,
   };

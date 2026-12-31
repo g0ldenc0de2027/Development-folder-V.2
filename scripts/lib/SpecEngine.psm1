@@ -812,6 +812,9 @@ function Invoke-DfSpecConverge {
 
     $isGitRepo = $false
     $headSha = $null
+    $baseRefSha = $null
+    $changedSinceBaseRef = @()
+    $baseRefError = $null
     $dirtyNonTraceFiles = [System.Collections.Generic.List[string]]::new()
     $dirtyNonTraceSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $gitInside = Invoke-SpecCleanGit -WorkingDirectory $rootFull -Arguments @('rev-parse', '--is-inside-work-tree')
@@ -820,6 +823,20 @@ function Invoke-DfSpecConverge {
         $headRes = Invoke-SpecCleanGit -WorkingDirectory $rootFull -Arguments @('rev-parse', 'HEAD')
         if ($headRes.ExitCode -eq 0) {
             $headSha = $headRes.StdOut.Trim()
+        }
+        if (-not [string]::IsNullOrWhiteSpace($BaseRef)) {
+            $baseCheck = Invoke-SpecCleanGit -WorkingDirectory $rootFull -Arguments @('rev-parse', '--verify', "${BaseRef}^{commit}")
+            if ($baseCheck.ExitCode -ne 0) {
+                $baseRefError = 'SPEC_BASE_REF_INVALID'
+            } else {
+                $baseRefSha = $baseCheck.StdOut.Trim()
+                $baseDiff = Invoke-SpecCleanGit -WorkingDirectory $rootFull -Arguments @('-c', 'core.quotepath=false', 'diff', '--name-only', "${baseRefSha}..HEAD", '--')
+                if ($baseDiff.ExitCode -ne 0) {
+                    $baseRefError = 'SPEC_BASE_DIFF_FAILED'
+                } else {
+                    $changedSinceBaseRef = @($baseDiff.StdOut -split "`r?`n" | ForEach-Object { $_.Trim().Replace('\', '/') } | Where-Object { $_ })
+                }
+            }
         }
         if ($headSha) {
             $addDirtyPath = {
@@ -1054,6 +1071,8 @@ function Invoke-DfSpecConverge {
         }
         if ($null -ne $evidenceIssue) {
             $evidenceReportVerified = $false
+        } elseif ($Strict -and $RequireEvidenceReports -and -not $evidenceReportVerified) {
+            $evidenceIssue = 'EVIDENCE_REPORT_REQUIRED_STRICT'
         } elseif ($evidenceReportVerified -and $testExists) {
             $verifiedEvidenceReports++
         }
@@ -1118,7 +1137,7 @@ function Invoke-DfSpecConverge {
         })
     }
 
-    $status = if ($reqs.Count -eq 0 -or $p0Gap -or $counts.stale -gt 0) {
+    $status = if ($null -ne $baseRefError -or $reqs.Count -eq 0 -or $p0Gap -or $counts.stale -gt 0) {
         'fail'
     } elseif ($counts.partial -gt 0 -or $counts.missing -gt 0) {
         if ($Strict) { 'fail' } else { 'drift' }
@@ -1130,6 +1149,7 @@ function Invoke-DfSpecConverge {
         schemaVersion           = 1
         command                 = 'gate -SpecConverge'
         status                  = $status
+        error                   = $baseRefError
         strict                  = [bool]$Strict
         specPath                = $specLoc.RelPath
         traceabilityPath        = $traceLoc.RelPath
@@ -1142,6 +1162,8 @@ function Invoke-DfSpecConverge {
         dirtyFiles              = @($dirtyNonTraceFiles)
         evidenceVerificationMode = 'artifact_attestation_only'
         baseRef                 = $BaseRef
+        baseRefSha              = $baseRefSha
+        changedSinceBaseRef     = @($changedSinceBaseRef)
         total                   = $reqs.Count
         implemented             = $counts.implemented
         partial                 = $counts.partial

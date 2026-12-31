@@ -355,9 +355,11 @@ function Invoke-KbAcceptDraft {
         }
         $doc.records.Add($newEntry)
 
+        $catalogBytesBackup = [IO.File]::ReadAllBytes($catalogPath)
         $catalogJson = (($doc | ConvertTo-Json -Depth 16) -replace "`r`n", "`n").TrimEnd() + "`n"
         $tmpCatalogPath = "$catalogPath.tmp." + [guid]::NewGuid().ToString('N')
         $createdRecordFile = $false
+        $catalogReplaced = $false
         try {
             $recStream = [IO.File]::Open($absRecordPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
             try {
@@ -368,6 +370,7 @@ function Invoke-KbAcceptDraft {
             }
             [IO.File]::WriteAllBytes($tmpCatalogPath, $script:Kb2Utf8.GetBytes($catalogJson))
             [IO.File]::Move($tmpCatalogPath, $catalogPath, $true)
+            $catalogReplaced = $true
         } catch {
             if ($createdRecordFile -and [IO.File]::Exists($absRecordPath)) {
                 [IO.File]::Delete($absRecordPath)
@@ -385,6 +388,29 @@ function Invoke-KbAcceptDraft {
         try {
             [IO.File]::WriteAllBytes($tmpDraftPath, $script:Kb2Utf8.GetBytes($draftJson))
             [IO.File]::Move($tmpDraftPath, $draftPath, $true)
+        } catch {
+            $primaryErr = $_
+            $catalogRestored = (-not $catalogReplaced)
+            $rollbackErr = $null
+            if ($catalogReplaced) {
+                $restoreTmp = "$catalogPath.restore." + [guid]::NewGuid().ToString('N')
+                try {
+                    [IO.File]::WriteAllBytes($restoreTmp, $catalogBytesBackup)
+                    [IO.File]::Move($restoreTmp, $catalogPath, $true)
+                    $catalogRestored = $true
+                } catch {
+                    $rollbackErr = $_
+                } finally {
+                    if ([IO.File]::Exists($restoreTmp)) { try { [IO.File]::Delete($restoreTmp) } catch {} }
+                }
+            }
+            if ($catalogRestored -and $createdRecordFile -and [IO.File]::Exists($absRecordPath)) {
+                try { [IO.File]::Delete($absRecordPath) } catch { if ($null -eq $rollbackErr) { $rollbackErr = $_ } }
+            }
+            if ($null -ne $rollbackErr) {
+                throw [AggregateException]::new('KB2_ACCEPT_ROLLBACK_FAILED', [Exception[]]@($primaryErr.Exception, $rollbackErr.Exception))
+            }
+            throw
         } finally {
             if ([IO.File]::Exists($tmpDraftPath)) { [IO.File]::Delete($tmpDraftPath) }
         }
@@ -965,12 +991,13 @@ function Invoke-KbPromoteProposal {
             Import-Module $sanitizerPath -Force
         }
     }
-    if (Get-Command -Name 'Test-KbSanitizedRecord' -ErrorAction SilentlyContinue) {
-        $sanCheck = Test-KbSanitizedRecord -Content ($record.title + "`n" + $record.bodyMarkdown) -OriginCommitSha ''
-        $sanBlocking = @($sanCheck.findings | Where-Object { $_ -cne 'MISSING_OR_INVALID_ORIGIN_COMMIT_SHA' })
-        if ($sanBlocking.Count -gt 0) {
-            throw ('KB_PROMOTE_SANITIZER_BLOCKED:' + ($sanBlocking -join ','))
-        }
+    if (-not (Get-Command -Name 'Test-KbSanitizedRecord' -ErrorAction SilentlyContinue)) {
+        throw 'KB_SANITIZER_UNAVAILABLE'
+    }
+    $sanCheck = Test-KbSanitizedRecord -Content ($record.title + "`n" + $record.bodyMarkdown) -OriginCommitSha ''
+    $sanBlocking = @($sanCheck.findings | Where-Object { $_ -cne 'MISSING_OR_INVALID_ORIGIN_COMMIT_SHA' })
+    if ($sanBlocking.Count -gt 0) {
+        throw ('KB_PROMOTE_SANITIZER_BLOCKED:' + ($sanBlocking -join ','))
     }
 
     $resolvedShared = $null
@@ -980,6 +1007,8 @@ function Invoke-KbPromoteProposal {
             if (-not [IO.Directory]::Exists($resolvedShared)) { throw 'KB_SHARED_UNAVAILABLE' }
             $null = Resolve-KbRelFile -Root $resolvedShared -RelativePath 'knowledge/catalog.json'
         } catch {
+            $errMsg = [string]$_.Exception.Message
+            if ($errMsg -match '^(?:KB_PATH_|KB_SYMLINK_|KB_REPARSE_|KB2_PATH_|KB_LOCAL_PATH_)') { throw }
             throw 'KB_SHARED_UNAVAILABLE'
         }
     } else {

@@ -73,26 +73,32 @@ export function createLlmCircuitBreaker({ cooldownLadderMs = DEFAULT_COOLDOWN_LA
     const key = String(providerId || '').trim().toLowerCase() || 'unknown';
     let st = states.get(key);
     if (!st) {
-      st = { fails: 0, trips: 0, openUntilMs: 0, lastKind: '', lastReason: '' };
+      st = { fails: 0, trips: 0, openUntilMs: 0, generation: 0, lastKind: '', lastReason: '' };
       states.set(key, st);
     }
     return { key, st };
   }
 
   return {
+    getGeneration(providerId) {
+      const { st } = getOrCreate(providerId);
+      return st.generation;
+    },
+
     canExecute(providerId, nowMs = 0) {
       const ts = Number.isFinite(Number(nowMs)) ? Number(nowMs) : 0;
       const { st } = getOrCreate(providerId);
       if (st.openUntilMs > ts) {
         return {
           allowed: false,
+          generation: st.generation,
           retryAfterMs: Math.max(0, st.openUntilMs - ts),
           openUntilMs: st.openUntilMs,
           lastKind: st.lastKind,
           lastReason: st.lastReason,
         };
       }
-      return { allowed: true, retryAfterMs: 0, openUntilMs: 0, lastKind: st.lastKind, lastReason: st.lastReason };
+      return { allowed: true, generation: st.generation, retryAfterMs: 0, openUntilMs: 0, lastKind: st.lastKind, lastReason: st.lastReason };
     },
 
     recordFailure(providerId, failureInfo = {}, nowMs = 0) {
@@ -103,22 +109,24 @@ export function createLlmCircuitBreaker({ cooldownLadderMs = DEFAULT_COOLDOWN_LA
       st.lastReason = cls.reason;
 
       if (!cls.tripBreaker) {
-        return { providerId: key, tripped: false, escalated: false, classification: cls, openUntilMs: st.openUntilMs, trips: st.trips };
+        return { providerId: key, tripped: false, escalated: false, generation: st.generation, classification: cls, openUntilMs: st.openUntilMs, trips: st.trips };
       }
 
       // In-flight failure guard: if already open, concurrent failures do NOT escalate cooldown.
       if (st.openUntilMs > ts) {
-        return { providerId: key, tripped: false, escalated: false, classification: cls, openUntilMs: st.openUntilMs, trips: st.trips };
+        return { providerId: key, tripped: false, escalated: false, generation: st.generation, classification: cls, openUntilMs: st.openUntilMs, trips: st.trips };
       }
 
       st.fails += 1;
       st.trips += 1;
+      st.generation += 1;
       const cooldown = ladder[Math.min(st.trips - 1, ladder.length - 1)];
       st.openUntilMs = ts + cooldown;
       return {
         providerId: key,
         tripped: true,
         escalated: st.trips > 1,
+        generation: st.generation,
         cooldownMs: cooldown,
         openUntilMs: st.openUntilMs,
         trips: st.trips,
@@ -126,9 +134,15 @@ export function createLlmCircuitBreaker({ cooldownLadderMs = DEFAULT_COOLDOWN_LA
       };
     },
 
-    recordSuccess(providerId) {
+    recordSuccess(providerId, expectedGeneration = null) {
       const key = String(providerId || '').trim().toLowerCase() || 'unknown';
-      states.set(key, { fails: 0, trips: 0, openUntilMs: 0, lastKind: '', lastReason: '' });
+      const { st } = getOrCreate(key);
+      // Late-success race guard: ignore completion belonging to an older circuit generation.
+      if (expectedGeneration !== null && Number.isInteger(expectedGeneration) && expectedGeneration !== st.generation) {
+        return false;
+      }
+      states.set(key, { fails: 0, trips: 0, openUntilMs: 0, generation: st.generation + 1, lastKind: '', lastReason: '' });
+      return true;
     },
 
     getSnapshot(nowMs = 0) {

@@ -114,11 +114,15 @@ export function resolveWindowsCliInvocation(
   return { cmd: safeCmd, args: safeArgs };
 }
 
+const INSPECTOR_STRIP_ENV_RE = /(?:SECRET|PASSWORD|PASSWD|COOKIE|SESSION_TOKEN|PRIVATE_KEY|DSN|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|GITHUB_TOKEN|GH_TOKEN|NPM_TOKEN|DATABASE_URL|REDIS_URL|STRIPE_SECRET)/i;
+
 function cleanChildEnv() {
   const env = { ...process.env };
   delete env.npm_config_python;
   for (const k of Object.keys(env)) {
-    if (k.toUpperCase().startsWith('GIT_')) delete env[k];
+    if (k.toUpperCase().startsWith('GIT_') || INSPECTOR_STRIP_ENV_RE.test(k)) {
+      delete env[k];
+    }
   }
   env.NO_COLOR = '1';
   env.GCM_INTERACTIVE = 'never';

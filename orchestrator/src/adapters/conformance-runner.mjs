@@ -13,7 +13,15 @@ export const SEVEN_CONFORMANCE_FIXTURES = Object.freeze([
 /**
  * Checks whether pinned CLI version or MCP tool hashes drifted, automatically marking adapter RED (NOT_ROUTABLE).
  */
-export function detectAdapterDrift({ expectedCliVersion = null, actualCliVersion = null, mcpIntegrityOk = true } = {}) {
+export function detectAdapterDrift({
+  expectedCliVersion = null,
+  actualCliVersion = null,
+  mcpIntegrityOk = true,
+  strict = false,
+} = {}) {
+  if (strict && !expectedCliVersion) {
+    return { drifted: true, healthLight: 'RED', code: 'NOT_ROUTABLE', reason: 'EXPECTED_CLI_VERSION_REQUIRED' };
+  }
   if (expectedCliVersion && !actualCliVersion) {
     return { drifted: true, healthLight: 'RED', code: 'NOT_ROUTABLE', reason: `CLI_VERSION_MISSING:${expectedCliVersion}` };
   }
@@ -55,6 +63,7 @@ export async function runSevenFixtureConformance({
     };
   }
 
+  const timeoutMs = Math.max(10, Number(fixtureTimeoutMs) || 5000);
   const results = [];
   for (const fixtureName of SEVEN_CONFORMANCE_FIXTURES) {
     const fn = fixtures[fixtureName];
@@ -63,13 +72,15 @@ export async function runSevenFixtureConformance({
       continue;
     }
     let timer = null;
+    const ac = new AbortController();
     try {
       const outcome = await Promise.race([
-        Promise.resolve().then(() => fn()),
+        Promise.resolve().then(() => fn({ signal: ac.signal })),
         new Promise((_, reject) => {
           timer = setTimeout(() => {
+            ac.abort();
             reject(new ArbiterError('FIXTURE_TIMEOUT', 504, `Conformance fixture "${fixtureName}" timed out.`));
-          }, Math.max(10, Number(fixtureTimeoutMs) || 5000));
+          }, timeoutMs);
         }),
       ]);
       const ok = outcome === true || outcome?.ok === true;
@@ -89,6 +100,8 @@ export async function runSevenFixtureConformance({
     healthLight: passed ? 'GREEN' : 'RED',
     code: passed ? 'READY' : 'NOT_ROUTABLE',
     reason: passed ? 'ALL_7_CONFORMANCE_FIXTURES_PASSED' : `FAILED:${results.filter((r) => !r.passed).map((r) => r.fixture).join(',')}`,
+    verifiedAtUtc: new Date().toISOString(),
+    ttlMs: 24 * 60 * 60 * 1000,
     results,
   };
 }

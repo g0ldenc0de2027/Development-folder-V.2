@@ -5,13 +5,15 @@ import https from 'node:https';
 import net from 'node:net';
 import { ArbiterError } from '../ledger/db.mjs';
 
+// AP-004 / DF-SEC-01: always redact full multiline AND JSON-escaped PEM private keys, never header-only.
 const SECRET_PATTERNS = [
   /\bsk-[A-Za-z0-9_-]{16,}\b/g,
   /\bsk-ant-[A-Za-z0-9_-]{16,}\b/g,
   /\bghp_[A-Za-z0-9]{20,}\b/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bAIza[0-9A-Za-z_-]{20,}\b/g,
-  /-----BEGIN [A-Z0-9 ]+ PRIVATE KEY-----/g,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[\r\n]|\\r\\n|\\n|\\r)[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]{0,8192}$/gm,
 ];
 
 function shannonEntropy(str) {
@@ -27,7 +29,7 @@ function shannonEntropy(str) {
 }
 
 const VALID_DATA_CLASSES = Object.freeze(['PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'NDA', 'SECRET_LOCAL_ONLY']);
-const SENSITIVE_ENV_KEY_RE = /(?:KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL|AUTH)$/i;
+const SENSITIVE_ENV_KEY_RE = /(?:KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL|AUTH|PAT|DSN|URI|SALT|COOKIE|SESSION|PRIVATE|CERT)$/i;
 
 /**
  * Checks if an IPv4 or IPv6 address falls inside private/loopback/link-local SSRF ranges.
@@ -100,6 +102,49 @@ export class CredentialBroker {
     this.leases = new Map(); // placeholder -> { envName, runId, expiresAtMs }
     this.server = null;
     this.listenPort = null;
+    this.proxyAuthToken = crypto.randomBytes(32).toString('hex');
+    this.domainZdrMap = new Map(); // hostname -> boolean
+    if (arguments[0]?.domainZdrMap && typeof arguments[0].domainZdrMap === 'object') {
+      for (const [h, ok] of Object.entries(arguments[0].domainZdrMap)) {
+        this.domainZdrMap.set(String(h).toLowerCase(), Boolean(ok));
+      }
+    }
+  }
+
+  getProxyAuthToken() {
+    return this.proxyAuthToken;
+  }
+
+  setDomainZdr(hostname, zdrCompliant) {
+    if (!hostname) return;
+    this.domainZdrMap.set(String(hostname).toLowerCase(), Boolean(zdrCompliant));
+  }
+
+  revokeLease(placeholder) {
+    return this.leases.delete(String(placeholder || ''));
+  }
+
+  revokeRunLeases(runId) {
+    const target = String(runId || '');
+    let removed = 0;
+    for (const [k, v] of this.leases.entries()) {
+      if (v.runId === target) {
+        this.leases.delete(k);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  sweepExpiredLeases(nowMs = Date.now()) {
+    let removed = 0;
+    for (const [k, v] of this.leases.entries()) {
+      if (!Number.isFinite(v.expiresAtMs) || v.expiresAtMs <= nowMs) {
+        this.leases.delete(k);
+        removed += 1;
+      }
+    }
+    return removed;
   }
 
   registerSecret({ envName, secretValue, targetDomain, zdrCompliant = false, zeroTrainingOnly = false } = {}) {
@@ -119,6 +164,7 @@ export class CredentialBroker {
    * Zero raw secrets exist anywhere in returned env.
    */
   issueChildLeaseEnv(baseEnv = {}, { runId = 'default', ttlMs = 300000 } = {}) {
+    this.sweepExpiredLeases();
     const scrubbed = {};
     for (const [k, v] of Object.entries(baseEnv || {})) {
       if (SENSITIVE_ENV_KEY_RE.test(k)) continue;
@@ -179,12 +225,14 @@ export class CredentialBroker {
         }
       }
     }
-    // Check long opaque high-entropy tokens ignoring lease placeholders when allowed
-    const cleaned = allowLeasePlaceholder ? text.replace(/__DF_LEASE_[a-f0-9]+__/g, '') : text;
-    const tokens = cleaned.match(/[A-Za-z0-9_=-]{36,}/g) || [];
-    for (const tok of tokens) {
-      if (shannonEntropy(tok) >= 4.2) {
-        throw new ArbiterError('ERR_DLP_HIGH_ENTROPY_BLOCKED', 403, 'Blocked suspicious high-entropy outbound payload.');
+    // Check long opaque high-entropy tokens across all decoded surfaces
+    for (const s of surfaces) {
+      const cleaned = allowLeasePlaceholder ? s.replace(/__DF_LEASE_[a-f0-9]+__/g, '') : s;
+      const tokens = cleaned.match(/[A-Za-z0-9_=-]{36,}/g) || [];
+      for (const tok of tokens) {
+        if (shannonEntropy(tok) >= 4.2) {
+          throw new ArbiterError('ERR_DLP_HIGH_ENTROPY_BLOCKED', 403, 'Blocked suspicious high-entropy outbound payload.');
+        }
       }
     }
     return { clean: true };
@@ -276,18 +324,21 @@ export class CredentialBroker {
       if (!leaseMeta || leaseMeta.expiresAtMs <= Date.now()) {
         throw new ArbiterError('ERR_LEASE_EXPIRED_OR_INVALID', 403, 'Lease token is expired or unrecognized.');
       }
-      if (runId && leaseMeta.runId && leaseMeta.runId !== runId) {
-        throw new ArbiterError('ERR_LEASE_RUN_MISMATCH', 403, 'Lease token is bound to a different runId.');
+      if (!runId || (leaseMeta.runId && leaseMeta.runId !== String(runId))) {
+        throw new ArbiterError('ERR_LEASE_RUN_MISMATCH', 403, 'Lease token requires a matching runId.');
       }
     }
     const secretMeta = leaseMeta ? this.secrets.get(leaseMeta.envName) : null;
     if (leaseHeader && (!secretMeta || secretMeta.targetDomain !== egressTarget.hostname)) {
       throw new ArbiterError('ERR_LEASE_DOMAIN_MISMATCH', 403, 'Lease token rejected for non-matching target domain.');
     }
+    const domainZdr = this.domainZdrMap.has(egressTarget.hostname)
+      ? this.domainZdrMap.get(egressTarget.hostname)
+      : Boolean(secretMeta?.zdrCompliant);
     this.assertEgressCompliance({
       dataClass,
       channel,
-      zdrCompliant: Boolean(secretMeta?.zdrCompliant),
+      zdrCompliant: domainZdr,
       consumerOauthProxy: Boolean(consumerOauthProxy || headers?.['x-df-oauth-proxy']),
     });
     return {
@@ -300,11 +351,21 @@ export class CredentialBroker {
   /**
    * Optional localhost HTTP proxy wrapper for end-to-end tests returning HTTP 403 on blocked DLP/SSRF/ZDR.
    */
-  async startEgressProxy({ forwardUpstream = false, upstreamFetch = null, timeoutMs = 15000 } = {}) {
+  async startEgressProxy({ forwardUpstream = false, upstreamFetch = null, timeoutMs = 15000, requireProxyAuth = true } = {}) {
     if (this.server) return this.listenPort;
     const hopByHop = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'authorization']);
     const maxBytes = 5 * 1024 * 1024;
+    const expectedAuthBuf = Buffer.from(this.proxyAuthToken, 'utf8');
     this.server = http.createServer(async (req, res) => {
+      if (requireProxyAuth) {
+        const supplied = String(req.headers['x-df-proxy-auth'] || '');
+        const suppliedBuf = Buffer.from(supplied, 'utf8');
+        if (suppliedBuf.length !== expectedAuthBuf.length || !crypto.timingSafeEqual(suppliedBuf, expectedAuthBuf)) {
+          res.writeHead(401, { 'content-type': 'application/json', connection: 'close' });
+          res.end(JSON.stringify({ ok: false, code: 'ERR_PROXY_AUTH_REQUIRED', message: 'Missing or invalid x-df-proxy-auth token.' }));
+          return;
+        }
+      }
       const chunks = [];
       let bytes = 0;
       try {
@@ -436,8 +497,10 @@ export class CredentialBroker {
           res.end(JSON.stringify({ ok: false, code: 'ERR_UPSTREAM_EGRESS_FAILED', message: this.redactSecrets(upErr?.message || 'Upstream failed') }));
         }
       } catch (err) {
-        res.writeHead(err?.statusCode === 400 ? 400 : 403, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ ok: false, code: err?.code || 'ERR_EGRESS_BLOCKED', message: this.redactSecrets(err?.message || 'Blocked') }));
+        const status = err instanceof ArbiterError ? (err.statusCode || 403) : 500;
+        const code = err instanceof ArbiterError ? (err.code || 'ERR_EGRESS_BLOCKED') : 'ERR_INTERNAL_PROXY_ERROR';
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, code, message: this.redactSecrets(err?.message || 'Blocked') }));
       }
     });
     await new Promise((resolve) => this.server.listen(0, '127.0.0.1', resolve));
