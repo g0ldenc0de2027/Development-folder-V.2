@@ -243,7 +243,12 @@ if ! pwsh -NoLogo -NoProfile -File "$gate_root/scripts/quality-gate.ps1" -Reposi
     exit 1
 fi
 if [ -f "$gate_root/scripts/plan.mjs" ] && [ -d "$repo_root/control-center/node_modules" ] && command -v node >/dev/null 2>&1; then
-    if node "$gate_root/scripts/plan.mjs" --base "$published_main" | grep -q '"control-center-ci"'; then
+    if ! plan_output=$(node "$gate_root/scripts/plan.mjs" --base "$published_main"); then
+        echo "pre-push: plan.mjs failed; aborting fail-closed" >&2
+        record_ac_pending "PLAN-MJS-FAILED:$task_id"
+        exit 1
+    fi
+    if printf '%s\n' "$plan_output" | grep -q '"control-center-ci"'; then
         echo "pre-push: plan.mjs detected control-center/contracts diff; running control-center tests"
         if ! (unset npm_config_python; npm --prefix "$repo_root/control-center" test); then
             record_ac_pending "CC-TESTS-FAILED:$task_id"

@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -158,7 +158,7 @@ try {
     [IO.File]::WriteAllText($vgFixturePath, '<main dir="auto"><button type="button">Export CSV</button></main>' + "`n", [Text.UTF8Encoding]::new($false))
     $vgFix = Invoke-DfJson @('design', 'visual-gate', '-ProjectRoot', $projDir, '-FixturePath', $vgFixturePath, '-Json')
     $vgFixObj = $vgFix.StdOut | ConvertFrom-Json
-    Assert-That ($vgFix.ExitCode -eq 0 -and $vgFixObj.overallStatus -ceq 'PASS' -and $vgFixObj.receipts.Count -eq 3) 'df design visual-gate -FixturePath passes with 3 evidence receipts'
+    Assert-That ($vgFix.ExitCode -eq 0 -and $vgFixObj.overallStatus -ceq 'STATIC_LINT_ONLY' -and $vgFixObj.visualMatrixCovered -eq $false -and $vgFixObj.receipts.Count -eq 1 -and $vgFixObj.receipts[0].capture_status -ceq 'NOT_COVERED') 'df design visual-gate -FixturePath emits honest STATIC_LINT_ONLY with 1 fixture receipt'
 
     # 10. Wave 4 (T-449): import-variables (-DryRun round-trip + fail-closed) & study mode
     $varsPath = Join-Path $targetsOut 'df-variables.dtcg.json'

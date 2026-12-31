@@ -1659,3 +1659,16 @@ test('T-600: desktop readArbiterDetailsFromDisk projects agent, model, and creat
   assert.equal(foundLog.agent, 'codex');
   assert.equal(foundLog.model, 'gpt-6-luna');
 });
+
+test('T-603 DF-AUD-08: DESKTOP_WORKSPACE_ACTIONS_FULL covers all wizard_* actions from workspace-picker', async () => {
+  const pickerPath = fileURLToPath(new URL('../../control-center/src/modules/workspace-picker.mjs', import.meta.url));
+  const src = await fs.readFile(pickerPath, 'utf8');
+  const wizardActions = [...new Set([...src.matchAll(/'(wizard_[a-z_]+)'/g)].map((m) => m[1]))];
+  assert.ok(wizardActions.length >= 5, `expected >=5 wizard actions, got ${wizardActions.length}`);
+  for (const act of wizardActions) {
+    assert.ok(
+      DESKTOP_WORKSPACE_ACTIONS_FULL.includes(act),
+      `DESKTOP_WORKSPACE_ACTIONS_FULL missing wizard action: ${act}`,
+    );
+  }
+});

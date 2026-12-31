@@ -413,6 +413,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "npm run ds:generate failed with exit code $LASTEXITCODE" }
             & npm run ds:check
             if ($LASTEXITCODE -ne 0) { throw "npm run ds:check failed with exit code $LASTEXITCODE" }
+            & npm run ds:audit
+            if ($LASTEXITCODE -ne 0) { throw "npm run ds:audit failed with exit code $LASTEXITCODE" }
             & npm run build
             if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE" }
             if (-not (Test-Path -LiteralPath 'dist/app.html' -PathType Leaf) -or (Get-Item -LiteralPath 'dist/app.html').Length -lt 8192) {

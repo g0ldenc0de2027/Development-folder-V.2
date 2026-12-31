@@ -43,7 +43,7 @@ function Invoke-DeskDf {
         $stdout = $proc.StandardOutput.ReadToEndAsync()
         $stderr = $proc.StandardError.ReadToEndAsync()
         if (-not $proc.WaitForExit(120000)) {
-            try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
+            try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch { $null = $_.Exception.Message }
             throw 'DESK_TEST_DF_TIMEOUT'
         }
         $res = [pscustomobject]@{

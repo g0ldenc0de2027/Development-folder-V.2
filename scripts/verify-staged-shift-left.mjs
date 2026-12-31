@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { scanDefectImmunity } from './df-defect-immunity.mjs';
 
 const TEXT_EXTS = new Set([
   '.mjs', '.js', '.json', '.ps1', '.psm1', '.md', '.yml', '.yaml', '.css', '.html', '.sh',
@@ -297,6 +298,22 @@ export function runStagedShiftLeftChecks(repoRoot, options = {}) {
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Layer 6: Anti-recurrence Defect Immunity check (fast static invariants; skips IMM-06 task card check on live WIP commits).
+  // Only run repo-wide immunity checks on full DF V.2 repositories, not minimal synthetic git fixtures in tests.
+  const isDfV2Repo = fs.existsSync(path.join(repoRoot, 'scripts', 'df-defect-immunity.mjs'))
+    && fs.existsSync(path.join(repoRoot, 'config', 'audit-registry.json'));
+  if (isDfV2Repo) {
+    try {
+      const imm = scanDefectImmunity({ repoRoot });
+      for (const f of imm.findings) {
+        if (f.ruleId === 'IMM-06') continue;
+        findings.push({ check: `immunity_${f.ruleId.toLowerCase()}`, file: f.file, message: f.message });
+      }
+    } catch (err) {
+      findings.push({ check: 'immunity_engine_error', file: 'scripts/df-defect-immunity.mjs', message: String(err?.message || err) });
+    }
   }
 
   return {

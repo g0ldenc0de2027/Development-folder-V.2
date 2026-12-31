@@ -227,6 +227,8 @@ async function readTicketManifest(file) {
 
 export function createQueueWorkbenchesModule() {
   let lastDfTaskResult = null;
+  const sessionLifecycle = createSessionRuntimeLifecycle(null);
+  const cockpitStreamState = createEpochStatusStreamState(Date.now());
 
   return {
     id: 'queue-workbenches',
@@ -822,6 +824,8 @@ export function createQueueWorkbenchesModule() {
         nowMs: Date.now(),
         workflows: allTickets.slice(0, 50).map((t) => ({ id: t.id, status: t.status, title: t.title })),
         branch: { ticketsCount: allTickets.length, collisionsCount: collisions.length },
+        runtimeState: sessionLifecycle.getState(),
+        streamState: cockpitStreamState.getState(),
       });
 
       return {
@@ -851,15 +855,20 @@ export function createQueueWorkbenchesModule() {
 }
 
 export function buildWaveCCockpitDiagnostics(input = {}) {
+  const notEvaluated = (reason) => ({ status: 'NOT_EVALUATED', evaluated: false, reason });
+  const hasChild = Boolean(input.child && typeof input.child === 'object' && Object.keys(input.child).length > 0);
+  const hasEnqueue = Boolean(input.enqueue && typeof input.enqueue === 'object' && Object.keys(input.enqueue).length > 0);
+  const hasPanes = Array.isArray(input.panes) && input.panes.length > 0;
+  const hasStreamEvents = Array.isArray(input.streamEvents) && input.streamEvents.length > 0;
   return {
     branchSummary: collectBranchSummaryEntries(input.branch || {}),
-    runtimeState: createSessionRuntimeLifecycle(input.runtime || null).getState(),
-    streamState: createEpochStatusStreamState(Number(input.nowMs) || 0).getState(),
-    agentSeed: classifyAgentSeed(input.panes || [], input.instanceId || ''),
-    childIdSample: deriveDeterministicChildWorkflowId(input.child || {}),
-    enqueueCheck: evaluateReplaySafeEnqueue(input.enqueue || {}),
+    runtimeState: input.runtimeState || (input.runtime ? { active: input.runtime, mode: 'provided' } : notEvaluated('RUNTIME_LIFECYCLE_NOT_ATTACHED')),
+    streamState: input.streamState || notEvaluated('STREAM_STATE_NOT_ATTACHED'),
+    agentSeed: hasPanes ? classifyAgentSeed(input.panes, input.instanceId || '') : notEvaluated('NO_PANES_SUPPLIED'),
+    childIdSample: hasChild ? deriveDeterministicChildWorkflowId(input.child) : notEvaluated('NO_CHILD_WORKFLOW_SUPPLIED'),
+    enqueueCheck: hasEnqueue ? evaluateReplaySafeEnqueue(input.enqueue) : notEvaluated('NO_ENQUEUE_INPUT_SUPPLIED'),
     workflowList: projectWorkflowListMetadata(input.workflows || [], { loadIo: input.loadIo === true }),
-    streamOutcome: evaluateExecdStreamOutcome(input.streamEvents || []),
+    streamOutcome: hasStreamEvents ? evaluateExecdStreamOutcome(input.streamEvents) : notEvaluated('NO_STREAM_EVENTS_SUPPLIED'),
     envCheck: input.envKey ? serializeSafeEnvAssignment(input.envKey, input.envValue) : null,
   };
 }

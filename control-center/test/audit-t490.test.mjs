@@ -105,6 +105,7 @@ test('DS-02: fixFiles rejects a symlink target and a symlink/junction parent dir
     fs.symlinkSync(outsideDir, linkDir, 'junction');
   } catch (err) {
     if (err?.code === 'EPERM' || err?.code === 'EACCES') {
+      // reason: host OS denied unprivileged symlink/junction creation
       t.skip(`OS denied creating symlink/junction without privilege (${err.code})`);
       return;
     }

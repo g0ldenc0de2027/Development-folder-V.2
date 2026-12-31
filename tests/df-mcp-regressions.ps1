@@ -937,7 +937,7 @@ db.close();
             $outTask = $p.StandardOutput.ReadToEndAsync()
             $errTask = $p.StandardError.ReadToEndAsync()
             if (-not $p.WaitForExit(60000)) {
-                try { $p.Kill($true) } catch {}
+                try { $p.Kill($true) } catch { $null = $_.Exception.Message }
                 throw 'Isolated df-mcp.ps1 timed out'
             }
             $null = [Threading.Tasks.Task]::WaitAll(@([Threading.Tasks.Task]$outTask, [Threading.Tasks.Task]$errTask), 5000)

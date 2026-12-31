@@ -1,6 +1,6 @@
 # T-599 — Anti-Theatre Gates, Real Wave A–D Wiring, MCP Annotations, Pricing & Schema-2 KB Pipeline
 
-- **Статус**: in_progress
+- **Статус**: done
 - **Ветка**: `task/T-599-anti-theatre-waves-kb-pricing-security`
 - **Цель**: Исправить замечания A3-аудита Волны 2 (`DF-A3-06`, `DF-A3-07`, `DF-A3-08`, `DF-A3-12`, `DF-A3-13`, `DF-A3-14`, `DF-A3-17`, `DF-A3-18`, `DF-A3-22`, `DF-A3-23`, `DF-A3-24`, `IMP-0271`): (1) Wire 8 (`verify-no-shelfware.mjs`) по умолчанию в режиме `block`, стрип строковых литералов, dead-import проверка `orchestrator/src` и `desktop/src`, метрики `unusedExportsCount`/`coreExportCoveragePct`; (2) `verify-staged-shift-left.mjs` — fail-closed на `readBlob === null`, `=======` и отступные маркеры конфликтов в коде, расширение охвата на `desktop/src/**/*.mjs` и `control-center/src/ui/*.html`, проверка новых эмодзи/динбатов `U+2600-27BF`; (3) anti-theatre тесты `t596` и `no-shelfware-audit`; (4) `wave-a` `Outputs` digests и `wave-c` replay ID/deadline валидация; (5) реальные данные вместо пустых `{}` / `ephemeral_self_test` в 5 модулях Волн A–D; (6) `auto-calibrate-telemetry.mjs` SQL-агрегация, чанковый подсчёт JSONL и `walMayBeStale`; (7) `mcp-server.mjs` + `tool-auth-policy.mjs` корректный `destructiveHint` для multi-action тулов; (8) `pricing-catalog.json` + нормализация label-имён Antigravity; (9) `improvement-journal.mjs` Schema-2 JSON для `local_kb`, `reconcile_shared_kb` (`shared_kb_promoted`) и усиленный G3.
 

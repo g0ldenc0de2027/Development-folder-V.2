@@ -1,6 +1,6 @@
 # T-601 — Migrate `control-center/src/ui/styles.css` to Semantic `--df-*` Tokens & Enforce in `ds:audit`
 
-- **Статус**: in_progress
+- **Статус**: done
 - **Ветка**: `task/T-601-styles-css-design-system-audit`
 - **Цель**: Полностью закрыть `DF-A3-15` / `IMP-0292`: перевести legacy `control-center/src/ui/styles.css` на семантические токены `--df-*` (0 raw hex/rgba, 0 `--df-p-*` утечек), выровнять типографику (`--df-type-*-size`), сетку отступов `4px`, шкалу `z-index` (`100/400/500/600`), `min-block-size: 100dvh`, тени (`var(--df-c-dialog-shadow)`), проверить корректность тёмной/светлой темы (`.backdrop`, `table.cc-table th`, `.toast`), включить `src/ui/styles.css` в `scripts["ds:audit"]` с результатом **`10.0/10 [PREMIUM] (blockers: 0, findings: 0)`** и усилить регрессионный тест `t600-ui-parity-guards.test.mjs`.
 

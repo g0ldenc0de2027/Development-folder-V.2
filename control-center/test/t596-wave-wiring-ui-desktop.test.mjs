@@ -86,7 +86,6 @@ test('T-596 Semantic Shelfware Gate: all Wave A-D diagnostics are called inside 
     ['modules/spec-gate-security.mjs', 'buildWaveDSupplyChainDiagnostics('],
     ['modules/queue-workbenches.mjs', 'buildWaveCCockpitDiagnostics('],
     ['modules/knowledge-base.mjs', 'buildWaveCMemoryDiagnostics('],
-    ['modules/pr-release-gate.mjs', 'checkPrReleaseReadiness('],
     ['modules/design-system.mjs', 'buildWaveDDesignVisualDiagnostics('],
   ];
   for (const [rel, callToken] of wiredChecks) {

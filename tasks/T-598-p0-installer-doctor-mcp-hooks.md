@@ -1,6 +1,6 @@
 # T-598 — P0 Installer Atomic Swap, Honest Doctor Checks, MCP Session Binding & IJ DB Isolation
 
-- **Статус**: in_progress
+- **Статус**: done
 - **Ветка**: `task/T-598-p0-installer-doctor-mcp-hooks`
 - **Цель**: Исправить критические P0/P1/P2 замечания A3-аудита (`DF-A3-01`, `DF-A3-02`, `DF-A3-09`, `DF-A3-10`, `DF-A3-11`, `DF-A3-19`, `DF-A3-20`, `DF-A3-25`): (1) `scripts/install-control-center.ps1` — cross-process `Mutex`, `[IO.Directory]::Move` вместо `Move-Item -Force`, изолированный `DF_CONTROL_DATA_DIR` для `npm test`, сбор `$shippedPaths` после сборки/тестов, фикс мёртвого pre-install drift check и обязательная post-swap SHA-256 верификация с автооткатом; (2) `scripts/df.ps1` — честный `pluginSync` с полной проверкой SHA-256/отсутствия `staging/`/`hooks.json`, честный `autoCalibrate` (`pass=false` при `pendingCount > 0` или ошибке чтения) и `df mcp manifest` с `-CallerProjectId`/`-CallerRole`; (3) `scripts/df-mcp.ps1` авто-биндинг `CallerProjectId` из паспорта при пропуске флага; (4) `scripts/lib/DfMcpToolCall.ps1` `-and` → `-or` для `orch_*`/`design_*`; (5) `openImprovementJournalStore` запрещает fallback в `pluginRoot`/`cwd`; (6) `control-center/capabilities.json` добавляет `packageVersion: "1.0.0"`.
 

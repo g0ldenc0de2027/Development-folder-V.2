@@ -38,7 +38,7 @@ function Invoke-DfProcess {
         $stdout = $proc.StandardOutput.ReadToEndAsync()
         $stderr = $proc.StandardError.ReadToEndAsync()
         if (-not $proc.WaitForExit(180000)) {
-            try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch {}
+            try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch { $null = $_.Exception.Message }
             throw 'DF_TEST_TIMEOUT'
         }
         return [pscustomobject]@{
@@ -879,3 +879,4 @@ try {
 & (Join-Path $PSScriptRoot 't598-installer-doctor-mcp-checks.ps1') -RepoRoot $repoRoot
 & (Join-Path $PSScriptRoot 't599-anti-theatre-checks.ps1') -RepoRoot $repoRoot
 & (Join-Path $PSScriptRoot 't595-cli-mcp-signing-checks.ps1')
+& (Join-Path $PSScriptRoot 'df-defect-immunity-checks.ps1')

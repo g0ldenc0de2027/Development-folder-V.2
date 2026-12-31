@@ -792,17 +792,19 @@ test('Wave 3 (T-448): visual-gate.mjs emits honest NOT_COVERED without Playwrigh
   assert.equal(requiredMissing.overallStatus, 'NOT_COVERED');
   assert.equal(requiredMissing.exitCode, 2);
 
-  // 2. Fixture mode PASS & FAIL
+  // 2. Fixture mode emits honest single STATIC_LINT_ONLY receipt (no fake matrix PASS) & FAIL
   const goodFixture = await runVisualGate({
     fixtureHtml: '<main dir="auto"><button type="button">Save report</button></main>',
     matrix: 'quick',
     sourceRevision: 'a'.repeat(40),
   });
-  assert.equal(goodFixture.overallStatus, 'PASS');
+  assert.equal(goodFixture.overallStatus, 'STATIC_LINT_ONLY');
+  assert.equal(goodFixture.visualMatrixCovered, false);
   assert.equal(goodFixture.exitCode, 0);
+  assert.equal(goodFixture.receipts.length, 1);
   goodFixture.receipts.forEach((r) => {
     assert.equal(r.evidence_class, 'fixture_test');
-    assert.equal(r.capture_status, 'PASS');
+    assert.equal(r.capture_status, 'NOT_COVERED');
     assertEvidence(r);
   });
 
