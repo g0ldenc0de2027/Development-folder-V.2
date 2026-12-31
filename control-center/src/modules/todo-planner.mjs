@@ -3,7 +3,7 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { readJsonSafe, writeJsonAtomic } from '../core/config-store.mjs';
+import { readJsonSafe } from '../core/config-store.mjs';
 import {
   buildProjectHandoffFromIdea,
   IDEA_MARKETS,

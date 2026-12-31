@@ -483,6 +483,8 @@ function Write-DoctorReport {
             $mark = if ($key -ceq 'templateFeedback' -and $check['mode'] -ceq 'error') { 'ERROR' }
                 elseif (-not $check.pass) { 'FAIL' }
                 elseif ($key -ceq 'longPaths' -and $check['status'] -ceq 'warn') { 'WARN' }
+                elseif ($key -ceq 'pluginSync' -and $check['status'] -ceq 'drifted') { 'WARN' }
+                elseif ($key -ceq 'autoCalibrate' -and $check['status'] -ceq 'pending') { 'WARN' }
                 elseif ([object]::Equals($key, 'baseSync') -and [object]::Equals($data.mode, 'deep') -and
                     $check -is [Collections.IDictionary] -and [object]::Equals($check.pass, $true) -and
                     [object]::Equals($check['checked'], $false) -and

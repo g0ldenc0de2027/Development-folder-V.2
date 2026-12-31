@@ -31,6 +31,14 @@
 - Автофиксация в Журнале улучшений (`T-540`): локальные `L1`-фиксы записывай через `app_improvement_journal_action(action="record_fast_fix")` (или `node control-center/scripts/improvement-journal-cli.mjs record-fast-fix`), а находки cross-review/аудитов (`WorkBuddy`/`Codex`/`MiMo`/`DeepSeek`/`ZCode`/`Qoder`) — через `import_audit_findings` (или `import-audit --vendor <v> --model <m> --stdin`). Сбои `quality-gate` и тестовых команд пишутся автоматически и закрываются через `record_fix_outcome`.
 - Новые зависимости должны иметь проверенный источник, поддерживаемую версию, lockfile и обоснование; предпочтительны security updates.
 
+## Стоп-барьер против накопления ошибок (Shift-Left DoD)
+
+1. **Entry-Point-First DoD**: новый модуль, диагностика или инструмент считается готовым только при живом вызове из реальной точки входа (`getSummary` / `tools/call` / `df` / HTTP), прохождении Wire 8 `no-shelfware` (`0` zero-call `core/` модулей и `0` dead/theatre imports) и наличии положительного и отрицательного теста.
+2. **Shift-Left `pre-commit`**: быстрый staged-барьер `scripts/verify-staged-shift-left.mjs` проверяет маркеры конфликтов, LF EOL, синтаксис JS/PS, запрет inline `style=`/`on*=`/emoji в UI и регистрацию новых `control-center/test/*.test.mjs` в `package.json`. Обход через `--no-verify` запрещён.
+3. **Независимое cross-family ревью до `git push`**: для нетривиальных PR (`>= 3` файлов или правки security / gate / UI / Desktop) обязательно пред-пуш ревью другим семейством моделей (`Codex` / `WorkBuddy` / `Qoder`) с фиксацией находок в Журнале улучшений.
+4. **Синхронизация установленного плагина после merge**: при любом изменении `control-center/` после слияния в `main` обязательно запускай `scripts/install-control-center.ps1 -Force -StopRunningServer` и проверяй `df doctor` (`pluginSync` = `synced`).
+5. **Чистая очередь `auto-calibrate`**: не оставляй накопленные сбои (`autoCalibrate.pendingCount == 0` через `ac.cmd recall` / `capture` / `lock` и `ac.cmd doctor`).
+
 ## Очистка собственных временных артефактов
 
 Под мусором понимаются только промежуточные файлы, каталоги, логи и fixture-данные, созданные текущим агентом/задачей и не объявленные результатом, backup или recovery evidence. Игнорируемый или незнакомый файл сам по себе не считается мусором.

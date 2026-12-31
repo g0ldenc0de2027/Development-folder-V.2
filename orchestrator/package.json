@@ -8,6 +8,6 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.mjs"
+    "test": "node --disable-warning=ExperimentalWarning --test --test-timeout=60000 test/*.test.mjs"
   }
 }

@@ -81,7 +81,7 @@ function startLoopbackHtmlServer(html) {
     const server = http.createServer((req, res) => {
       const reqPath = (req.url || '/').split('?')[0];
       if (reqPath !== '/') {
-        res.writeHead(404);
+        res.writeHead(404, { Connection: 'close' });
         res.end('not found');
         return;
       }
@@ -90,6 +90,7 @@ function startLoopbackHtmlServer(html) {
         'Content-Length': body.length,
         'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none';",
         'Cache-Control': 'no-store',
+        Connection: 'close',
       });
       res.end(body);
     });
@@ -98,7 +99,21 @@ function startLoopbackHtmlServer(html) {
       const addr = server.address();
       resolve({
         url: `http://127.0.0.1:${addr.port}/`,
-        close: () => new Promise((r) => server.close(() => r())),
+        close: () => new Promise((resClose) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(guard);
+            resClose();
+          };
+          const guard = setTimeout(finish, 2000);
+          guard.unref?.();
+          server.close(finish);
+          server.closeIdleConnections?.();
+          server.closeAllConnections?.();
+          server.unref?.();
+        }),
       });
     });
   });
@@ -117,6 +132,7 @@ function createCdpClient(wsUrl, defaultTimeoutMs = 15000) {
       try { ws.close(); } catch { /* ignore */ }
       reject(new Error('CDP_WS_OPEN_TIMEOUT'));
     }, defaultTimeoutMs);
+    openTimer.unref?.();
 
     ws.addEventListener('open', () => {
       clearTimeout(openTimer);
@@ -129,6 +145,7 @@ function createCdpClient(wsUrl, defaultTimeoutMs = 15000) {
               pending.delete(id);
               rej(new Error(`CDP_TIMEOUT:${method}`));
             }, timeoutMs);
+            t.unref?.();
             pending.set(id, { res, rej, t });
             ws.send(JSON.stringify(msg));
           });
@@ -358,13 +375,17 @@ async function waitForDocumentReady(client, sessionId, maxWaitMs = 4000) {
 function killProcessTreeAndWait(child) {
   return new Promise((resolve) => {
     if (!child || child.exitCode !== null || child.signalCode !== null) {
+      try { child?.stderr?.destroy(); } catch { /* ignore */ }
       resolve();
       return;
     }
     let done = false;
+    let fallbackTimer = null;
     const finish = () => {
       if (done) return;
       done = true;
+      if (fallbackTimer) clearTimeout(fallbackTimer);
+      try { child.stderr?.destroy(); } catch { /* ignore */ }
       resolve();
     };
     child.once('exit', finish);
@@ -374,18 +395,24 @@ function killProcessTreeAndWait(child) {
           stdio: 'ignore',
           windowsHide: true,
         });
-        killer.once('exit', () => setTimeout(finish, 120));
+        killer.once('exit', () => {
+          const t = setTimeout(finish, 120);
+          t.unref?.();
+        });
         killer.once('error', () => {
           try { child.kill('SIGKILL'); } catch { /* ignore */ }
-          setTimeout(finish, 150);
+          const t = setTimeout(finish, 150);
+          t.unref?.();
         });
+        killer.unref?.();
       } else {
         child.kill('SIGKILL');
       }
     } catch {
       finish();
     }
-    setTimeout(finish, 2000);
+    fallbackTimer = setTimeout(finish, 2000);
+    fallbackTimer.unref?.();
   });
 }
 

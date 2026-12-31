@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node src/main.mjs",
-    "test": "node --test test/desktop.test.mjs",
+    "test": "node --test --test-timeout=60000 test/desktop.test.mjs",
     "check": "node --check src/main.mjs"
   }
 }

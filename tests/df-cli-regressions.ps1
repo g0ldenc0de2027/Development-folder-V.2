@@ -479,7 +479,17 @@ if ($statusClean) {
         ($deepJson.checks.PSObject.Properties.Name -ccontains 'baseSync')) 'df doctor -Deep -Json validates MCP, DepsAudit, AgentsSync, and baseSync even before commit'
 }
 
-$relRes = Invoke-DfProcess -Arguments @('doctor', '-Release', '-Json')
+$prevDocPluginDir = $env:DF_DOCTOR_PLUGIN_DIR
+$prevDocAcDir = $env:DF_DOCTOR_AC_DIR
+try {
+    # Isolate host-installed plugin state so release-readiness reflects the repo itself.
+    $env:DF_DOCTOR_PLUGIN_DIR = Join-Path ([IO.Path]::GetTempPath()) ('df-cli-no-plugin-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    $env:DF_DOCTOR_AC_DIR = Join-Path ([IO.Path]::GetTempPath()) ('df-cli-no-ac-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    $relRes = Invoke-DfProcess -Arguments @('doctor', '-Release', '-Json')
+} finally {
+    $env:DF_DOCTOR_PLUGIN_DIR = $prevDocPluginDir
+    $env:DF_DOCTOR_AC_DIR = $prevDocAcDir
+}
 $relJson = Read-DfJsonObject $relRes.StdOut 'doctor -Release'
 $relChecksOk = (
     $relJson.mode -ceq 'release' -and
@@ -865,4 +875,5 @@ try {
 & (Join-Path $PSScriptRoot 'df-workflow-checks.ps1') -V2Root $repoRoot
 & (Join-Path $PSScriptRoot 'df-desk-checks.ps1') -V2Root $repoRoot
 & (Join-Path $PSScriptRoot 't576-legacy-mining-wave2-checks.ps1') -RepoRoot $repoRoot
+& (Join-Path $PSScriptRoot 't597-shift-left-guards-checks.ps1') -RepoRoot $repoRoot
 & (Join-Path $PSScriptRoot 't595-cli-mcp-signing-checks.ps1')

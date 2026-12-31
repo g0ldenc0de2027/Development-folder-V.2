@@ -168,3 +168,43 @@ test('Improvement Journal exposes audit_shelfware and seeds deduplicated shelfwa
     assert.equal(html.includes('style='), false);
   });
 });
+
+test('verify-no-shelfware Wire 8 catches zero-call typeof-only core modules and dead named imports', async () => {
+  const modUrl = pathToFileURL(path.join(REPO_ROOT, 'scripts', 'verify-no-shelfware.mjs')).href;
+  const { scanNoShelfware } = await import(modUrl);
+
+  await withTempDir(async (tmp) => {
+    await fs.mkdir(path.join(tmp, 'control-center', 'src', 'server'), { recursive: true });
+    await fs.mkdir(path.join(tmp, 'control-center', 'src', 'modules'), { recursive: true });
+    await fs.mkdir(path.join(tmp, 'control-center', 'src', 'core'), { recursive: true });
+    await fs.mkdir(path.join(tmp, 'control-center', 'src', 'ui'), { recursive: true });
+    await fs.mkdir(path.join(tmp, 'scripts'), { recursive: true });
+    await fs.writeFile(path.join(tmp, 'control-center', 'capabilities.json'), JSON.stringify({ modules: [], modelOnlyTools: [] }));
+    await fs.writeFile(path.join(tmp, 'scripts', 'install-control-center.ps1'), "Copy-Item 'src'\n");
+    await fs.writeFile(path.join(tmp, 'control-center', 'src', 'ui', 'app.mjs'), 'export const ok = true;\n');
+    await fs.writeFile(path.join(tmp, 'control-center', 'src', 'server', 'mcp-server.mjs'), "import '../modules/demo.mjs';\n");
+    await fs.writeFile(path.join(tmp, 'control-center', 'src', 'core', 'live.mjs'), 'export function realHelper() { return 1; }\nexport function unusedHelper() { return 2; }\n');
+    await fs.writeFile(path.join(tmp, 'control-center', 'src', 'core', 'fake-wave.mjs'), 'export function buildFakeDiag() { return {}; }\n');
+    await fs.writeFile(
+      path.join(tmp, 'control-center', 'src', 'modules', 'demo.mjs'),
+      "import { realHelper, unusedHelper } from '../core/live.mjs';\nimport { buildFakeDiag } from '../core/fake-wave.mjs';\nexport const ready = typeof buildFakeDiag === 'function' ? realHelper() : 0;\n",
+    );
+
+    const red = scanNoShelfware(tmp, '');
+    assert.equal(red.status, 'fail');
+    assert.ok(red.totals.semanticUnwired >= 3, `Expected >=3 semanticUnwired, got ${red.totals.semanticUnwired}`);
+    assert.ok(red.regressions.some((r) => r.id === 'semantic-unwired:control-center/src/core/fake-wave.mjs'));
+    assert.ok(red.regressions.some((r) => r.id === 'dead-import:control-center/src/modules/demo.mjs:buildFakeDiag'));
+    assert.ok(red.regressions.some((r) => r.id === 'dead-import:control-center/src/modules/demo.mjs:unusedHelper'));
+
+    // Green: remove unusedHelper and actually call buildFakeDiag()
+    await fs.writeFile(
+      path.join(tmp, 'control-center', 'src', 'modules', 'demo.mjs'),
+      "import '../core/side-effect.mjs';\nexport const ready = { v: realHelper(), diag: buildFakeDiag() };\nimport { realHelper } from '../core/live.mjs';\nimport { buildFakeDiag } from '../core/fake-wave.mjs';\n",
+    );
+    await fs.writeFile(path.join(tmp, 'control-center', 'src', 'core', 'side-effect.mjs'), 'globalThis.__t597SideEffect = true;\n');
+    const green = scanNoShelfware(tmp, '');
+    assert.equal(green.status, 'pass');
+    assert.equal(green.totals.semanticUnwired, 0);
+  });
+});
