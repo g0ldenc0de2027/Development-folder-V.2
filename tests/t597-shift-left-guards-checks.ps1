@@ -184,7 +184,7 @@ try {
         $docDriftRaw = & pwsh -NoLogo -NoProfile -File $dfScript doctor -ProjectRoot $RepoRoot -Json 2>$null
         $docDrift = ($docDriftRaw -join "`n") | ConvertFrom-Json
         Assert-T597 ($docDrift.checks.pluginSync.status -ceq 'drifted' -and $docDrift.checks.pluginSync.pass -eq $true) "df doctor warns (pass=true) on drifted plugin in standard mode"
-        Assert-T597 ($docDrift.checks.autoCalibrate.status -ceq 'pending' -and $docDrift.checks.autoCalibrate.pendingCount -eq 2) "df doctor reports autoCalibrate pending with exact count=2"
+        Assert-T597 ($docDrift.checks.autoCalibrate.status -ceq 'pending' -and $docDrift.checks.autoCalibrate.pendingCount -eq 2 -and $docDrift.checks.autoCalibrate.pass -eq $true) "df doctor warns (pass=true) on autoCalibrate pending with exact count=2 in standard mode"
 
         $docDriftHuman = (& pwsh -NoLogo -NoProfile -File $dfScript doctor -ProjectRoot $RepoRoot 2>$null) -join "`n"
         Assert-T597 ($docDriftHuman -match '\[WARN\] pluginSync' -and $docDriftHuman -match '\[WARN\] autoCalibrate') "df doctor human output prints [WARN] for drifted pluginSync and pending autoCalibrate"
@@ -192,6 +192,7 @@ try {
         $docRelRaw = & pwsh -NoLogo -NoProfile -File $dfScript doctor -ProjectRoot $RepoRoot -Release -Json 2>$null
         $docRel = ($docRelRaw -join "`n") | ConvertFrom-Json
         Assert-T597 ($docRel.checks.pluginSync.status -ceq 'drifted' -and $docRel.checks.pluginSync.pass -eq $false) "df doctor -Release fails on drifted pluginSync"
+        Assert-T597 ($docRel.checks.autoCalibrate.status -ceq 'pending' -and $docRel.checks.autoCalibrate.pass -eq $false) "df doctor -Release fails on pending autoCalibrate"
     } finally {
         $env:DF_DOCTOR_PLUGIN_DIR = $prevPluginDir
         $env:DF_DOCTOR_AC_DIR = $prevAcDir

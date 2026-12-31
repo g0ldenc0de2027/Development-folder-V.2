@@ -924,7 +924,10 @@ export class ImprovementJournalStore {
 }
 
 export function openImprovementJournalStore(roots = {}) {
-  const baseDir = roots?.dataDir || roots?.pluginRoot || process.cwd();
+  const baseDir = String(roots?.dataDir || process.env.DF_CONTROL_DATA_DIR || '').trim();
+  if (!baseDir) {
+    throw new Error('IJ_DATA_DIR_REQUIRED: refusing to write improvement-journal.sqlite outside dataDir');
+  }
   return new ImprovementJournalStore(path.join(baseDir, 'improvement-journal.sqlite'));
 }
 

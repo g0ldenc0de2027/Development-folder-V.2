@@ -165,15 +165,42 @@ function Move-DirectoryWithRetry {
         [Parameter(Mandatory)][string]$DestPath,
         [int]$Attempts = 4
     )
+    if ([IO.Directory]::Exists($DestPath)) {
+        throw "INSTALL_MOVE_DEST_ALREADY_EXISTS:$DestPath"
+    }
     for ($i = 1; $i -le $Attempts; $i++) {
         try {
-            Move-Item -LiteralPath $SourcePath -Destination $DestPath -Force
+            [IO.Directory]::Move($SourcePath, $DestPath)
             return
         } catch {
             if ($i -eq $Attempts) { throw }
             Start-Sleep -Milliseconds (120 * $i)
         }
     }
+}
+
+$installerMutex = $null
+$installerMutexAcquired = $false
+try {
+    try {
+        $installerMutex = [System.Threading.Mutex]::new($false, 'Global\DfControlCenterInstallerMutex')
+    } catch [UnauthorizedAccessException] {
+        $installerMutex = [System.Threading.Mutex]::new($false, 'Local\DfControlCenterInstallerMutex')
+    }
+    try {
+        $installerMutexAcquired = $installerMutex.WaitOne(30000)
+    } catch [System.Threading.AbandonedMutexException] {
+        $installerMutexAcquired = $true
+    }
+    if (-not $installerMutexAcquired) {
+        throw 'INSTALLER_MUTEX_TIMEOUT: Another df-control-center install is already running'
+    }
+} catch {
+    if ($null -ne $installerMutex) {
+        $installerMutex.Dispose()
+        $installerMutex = $null
+    }
+    throw
 }
 
 Assert-InstallerDirectoryChain $pluginDirFull
@@ -206,8 +233,10 @@ if ([IO.Directory]::Exists($pluginDirFull) -and -not $Force) {
         $scanDetail = (@($pluginScanErrors) | ForEach-Object { $_.Exception.Message }) -join '; '
         throw "LIVE_PLUGIN_DRIFT_SCAN_FAILED:$pluginDirFull ($scanDetail)"
     }
+    $seenPluginMjs = @{}
     foreach ($lf in $pluginFileItems) {
         $rel = $lf.FullName.Substring($pluginDirFull.Length).TrimStart('\', '/')
+        $seenPluginMjs[$rel] = $true
         if (-not $srcFiles.ContainsKey($rel)) {
             $drifted.Add("extra:$rel")
             continue
@@ -224,6 +253,11 @@ if ([IO.Directory]::Exists($pluginDirFull) -and -not $Force) {
         }
         if ($lHash -cne $srcFiles[$rel]) {
             $drifted.Add("modified:$rel")
+        }
+    }
+    foreach ($srcRel in $srcFiles.Keys) {
+        if ($srcRel.EndsWith('.mjs', [StringComparison]::OrdinalIgnoreCase) -and -not $seenPluginMjs.ContainsKey($srcRel)) {
+            $drifted.Add("missing:$srcRel")
         }
     }
     if ($drifted.Count -gt 0) {
@@ -380,10 +414,6 @@ try {
         Copy-Item -LiteralPath $extManifestSrc -Destination (Join-Path $stagingDir 'default-extensions.json') -Force
     }
 
-    $shippedPaths = @(Get-ChildItem -LiteralPath $stagingDir -Recurse -File -Force | ForEach-Object {
-        [IO.Path]::GetRelativePath($stagingDir, $_.FullName).Replace('\', '/')
-    })
-
     $rootsPayload = [ordered]@{
         schemaVersion = 1
         deployedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
@@ -530,7 +560,11 @@ try {
 
         if (-not $SkipTests) {
             $prevV2Root = $env:DF_CONTROL_V2_ROOT
+            $prevDataDir = $env:DF_CONTROL_DATA_DIR
+            $testDataDir = Join-Path $runDir 'test-data'
+            [void][IO.Directory]::CreateDirectory($testDataDir)
             $env:DF_CONTROL_V2_ROOT = $repoRoot
+            $env:DF_CONTROL_DATA_DIR = $testDataDir
             try {
                 & npm test
                 if ($LASTEXITCODE -ne 0) { throw "CONTROL_CENTER_TESTS_FAILED:$LASTEXITCODE" }
@@ -539,6 +573,14 @@ try {
                     Remove-Item Env:DF_CONTROL_V2_ROOT -ErrorAction SilentlyContinue
                 } else {
                     $env:DF_CONTROL_V2_ROOT = $prevV2Root
+                }
+                if ($null -eq $prevDataDir) {
+                    Remove-Item Env:DF_CONTROL_DATA_DIR -ErrorAction SilentlyContinue
+                } else {
+                    $env:DF_CONTROL_DATA_DIR = $prevDataDir
+                }
+                if (Test-Path -LiteralPath $testDataDir) {
+                    Remove-Item -LiteralPath $testDataDir -Recurse -Force -ErrorAction SilentlyContinue
                 }
             }
         }
@@ -563,20 +605,18 @@ try {
         $sourceState = 'modified'
     }
     $sourceCommit = if ($sourceState -eq 'unavailable') { $null } else { $sourceAfter.commit }
-    $shippedPaths += 'dist/app.html'
-    if ([IO.File]::Exists((Join-Path $stagingDir 'dist/token-watch.html'))) {
-        $shippedPaths += 'dist/token-watch.html'
-    }
-    $dsDistDir = Join-Path $stagingDir 'design-system/dist'
-    if ([IO.Directory]::Exists($dsDistDir)) {
-        Get-ChildItem -LiteralPath $dsDistDir -File -Recurse | ForEach-Object {
-            $relDs = $_.FullName.Substring($stagingDir.Length).TrimStart('\', '/').Replace('\', '/')
-            if ($shippedPaths -cnotcontains $relDs) { $shippedPaths += $relDs }
-        }
-    }
-    if ($shippedPaths -cnotcontains 'package-lock.json' -and [IO.File]::Exists((Join-Path $stagingDir 'package-lock.json'))) {
-        $shippedPaths += 'package-lock.json'
-    }
+    # Collect shippedPaths AFTER build, tests, and prune so generated artifacts are hashed and stray DB/runtime files excluded.
+    $shippedPaths = @(Get-ChildItem -LiteralPath $stagingDir -Recurse -File -Force |
+        Where-Object {
+            $r = [IO.Path]::GetRelativePath($stagingDir, $_.FullName).Replace('\', '/')
+            -not $r.StartsWith('node_modules/', [StringComparison]::Ordinal) -and
+            $r -cne 'install-manifest.json' -and
+            $r -cne $ownershipMarkerName -and
+            $r -notmatch '(?:^|/)runtime-[^/]*\.json$' -and
+            $r -notmatch '\.sqlite(?:-wal|-shm|-journal)?$'
+        } | ForEach-Object {
+            [IO.Path]::GetRelativePath($stagingDir, $_.FullName).Replace('\', '/')
+        })
     [Array]::Sort($shippedPaths, [StringComparer]::Ordinal)
     $fileHashes = [ordered]@{}
     foreach ($rel in $shippedPaths) {
@@ -606,6 +646,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $stagingDir $ownershipMarkerName), ($markerPayload.Replace("`r`n", "`n") + "`n"), $utf8NoBom)
 
     Assert-OwnedInstallerRun
+    $usedInPlaceFallback = $false
     if ([IO.Directory]::Exists($pluginDirFull)) {
         if (-not $Force -and -not (Test-InstallerManagedPlugin -Path $pluginDirFull)) {
             throw "PLUGIN_DIR_NOT_MANAGED:$pluginDirFull"
@@ -616,10 +657,86 @@ try {
                 Stop-PluginLockingProcesses -TargetDir $pluginDirFull -LockProcs $swapLockProcs
             }
         }
-        Move-DirectoryWithRetry -SourcePath $pluginDirFull -DestPath $backupDir
-        $movedBackup = $true
+        try {
+            Move-DirectoryWithRetry -SourcePath $pluginDirFull -DestPath $backupDir
+            $movedBackup = $true
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            if (-not $Force) { throw }
+            Write-Warning 'PLUGIN_DIR_HANDLE_LOCKED: falling back to verified in-place sync'
+            $usedInPlaceFallback = $true
+        }
     }
-    Move-DirectoryWithRetry -SourcePath $stagingDir -DestPath $pluginDirFull
+    if (-not $usedInPlaceFallback) {
+        Move-DirectoryWithRetry -SourcePath $stagingDir -DestPath $pluginDirFull
+    } else {
+        $prevManifestFiles = @()
+        $prevManifestPath = Join-Path $pluginDirFull 'install-manifest.json'
+        if ([IO.File]::Exists($prevManifestPath)) {
+            try {
+                $prevMan = [IO.File]::ReadAllText($prevManifestPath, $utf8NoBom) | ConvertFrom-Json
+                if ($prevMan.PSObject.Properties['files'] -and $null -ne $prevMan.files) {
+                    $prevManifestFiles = @($prevMan.files.PSObject.Properties.Name)
+                }
+            } catch {}
+        }
+        $nestedStaging = Join-Path $pluginDirFull 'staging'
+        if ([IO.Directory]::Exists($nestedStaging)) {
+            Remove-Item -LiteralPath $nestedStaging -Recurse -Force -ErrorAction Stop
+        }
+        $copyList = [Collections.Generic.List[string]]::new()
+        foreach ($rel in $fileHashes.Keys) { $copyList.Add([string]$rel) }
+        foreach ($extra in @($manifestName, $ownershipMarkerName, 'runtime-roots.json', 'runtime-antigravity-models.json')) {
+            if ([IO.File]::Exists((Join-Path $stagingDir $extra)) -and -not $copyList.Contains($extra)) {
+                $copyList.Add($extra)
+            }
+        }
+        foreach ($rel in $copyList) {
+            $srcFile = Join-Path $stagingDir ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
+            $dstFile = Join-Path $pluginDirFull ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
+            $dstParent = Split-Path -Parent $dstFile
+            if (-not [IO.Directory]::Exists($dstParent)) {
+                [void][IO.Directory]::CreateDirectory($dstParent)
+            }
+            [IO.File]::Copy($srcFile, $dstFile, $true)
+        }
+        $stagingNm = Join-Path $stagingDir 'node_modules'
+        $destNm = Join-Path $pluginDirFull 'node_modules'
+        if ([IO.Directory]::Exists($stagingNm) -and -not [IO.Directory]::Exists($destNm)) {
+            Copy-Item -LiteralPath $stagingNm -Destination $destNm -Recurse -Force
+        }
+        foreach ($oldRel in $prevManifestFiles) {
+            if (-not $fileHashes.Contains([string]$oldRel)) {
+                $obsolete = Join-Path $pluginDirFull (([string]$oldRel).Replace('/', [IO.Path]::DirectorySeparatorChar))
+                if ([IO.File]::Exists($obsolete)) {
+                    Remove-Item -LiteralPath $obsolete -Force -ErrorAction SilentlyContinue
+                }
+            }
+        }
+    }
+    # Post-swap integrity gate (Velopack pattern): any failure triggers automatic rollback from $backupDir.
+    if ([IO.Directory]::Exists((Join-Path $pluginDirFull 'staging'))) {
+        throw 'PLUGIN_POSTSWAP_STAGING_NESTED'
+    }
+    foreach ($rel in $fileHashes.Keys) {
+        $installedPath = Join-Path $pluginDirFull $rel
+        if (-not [IO.File]::Exists($installedPath)) {
+            throw "PLUGIN_POSTSWAP_INTEGRITY_FAILED:missing:$rel"
+        }
+        $actualHash = (Get-FileHash -LiteralPath $installedPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualHash -cne $fileHashes[$rel]) {
+            throw "PLUGIN_POSTSWAP_INTEGRITY_FAILED:mismatch:$rel"
+        }
+    }
+    $installedHooksPath = Join-Path $pluginDirFull 'hooks.json'
+    if ([IO.File]::Exists($installedHooksPath)) {
+        $hooksJsonText = [IO.File]::ReadAllText($installedHooksPath, $utf8NoBom)
+        foreach ($hm in [regex]::Matches($hooksJsonText, '\./([A-Za-z0-9._/-]+\.(?:mjs|js|ps1|psm1))')) {
+            $hookTarget = Join-Path $pluginDirFull ($hm.Groups[1].Value.Replace('/', [IO.Path]::DirectorySeparatorChar))
+            if (-not [IO.File]::Exists($hookTarget)) {
+                throw "PLUGIN_POSTSWAP_HOOK_MISSING:$($hm.Groups[1].Value)"
+            }
+        }
+    }
     if ($movedBackup -and [IO.Directory]::Exists($backupDir)) {
         try {
             Assert-OwnedInstallerRun
@@ -647,7 +764,16 @@ try {
             try {
                 Assert-OwnedInstallerRun
                 if ([IO.Directory]::Exists($pluginDirFull)) {
-                    Remove-Item -LiteralPath $pluginDirFull -Recurse -Force -ErrorAction Stop
+                    $failedDir = Join-Path $runDir 'failed'
+                    if (-not [IO.Directory]::Exists($failedDir)) {
+                        try {
+                            Move-DirectoryWithRetry -SourcePath $pluginDirFull -DestPath $failedDir
+                        } catch {
+                            Remove-Item -LiteralPath $pluginDirFull -Recurse -Force -ErrorAction Stop
+                        }
+                    } else {
+                        Remove-Item -LiteralPath $pluginDirFull -Recurse -Force -ErrorAction Stop
+                    }
                 }
                 Move-DirectoryWithRetry -SourcePath $backupDir -DestPath $pluginDirFull
             } catch {
@@ -665,6 +791,13 @@ try {
         }
     }
     throw $installFailure
+} finally {
+    if ($null -ne $installerMutex) {
+        if ($installerMutexAcquired) {
+            try { $installerMutex.ReleaseMutex() } catch {}
+        }
+        $installerMutex.Dispose()
+    }
 }
 
 Write-Output ("DF_CONTROL_CENTER_DEPLOYED: {0}" -f $pluginDirFull)

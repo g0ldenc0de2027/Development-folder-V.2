@@ -363,22 +363,91 @@ switch ($commandKey) {
                             }
                         }
                     }
-                    if ($commitValid -and $driftCommits -eq 0 -and $instState -ceq 'clean') {
+                    $stagingNested = Test-Path -LiteralPath (Join-Path $pluginDir 'staging')
+                    $filesChecked = 0
+                    $missingFilesCount = 0
+                    $mismatchedFilesCount = 0
+                    $sampleIssues = [Collections.Generic.List[string]]::new()
+                    if ($manifest.PSObject.Properties['files'] -and $null -ne $manifest.files) {
+                        foreach ($fp in $manifest.files.PSObject.Properties) {
+                            $relFile = [string]$fp.Name
+                            $expectedHash = ([string]$fp.Value).ToLowerInvariant()
+                            $fullFile = Join-Path $pluginDir ($relFile.Replace('/', [IO.Path]::DirectorySeparatorChar))
+                            $filesChecked++
+                            if (-not [IO.File]::Exists($fullFile)) {
+                                $missingFilesCount++
+                                if ($sampleIssues.Count -lt 5) { $sampleIssues.Add("missing:$relFile") }
+                                continue
+                            }
+                            if ($expectedHash -cmatch '^[0-9a-f]{64}$') {
+                                $actualHash = (Get-FileHash -LiteralPath $fullFile -Algorithm SHA256).Hash.ToLowerInvariant()
+                                if ($actualHash -cne $expectedHash) {
+                                    $mismatchedFilesCount++
+                                    if ($sampleIssues.Count -lt 5) { $sampleIssues.Add("mismatch:$relFile") }
+                                }
+                            } else {
+                                $mismatchedFilesCount++
+                                if ($sampleIssues.Count -lt 5) { $sampleIssues.Add("invalid_hash:$relFile") }
+                            }
+                        }
+                    }
+                    $hooksOk = $true
+                    $hooksFile = Join-Path $pluginDir 'hooks.json'
+                    if ([IO.File]::Exists($hooksFile)) {
+                        $hooksRaw = [IO.File]::ReadAllText($hooksFile, $utf8)
+                        foreach ($hm in [regex]::Matches($hooksRaw, '\./([A-Za-z0-9._/-]+\.(?:mjs|js|ps1|psm1))')) {
+                            $hookTarget = Join-Path $pluginDir ($hm.Groups[1].Value.Replace('/', [IO.Path]::DirectorySeparatorChar))
+                            if (-not [IO.File]::Exists($hookTarget)) {
+                                $hooksOk = $false
+                                if ($sampleIssues.Count -lt 5) { $sampleIssues.Add("missing_hook:$($hm.Groups[1].Value)") }
+                            }
+                        }
+                    }
+                    if ($stagingNested) {
+                        if ($sampleIssues.Count -lt 5) { $sampleIssues.Add('staging_nested') }
+                    }
+                    $isCorrupted = ($stagingNested -or $missingFilesCount -gt 0 -or $mismatchedFilesCount -gt 0 -or -not $hooksOk)
+                    if ($isCorrupted) {
                         $checks.pluginSync = [ordered]@{
-                            pass            = $true
-                            status          = 'synced'
-                            installedCommit = $instCommit
-                            sourceState     = $instState
-                            driftCommits    = 0
+                            pass                 = $false
+                            status               = 'corrupted'
+                            installedCommit      = if ($instCommit) { $instCommit } else { $null }
+                            sourceState          = if ($instState) { $instState } else { $null }
+                            driftCommits         = $driftCommits
+                            stagingNested        = $stagingNested
+                            filesChecked         = $filesChecked
+                            missingFilesCount    = $missingFilesCount
+                            mismatchedFilesCount = $mismatchedFilesCount
+                            hooksOk              = $hooksOk
+                            sampleIssues         = @($sampleIssues)
+                            remediation          = 'pwsh -NoProfile -File scripts/install-control-center.ps1 -Force -StopRunningServer'
+                        }
+                    } elseif ($commitValid -and $driftCommits -eq 0 -and $instState -ceq 'clean') {
+                        $checks.pluginSync = [ordered]@{
+                            pass                 = $true
+                            status               = 'synced'
+                            installedCommit      = $instCommit
+                            sourceState          = $instState
+                            driftCommits         = 0
+                            stagingNested        = $false
+                            filesChecked         = $filesChecked
+                            missingFilesCount    = 0
+                            mismatchedFilesCount = 0
+                            hooksOk              = $hooksOk
                         }
                     } else {
                         $checks.pluginSync = [ordered]@{
-                            pass            = (-not $release)
-                            status          = 'drifted'
-                            installedCommit = if ($instCommit) { $instCommit } else { $null }
-                            sourceState     = if ($instState) { $instState } else { $null }
-                            driftCommits    = $driftCommits
-                            remediation     = 'pwsh -NoProfile -File scripts/install-control-center.ps1 -Force -StopRunningServer'
+                            pass                 = (-not $release)
+                            status               = 'drifted'
+                            installedCommit      = if ($instCommit) { $instCommit } else { $null }
+                            sourceState          = if ($instState) { $instState } else { $null }
+                            driftCommits         = $driftCommits
+                            stagingNested        = $false
+                            filesChecked         = $filesChecked
+                            missingFilesCount    = 0
+                            mismatchedFilesCount = 0
+                            hooksOk              = $hooksOk
+                            remediation          = 'pwsh -NoProfile -File scripts/install-control-center.ps1 -Force -StopRunningServer'
                         }
                     }
                 } catch {
@@ -418,7 +487,7 @@ switch ($commandKey) {
                 }
                 if ($pendingCount -gt 0) {
                     $checks.autoCalibrate = [ordered]@{
-                        pass         = $true
+                        pass         = (-not $release)
                         status       = 'pending'
                         pendingCount = $pendingCount
                         remediation  = 'ac.cmd doctor && ac.cmd eval'
@@ -432,13 +501,14 @@ switch ($commandKey) {
                 }
             } catch {
                 $checks.autoCalibrate = [ordered]@{
-                    pass         = $true
-                    status       = 'pending'
+                    pass         = $false
+                    status       = 'error'
                     pendingCount = -1
                     error        = $_.Exception.Message
                     remediation  = 'ac.cmd doctor && ac.cmd eval'
                 }
             }
+            if (-not $checks.autoCalibrate.pass) { $allOk = $false }
         }
 
         try {
@@ -546,11 +616,52 @@ switch ($commandKey) {
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
                 $mcpEntry = (Join-Path $ctx.ProjectRoot 'scripts/df-mcp.ps1')
+                $manifestProjectId = ''
+                $etalonCandidates = @((Join-Path $ctx.ProjectRoot '.etalon.json'))
+                $p1 = Split-Path -Parent $ctx.ProjectRoot
+                if (-not [string]::IsNullOrWhiteSpace($p1) -and (Split-Path -Leaf $p1) -ceq '.worktrees') {
+                    $adm = Split-Path -Parent $p1
+                    if (-not [string]::IsNullOrWhiteSpace($adm)) { $etalonCandidates += (Join-Path $adm '.etalon.json') }
+                }
+                foreach ($etalonPath in $etalonCandidates) {
+                    if (Test-Path -LiteralPath $etalonPath -PathType Leaf) {
+                        try {
+                            $etalonDoc = [IO.File]::ReadAllText($etalonPath, $utf8) | ConvertFrom-Json
+                            foreach ($propName in @('projectId', 'project_id')) {
+                                if ($etalonDoc.PSObject.Properties[$propName] -and -not [string]::IsNullOrWhiteSpace([string]$etalonDoc.$propName)) {
+                                    $manifestProjectId = ([string]$etalonDoc.$propName).Trim()
+                                    break
+                                }
+                            }
+                            if (-not [string]::IsNullOrWhiteSpace($manifestProjectId)) { break }
+                        } catch {}
+                    }
+                }
+                if ([string]::IsNullOrWhiteSpace($manifestProjectId)) {
+                    $catPath = Join-Path $ctx.ProjectRoot 'knowledge/catalog.json'
+                    if (Test-Path -LiteralPath $catPath -PathType Leaf) {
+                        try {
+                            $catDoc = [IO.File]::ReadAllText($catPath, $utf8) | ConvertFrom-Json
+                            if ($catDoc.PSObject.Properties['projectId'] -and -not [string]::IsNullOrWhiteSpace([string]$catDoc.projectId)) {
+                                $manifestProjectId = ([string]$catDoc.projectId).Trim()
+                            }
+                        } catch {}
+                    }
+                }
+                if ([string]::IsNullOrWhiteSpace($manifestProjectId)) {
+                    $manifestProjectId = Split-Path -Leaf $ctx.ProjectRoot
+                }
                 $manifest = [ordered]@{
                     mcpServers = [ordered]@{
                         'df-studio' = [ordered]@{
                             command = 'pwsh'
-                            args    = @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $mcpEntry, '-ProjectRoot', $ctx.ProjectRoot)
+                            args    = @(
+                                '-NoLogo', '-NoProfile', '-NonInteractive',
+                                '-File', $mcpEntry,
+                                '-ProjectRoot', $ctx.ProjectRoot,
+                                '-CallerProjectId', $manifestProjectId,
+                                '-CallerRole', 'role:lead-ai'
+                            )
                         }
                     }
                 }

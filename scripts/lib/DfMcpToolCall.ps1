@@ -151,7 +151,7 @@ function Invoke-McpToolCall {
             throw 'MCP_SESSION_UNBOUND'
         }
         if (($Name -clike 'orch_*' -or $Name -clike 'design_*') -and
-            [string]::IsNullOrWhiteSpace($callerProject) -and [string]::IsNullOrWhiteSpace($callerRole)) {
+            ([string]::IsNullOrWhiteSpace($callerProject) -or [string]::IsNullOrWhiteSpace($callerRole))) {
             throw 'MCP_SESSION_UNBOUND'
         }
 

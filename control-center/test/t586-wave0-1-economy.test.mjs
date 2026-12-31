@@ -62,7 +62,7 @@ test('T-586 Wave 0: inferProjectAttribution routes RadarScout, DCF and VK Shops 
 
 test('T-586 Wave 0: ImprovementJournalStore applies inferProjectAttribution on upsertFinding', async () => {
   await withTempDir('df-t586-journal-', async (dir) => {
-    const store = openImprovementJournalStore(path.join(dir, 'journal.sqlite'));
+    const store = openImprovementJournalStore({ dataDir: dir });
     try {
       const res = store.upsertFinding({
         projectId: 'v2:main',
