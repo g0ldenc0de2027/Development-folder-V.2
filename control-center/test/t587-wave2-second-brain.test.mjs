@@ -328,3 +328,14 @@ test('T-587 hybridRankCatalogRecords handles exact AND vs soft-OR deterministica
   assert.equal(res.items[1].id, 'one');
   assert.equal(res.items[1].exactMatched, false);
 });
+
+test('T-615 IMM-08: t587 invokes app_kb_action through ModuleRegistry.invokeTool with schema validation', async () => {
+  const { ModuleRegistry } = await import('../src/modules/registry.mjs');
+  const reg = new ModuleRegistry([createKnowledgeBaseModule()]);
+  const res = await reg.invokeTool('app_kb_action', { action: 'contradiction_check' }, { roots: { v2Root: os.tmpdir(), kbRoot: '' } });
+  assert.equal(res.ok, true);
+  await assert.rejects(
+    () => reg.invokeTool('app_kb_action', { action: 'contradiction_check', __bogusKey: 1 }, { roots: { v2Root: os.tmpdir(), kbRoot: '' } }),
+    /INVALID_TOOL_ARGS/,
+  );
+});

@@ -497,3 +497,14 @@ test('T-530: Fleet Context X-Ray v2 strip and honest Auto-Calibrate panel pass d
   assert.equal(assertNoRawScriptOrHandler(acHtml).ok, true);
   assert.equal(assertAriaValid(acHtml).ok, true);
 });
+
+test('T-615 IMM-08: crossmem-intelligence invokes app_kb_action through ModuleRegistry.invokeTool with schema validation', async () => {
+  const { ModuleRegistry } = await import('../src/modules/registry.mjs');
+  const reg = new ModuleRegistry([createKnowledgeBaseModule()]);
+  const res = await reg.invokeTool('app_kb_action', { action: 'contradiction_check' }, { roots: { v2Root: os.tmpdir(), kbRoot: '' } });
+  assert.equal(res.ok, true);
+  await assert.rejects(
+    () => reg.invokeTool('app_kb_action', { action: 'contradiction_check', __bogusKey: 1 }, { roots: { v2Root: os.tmpdir(), kbRoot: '' } }),
+    /INVALID_TOOL_ARGS/,
+  );
+});

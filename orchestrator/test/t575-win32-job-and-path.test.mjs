@@ -127,3 +127,35 @@ test('T-575: runWithWin32JobObject runs inside a real Job Object, enforces outpu
   assert.equal(timeoutRes.ok, false);
   assert.equal(timeoutRes.activeProcessesRemaining, 0);
 });
+
+test('T-615 IMP-0342: default sandboxMode=job_object binds Win32 Job Object and fallback exposes binding flags', { skip: process.platform !== 'win32' }, async () => {
+  const defaultRes = await runSandboxedCommand({
+    command: process.execPath,
+    args: ['-e', 'console.log("DEFAULT_JOB_OK")'],
+    runnerVerified: true,
+    permissionLevel: 'P1',
+    sandboxActive: true,
+    timeoutMs: 10_000,
+  });
+  assert.equal(defaultRes.exitCode, 0);
+  assert.equal(defaultRes.sandboxMode, 'job_object');
+  assert.equal(defaultRes.osJobObjectBound, true);
+  assert.equal(defaultRes.jobObjectUsed, true);
+  assert.equal(defaultRes.cleanupMechanism, 'win32_job_object');
+  assert.match(defaultRes.stdout, /DEFAULT_JOB_OK/);
+
+  const fallbackRes = await runSandboxedCommand({
+    command: process.execPath,
+    args: ['-e', 'console.log("FALLBACK_OK")'],
+    runnerVerified: true,
+    permissionLevel: 'P1',
+    sandboxActive: true,
+    useWin32JobObject: false,
+    timeoutMs: 10_000,
+  });
+  assert.equal(fallbackRes.exitCode, 0);
+  assert.equal(fallbackRes.osJobObjectBound, false);
+  assert.equal(fallbackRes.jobObjectUsed, false);
+  assert.equal(fallbackRes.cleanupMechanism, 'win32_taskkill_tree');
+  assert.equal(fallbackRes.jobStrategy, 'win32_taskkill_tree_no_job_object');
+});

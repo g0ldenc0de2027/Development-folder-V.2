@@ -215,7 +215,7 @@ function New-FactoryCiBundle {
             '    if (($now - $startedAt).TotalSeconds -ge $MaxWaitSec) { $timedOut = $true; break }',
             '  }',
             '} finally {',
-            '  if ($proc -and -not $proc.HasExited) { cmd /c "taskkill /PID $($proc.Id) /T /F" > $null 2>&1 }',
+            '  if ($proc -and -not $proc.HasExited) { & taskkill.exe /PID $proc.Id /T /F *> $null }',
             '}',
             'if ($timedOut) { throw "RUNNER_DRAIN_TIMEOUT" }'
         )) -join "`n"

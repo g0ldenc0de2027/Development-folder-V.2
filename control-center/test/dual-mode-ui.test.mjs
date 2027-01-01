@@ -342,7 +342,9 @@ test('T-532 polish: config persistence, confirmModal priority, XSS escape, repo 
   const appJs = await fs.readFile(path.join(CC_ROOT, 'src', 'ui', 'app.mjs'), 'utf8')
     + '\n' + await fs.readFile(path.join(CC_ROOT, 'src', 'ui', 'app-helpers.mjs'), 'utf8');
   const clickJs = await fs.readFile(path.join(CC_ROOT, 'src', 'ui', 'views', 'app-click-handler.mjs'), 'utf8');
-  assert.match(clickJs, /state\.workspaceModalOpen = false; state\.quotaModalProviderId = '';/);
+  assert.match(clickJs, /closeTransientAppModals\(state\);/);
+  assert.match(appJs, /state\.workspaceModalOpen = false;/);
+  assert.match(appJs, /state\.quotaModalProviderId = '';/);
   assert.match(clickJs, /if \(state\.confirmModal\) \{ state\.confirmModal = null; return render\(\); \}/);
   assert.match(appJs, /if \(state\.quotaModalProviderId\)/);
   assert.match(appJs, /if \(state\.workspaceModalOpen\)/);

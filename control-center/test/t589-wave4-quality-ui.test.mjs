@@ -205,3 +205,21 @@ test('T-589 widget-state-machine, transport, temp-hygiene wrapper & spec-gate-se
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('T-615 IMM-08: t589 invokes app_engineering_check through ModuleRegistry.invokeTool with schema validation', async () => {
+  const { ModuleRegistry } = await import('../src/modules/registry.mjs');
+  const reg = new ModuleRegistry([createSpecGateSecurityModule()]);
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-imm08-t589-'));
+  const cryptoMod = await import('node:crypto');
+  const token = cryptoMod.randomBytes(16).toString('hex');
+  try {
+    const res = await reg.invokeTool('app_engineering_check', { check: 'wave4_quality_eval', targetId: 'v2:main', _appToken: token }, { roots: { v2Root: tmpDir, devFolderRoot: tmpDir }, sessionToken: token });
+    assert.equal(typeof res.ok, 'boolean');
+    await assert.rejects(
+      () => reg.invokeTool('app_engineering_check', { check: 'wave4_quality_eval', __bogusKey: 1, _appToken: token }, { roots: { v2Root: tmpDir, devFolderRoot: tmpDir }, sessionToken: token }),
+      /INVALID_TOOL_ARGS/,
+    );
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

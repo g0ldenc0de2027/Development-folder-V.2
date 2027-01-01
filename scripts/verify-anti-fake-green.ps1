@@ -49,7 +49,9 @@ $AllowlistExactFiles = @(
 $ReviewedAddTypePaths = @(
     'scripts/lib/KbIndex.psm1',
     'scripts/scan-git-objects.ps1',
-    'control-center/scripts/win-quick-capture.ps1'
+    'control-center/scripts/win-quick-capture.ps1',
+    'orchestrator/src/runtime/win32/win32-job-runner.ps1',
+    'orchestrator/src/runtime/win32/win32-appcontainer-runner.ps1'
 )
 
 function Test-AllowlistedPath([string]$RelPath) {

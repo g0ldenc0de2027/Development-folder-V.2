@@ -462,7 +462,7 @@ function render() {
   const desktopAllowedTools = isLimitedDesktop && Array.isArray(d.hostCapabilities?.allowedTools)
     ? new Set(d.hostCapabilities.allowedTools)
     : null;
-  const canCreateProject = !isLimitedDesktop || (d.hostCapabilities?.hasWorkspacePicker === true && (!desktopAllowedTools || desktopAllowedTools.has('app_workspace_action')));
+  const canCreateProject = !isLimitedDesktop || (d.hostCapabilities?.hasWorkspacePicker === true && (!desktopAllowedTools || (desktopAllowedTools.has('app_workspace_action') && desktopAllowedTools.has('app_factory_action'))));
   const canOpenSpecStudio = !isLimitedDesktop || (desktopAllowedTools ? desktopAllowedTools.has('app_engineering_check') : false);
   const canOpenSkillsRules = !isLimitedDesktop || (desktopAllowedTools ? desktopAllowedTools.has('app_ticket_action') : false);
   const cmdkHint = (typeof navigator !== 'undefined' && /mac|iphone|ipad|ipod/i.test(String(navigator.platform || navigator.userAgent || ''))) ? '⌘K' : 'Ctrl+K';

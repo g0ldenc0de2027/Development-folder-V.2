@@ -3,11 +3,105 @@ import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ArbiterError } from '../ledger/db.mjs';
-import { buildHygieneEnv } from './job-object.mjs';
+import { buildHygieneEnv, normalizeWindowsPath } from './job-object.mjs';
 
 const execFileAsync = promisify(execFile);
+const WIN32_APPCONTAINER_RUNNER_PS1 = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  'win32',
+  'win32-appcontainer-runner.ps1',
+);
+
+export const APPCONTAINER_ENV_ALLOWLIST = Object.freeze([
+  'SystemRoot',
+  'WINDIR',
+  'ComSpec',
+  'PATH',
+  'PATHEXT',
+  'SystemDrive',
+  'ProgramFiles',
+  'ProgramFiles(x86)',
+  'CommonProgramFiles',
+  'CommonProgramFiles(x86)',
+  'ProgramData',
+  'OS',
+  'NUMBER_OF_PROCESSORS',
+  'PROCESSOR_ARCHITECTURE',
+  'LOCALAPPDATA', // Required by Win32 AppContainer CreateProcessW to resolve package directory (else error 203).
+  'TEMP',
+  'TMP',
+]);
+
+const APPCONTAINER_ALLOWLIST_CANON = new Set(APPCONTAINER_ENV_ALLOWLIST.map((k) => k.toLowerCase()));
+const APPCONTAINER_BLOCKED_EXTRA_KEYS = new Set([
+  'GIT_ASKPASS',
+  'SSH_ASKPASS',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT',
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+]);
+
+/**
+ * Builds a minimal, strict allowlist child environment for AppContainer execution.
+ * Host secrets (tokens, API keys, DB URLs, internal DF_APPC_ / DF_JOB_ vars) are never inherited.
+ */
+export function buildAppContainerEnv(baseEnv = process.env, extraEnv = {}) {
+  const isWin = process.platform === 'win32';
+  const clean = {};
+  const keyMap = new Map();
+  const isBlockedKey = (k) => {
+    const upper = k.toUpperCase();
+    return upper.startsWith('DF_APPC_') || upper.startsWith('DF_JOB_') || APPCONTAINER_BLOCKED_EXTRA_KEYS.has(upper);
+  };
+  const setEnv = (k, v) => {
+    if (!k || k.includes('=') || k.includes('\0')) return;
+    const strVal = String(v);
+    if (strVal.includes('\0')) return;
+    const canon = isWin ? k.toLowerCase() : k;
+    const prevKey = keyMap.get(canon);
+    if (prevKey && prevKey !== k) delete clean[prevKey];
+    keyMap.set(canon, k);
+    clean[k] = strVal;
+  };
+  const delEnv = (k) => {
+    const canon = isWin ? k.toLowerCase() : k;
+    const prevKey = keyMap.get(canon);
+    if (prevKey) {
+      delete clean[prevKey];
+      keyMap.delete(canon);
+    }
+    delete clean[k];
+  };
+
+  for (const [k, v] of Object.entries(baseEnv || {})) {
+    if (v === undefined || v === null) continue;
+    if (!APPCONTAINER_ALLOWLIST_CANON.has(k.toLowerCase())) continue;
+    if (isBlockedKey(k)) continue;
+    setEnv(k, v);
+  }
+
+  for (const [k, v] of Object.entries(extraEnv || {})) {
+    if (isBlockedKey(k)) continue;
+    if (v === undefined || v === null) delEnv(k);
+    else setEnv(k, v);
+  }
+
+  setEnv('NoDefaultCurrentDirectoryInExePath', '1');
+  setEnv('GIT_TERMINAL_PROMPT', '0');
+
+  if (isWin) {
+    const pathKey = keyMap.get('path');
+    if (pathKey && clean[pathKey]) {
+      clean[pathKey] = normalizeWindowsPath(clean[pathKey]);
+    }
+  }
+  return clean;
+}
 
 export const APPCONTAINER_CAPABILITY_KEYS = Object.freeze([
   'workspaceRead',
@@ -176,445 +270,11 @@ function sanitizeProfileName(raw, { ephemeralProfile = true } = {}) {
   return `DfV2.AppC.${nonce}`;
 }
 
-const WIN32_APPCONTAINER_CS = `
-using System;
-using System.Collections.Generic;
-using System.Diagnostics;
-using System.IO;
-using System.Runtime.InteropServices;
-using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
-using Microsoft.Win32.SafeHandles;
-
-namespace DfV2Sandbox {
-  public sealed class AppContainerResult {
-    public bool Ok;
-    public int ExitCode = -1;
-    public bool TimedOut;
-    public bool OutputLimitExceeded;
-    public string AppContainerSid = "";
-    public string ErrorCode = "";
-    public string Stdout = "";
-    public string Stderr = "";
-  }
-
-  public static class AppContainerRunner {
-    const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
-    const int JobObjectExtendedLimitInformation = 9;
-    const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
-    const uint CREATE_NO_WINDOW = 0x08000000;
-    const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
-    const uint STARTF_USESTDHANDLES = 0x00000100;
-    const uint HANDLE_FLAG_INHERIT = 0x00000001;
-    const uint GENERIC_READ = 0x80000000;
-    const uint FILE_SHARE_READ = 1;
-    const uint FILE_SHARE_WRITE = 2;
-    const uint OPEN_EXISTING = 3;
-    const uint WAIT_TIMEOUT = 0x00000102;
-    const uint SE_GROUP_ENABLED = 0x00000004;
-    const int ERROR_ALREADY_EXISTS = unchecked((int)0x800700B7);
-    static readonly IntPtr PROC_THREAD_ATTRIBUTE_HANDLE_LIST = (IntPtr)0x00020002;
-    static readonly IntPtr PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = (IntPtr)0x00020009;
-    static readonly IntPtr PROC_THREAD_ATTRIBUTE_JOB_LIST = (IntPtr)0x0002000D;
-    static readonly IntPtr INVALID_HANDLE_VALUE = (IntPtr)(-1);
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct SECURITY_ATTRIBUTES {
-      public int nLength;
-      public IntPtr lpSecurityDescriptor;
-      public bool bInheritHandle;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct SID_AND_ATTRIBUTES {
-      public IntPtr Sid;
-      public uint Attributes;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct SECURITY_CAPABILITIES {
-      public IntPtr AppContainerSid;
-      public IntPtr Capabilities;
-      public uint CapabilityCount;
-      public uint Reserved;
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    struct STARTUPINFO {
-      public int cb;
-      public string lpReserved;
-      public string lpDesktop;
-      public string lpTitle;
-      public int dwX;
-      public int dwY;
-      public int dwXSize;
-      public int dwYSize;
-      public int dwXCountChars;
-      public int dwYCountChars;
-      public int dwFillAttribute;
-      public uint dwFlags;
-      public short wShowWindow;
-      public short cbReserved2;
-      public IntPtr lpReserved2;
-      public IntPtr hStdInput;
-      public IntPtr hStdOutput;
-      public IntPtr hStdError;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct STARTUPINFOEX {
-      public STARTUPINFO StartupInfo;
-      public IntPtr lpAttributeList;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct PROCESS_INFORMATION {
-      public IntPtr hProcess;
-      public IntPtr hThread;
-      public uint dwProcessId;
-      public uint dwThreadId;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
-      public long PerProcessUserTimeLimit;
-      public long PerJobUserTimeLimit;
-      public uint LimitFlags;
-      public UIntPtr MinimumWorkingSetSize;
-      public UIntPtr MaximumWorkingSetSize;
-      public uint ActiveProcessLimit;
-      public UIntPtr Affinity;
-      public uint PriorityClass;
-      public uint SchedulingClass;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct IO_COUNTERS {
-      public ulong ReadOperationCount;
-      public ulong WriteOperationCount;
-      public ulong OtherOperationCount;
-      public ulong ReadTransferCount;
-      public ulong WriteTransferCount;
-      public ulong OtherTransferCount;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
-      public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
-      public IO_COUNTERS IoInfo;
-      public UIntPtr ProcessMemoryLimit;
-      public UIntPtr JobMemoryLimit;
-      public UIntPtr PeakProcessMemoryUsed;
-      public UIntPtr PeakJobMemoryUsed;
-    }
-
-    [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
-    static extern int CreateAppContainerProfile(
-      string pszAppContainerName, string pszDisplayName, string pszDescription,
-      IntPtr pCapabilities, uint dwCapabilityCount, out IntPtr ppSidAppContainerSid);
-
-    [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
-    static extern int DeriveAppContainerSidFromAppContainerName(
-      string pszAppContainerName, out IntPtr ppSidAppContainerSid);
-
-    [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
-    public static extern int DeleteAppContainerProfile(string pszAppContainerName);
-
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern bool ConvertSidToStringSidW(IntPtr pSid, out IntPtr strSid);
-
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern bool ConvertStringSidToSidW(string stringSid, out IntPtr pSid);
-
-    [DllImport("advapi32.dll")]
-    static extern IntPtr FreeSid(IntPtr pSid);
-
-    [DllImport("kernel32.dll")]
-    static extern IntPtr LocalFree(IntPtr hMem);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool CloseHandle(IntPtr hObject);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool CreatePipe(out IntPtr hRead, out IntPtr hWrite, ref SECURITY_ATTRIBUTES sa, uint size);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool SetHandleInformation(IntPtr hObject, uint dwMask, uint dwFlags);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern IntPtr CreateFileW(
-      string lpFileName, uint dwDesiredAccess, uint dwShareMode,
-      ref SECURITY_ATTRIBUTES lpSecurityAttributes, uint dwCreationDisposition,
-      uint dwFlagsAndAttributes, IntPtr hTemplateFile);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string lpName);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool SetInformationJobObject(IntPtr hJob, int infoClass, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION info, int cbInfo);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool TerminateJobObject(IntPtr hJob, uint uExitCode);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool InitializeProcThreadAttributeList(IntPtr lpAttributeList, int dwAttributeCount, int dwFlags, ref IntPtr lpSize);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool UpdateProcThreadAttribute(
-      IntPtr lpAttributeList, uint dwFlags, IntPtr attribute, IntPtr lpValue, IntPtr cbSize,
-      IntPtr lpPreviousValue, IntPtr lpReturnSize);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern void DeleteProcThreadAttributeList(IntPtr lpAttributeList);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern bool CreateProcessW(
-      string lpApplicationName, StringBuilder lpCommandLine, IntPtr lpProcessAttributes,
-      IntPtr lpThreadAttributes, bool bInheritHandles, uint dwCreationFlags,
-      IntPtr lpEnvironment, string lpCurrentDirectory, ref STARTUPINFOEX lpStartupInfo,
-      out PROCESS_INFORMATION lpProcessInformation);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
-
-    static bool Valid(IntPtr h) { return h != IntPtr.Zero && h != INVALID_HANDLE_VALUE; }
-
-    public static string EnsureProfile(string profileName) {
-      IntPtr sidPtr = IntPtr.Zero;
-      try {
-        int hr = CreateAppContainerProfile(profileName, "DF V2 Sandbox", "Ephemeral DF AppContainer", IntPtr.Zero, 0, out sidPtr);
-        if (hr == ERROR_ALREADY_EXISTS) {
-          hr = DeriveAppContainerSidFromAppContainerName(profileName, out sidPtr);
-        }
-        if (hr != 0 || sidPtr == IntPtr.Zero) {
-          throw new InvalidOperationException("PROFILE_CREATE_HR_" + hr.ToString("X8"));
-        }
-        IntPtr strPtr = IntPtr.Zero;
-        if (!ConvertSidToStringSidW(sidPtr, out strPtr)) {
-          throw new InvalidOperationException("SID_TO_STRING_FAILED_" + Marshal.GetLastWin32Error());
-        }
-        try {
-          return Marshal.PtrToStringUni(strPtr) ?? "";
-        } finally {
-          LocalFree(strPtr);
-        }
-      } finally {
-        if (sidPtr != IntPtr.Zero) FreeSid(sidPtr);
-      }
-    }
-
-    public static void DeleteProfile(string profileName) {
-      try { DeleteAppContainerProfile(profileName); } catch {}
-    }
-
-    static Task DrainPipeAsync(FileStream stream, MemoryStream target, MemoryStream other, long maxTotalBytes, object gate, Action onOverflow) {
-      return Task.Run(() => {
-        byte[] buf = new byte[4096];
-        while (true) {
-          int n = 0;
-          try { n = stream.Read(buf, 0, buf.Length); } catch { break; }
-          if (n <= 0) break;
-          lock (gate) {
-            long combined = target.Length + other.Length;
-            long rem = maxTotalBytes - combined;
-            if (rem > 0) {
-              int take = (int)Math.Min(rem, n);
-              target.Write(buf, 0, take);
-            }
-            if (target.Length + other.Length >= maxTotalBytes) {
-              onOverflow();
-            }
-          }
-        }
-      });
-    }
-
-    public static AppContainerResult Run(
-      string profileName, string appPath, string cmdLine, string cwd,
-      string capSidsCsv, int timeoutMs, long maxBytes) {
-      var res = new AppContainerResult();
-      IntPtr acSid = IntPtr.Zero;
-      IntPtr capArrayPtr = IntPtr.Zero;
-      var capSidPtrs = new List<IntPtr>();
-      IntPtr secCapPtr = IntPtr.Zero;
-      IntPtr attrList = IntPtr.Zero;
-      bool attrReady = false;
-      IntPtr handlesPtr = IntPtr.Zero;
-      IntPtr jobPtr = IntPtr.Zero;
-      IntPtr job = IntPtr.Zero;
-      IntPtr rOut = IntPtr.Zero, wOut = IntPtr.Zero, rErr = IntPtr.Zero, wErr = IntPtr.Zero, nul = IntPtr.Zero;
-      PROCESS_INFORMATION pi = new PROCESS_INFORMATION();
-      FileStream outStream = null, errStream = null;
-
-      try {
-        int hr = DeriveAppContainerSidFromAppContainerName(profileName, out acSid);
-        if (hr != 0 || acSid == IntPtr.Zero) {
-          res.ErrorCode = "DERIVE_SID_FAILED_" + hr.ToString("X8");
-          return res;
-        }
-        IntPtr strSid = IntPtr.Zero;
-        if (ConvertSidToStringSidW(acSid, out strSid)) {
-          try { res.AppContainerSid = Marshal.PtrToStringUni(strSid) ?? ""; }
-          finally { LocalFree(strSid); }
-        }
-
-        var capTokens = string.IsNullOrWhiteSpace(capSidsCsv)
-          ? new string[0]
-          : capSidsCsv.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
-        foreach (var sidText in capTokens) {
-          IntPtr pCap = IntPtr.Zero;
-          if (ConvertStringSidToSidW(sidText.Trim(), out pCap) && pCap != IntPtr.Zero) {
-            capSidPtrs.Add(pCap);
-          }
-        }
-
-        SECURITY_CAPABILITIES secCap = new SECURITY_CAPABILITIES();
-        secCap.AppContainerSid = acSid;
-        secCap.CapabilityCount = (uint)capSidPtrs.Count;
-        secCap.Reserved = 0;
-        if (capSidPtrs.Count > 0) {
-          int elemSize = Marshal.SizeOf(typeof(SID_AND_ATTRIBUTES));
-          capArrayPtr = Marshal.AllocHGlobal(elemSize * capSidPtrs.Count);
-          for (int i = 0; i < capSidPtrs.Count; i++) {
-            var entry = new SID_AND_ATTRIBUTES { Sid = capSidPtrs[i], Attributes = SE_GROUP_ENABLED };
-            Marshal.StructureToPtr(entry, IntPtr.Add(capArrayPtr, i * elemSize), false);
-          }
-          secCap.Capabilities = capArrayPtr;
-        }
-        secCapPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(SECURITY_CAPABILITIES)));
-        Marshal.StructureToPtr(secCap, secCapPtr, false);
-
-        job = CreateJobObjectW(IntPtr.Zero, null);
-        if (!Valid(job)) { res.ErrorCode = "CREATE_JOB_FAILED_" + Marshal.GetLastWin32Error(); return res; }
-        var lim = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
-        lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref lim, Marshal.SizeOf(lim))) {
-          res.ErrorCode = "SET_JOB_LIMIT_FAILED_" + Marshal.GetLastWin32Error();
-          return res;
-        }
-
-        var sa = new SECURITY_ATTRIBUTES { nLength = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES)), bInheritHandle = true };
-        if (!CreatePipe(out rOut, out wOut, ref sa, 0) || !CreatePipe(out rErr, out wErr, ref sa, 0)) {
-          res.ErrorCode = "CREATE_PIPE_FAILED_" + Marshal.GetLastWin32Error();
-          return res;
-        }
-        SetHandleInformation(rOut, HANDLE_FLAG_INHERIT, 0);
-        SetHandleInformation(rErr, HANDLE_FLAG_INHERIT, 0);
-        nul = CreateFileW("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, ref sa, OPEN_EXISTING, 0, IntPtr.Zero);
-        if (!Valid(nul)) { res.ErrorCode = "OPEN_NUL_FAILED_" + Marshal.GetLastWin32Error(); return res; }
-
-        IntPtr attrSize = IntPtr.Zero;
-        InitializeProcThreadAttributeList(IntPtr.Zero, 3, 0, ref attrSize);
-        attrList = Marshal.AllocHGlobal(attrSize);
-        if (!InitializeProcThreadAttributeList(attrList, 3, 0, ref attrSize)) {
-          res.ErrorCode = "INIT_ATTR_FAILED_" + Marshal.GetLastWin32Error();
-          return res;
-        }
-        attrReady = true;
-
-        if (!UpdateProcThreadAttribute(attrList, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, secCapPtr, (IntPtr)Marshal.SizeOf(typeof(SECURITY_CAPABILITIES)), IntPtr.Zero, IntPtr.Zero)) {
-          res.ErrorCode = "ATTR_SECCAP_FAILED_" + Marshal.GetLastWin32Error();
-          return res;
-        }
-
-        handlesPtr = Marshal.AllocHGlobal(IntPtr.Size * 3);
-        Marshal.WriteIntPtr(handlesPtr, 0, nul);
-        Marshal.WriteIntPtr(handlesPtr, IntPtr.Size, wOut);
-        Marshal.WriteIntPtr(handlesPtr, IntPtr.Size * 2, wErr);
-        if (!UpdateProcThreadAttribute(attrList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handlesPtr, (IntPtr)(IntPtr.Size * 3), IntPtr.Zero, IntPtr.Zero)) {
-          res.ErrorCode = "ATTR_HANDLES_FAILED_" + Marshal.GetLastWin32Error();
-          return res;
-        }
-
-        jobPtr = Marshal.AllocHGlobal(IntPtr.Size);
-        Marshal.WriteIntPtr(jobPtr, job);
-        if (!UpdateProcThreadAttribute(attrList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobPtr, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero)) {
-          res.ErrorCode = "ATTR_JOB_FAILED_" + Marshal.GetLastWin32Error();
-          return res;
-        }
-
-        var si = new STARTUPINFOEX();
-        si.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
-        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        si.StartupInfo.hStdInput = nul;
-        si.StartupInfo.hStdOutput = wOut;
-        si.StartupInfo.hStdError = wErr;
-        si.lpAttributeList = attrList;
-
-        var sb = new StringBuilder(cmdLine);
-        string effectiveCwd = string.IsNullOrWhiteSpace(cwd) ? null : cwd;
-        uint flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
-        if (!CreateProcessW(appPath, sb, IntPtr.Zero, IntPtr.Zero, true, flags, IntPtr.Zero, effectiveCwd, ref si, out pi)) {
-          res.ErrorCode = "CREATE_PROCESS_FAILED_" + Marshal.GetLastWin32Error();
-          return res;
-        }
-        CloseHandle(wOut); wOut = IntPtr.Zero;
-        CloseHandle(wErr); wErr = IntPtr.Zero;
-
-        outStream = new FileStream(new SafeFileHandle(rOut, false), FileAccess.Read);
-        errStream = new FileStream(new SafeFileHandle(rErr, false), FileAccess.Read);
-        var outBuf = new MemoryStream();
-        var errBuf = new MemoryStream();
-        var gate = new object();
-        bool overflow = false;
-        long totalCap = Math.Max(1024, maxBytes);
-        Task tOut = DrainPipeAsync(outStream, outBuf, errBuf, totalCap, gate, () => { overflow = true; });
-        Task tErr = DrainPipeAsync(errStream, errBuf, outBuf, totalCap, gate, () => { overflow = true; });
-
-        uint waitRes = WaitForSingleObject(pi.hProcess, (uint)Math.Max(100, timeoutMs));
-        if (waitRes == WAIT_TIMEOUT) {
-          res.TimedOut = true;
-          TerminateJobObject(job, 124);
-          WaitForSingleObject(pi.hProcess, 2000);
-        }
-        bool drained = Task.WaitAll(new Task[] { tOut, tErr }, 1500);
-        if (!drained && string.IsNullOrEmpty(res.ErrorCode)) {
-          res.ErrorCode = "PIPE_DRAIN_TIMEOUT";
-        }
-
-        uint ec = 0;
-        if (GetExitCodeProcess(pi.hProcess, out ec)) res.ExitCode = (int)ec;
-        res.OutputLimitExceeded = overflow;
-        res.Ok = drained && !res.TimedOut && !overflow && res.ExitCode == 0;
-        lock (gate) {
-          res.Stdout = Encoding.UTF8.GetString(outBuf.ToArray());
-          res.Stderr = Encoding.UTF8.GetString(errBuf.ToArray());
-        }
-        return res;
-      } finally {
-        if (Valid(job)) CloseHandle(job);
-        try { if (outStream != null) outStream.Dispose(); } catch {}
-        try { if (errStream != null) errStream.Dispose(); } catch {}
-        if (Valid(pi.hThread)) CloseHandle(pi.hThread);
-        if (Valid(pi.hProcess)) CloseHandle(pi.hProcess);
-        if (Valid(wOut)) CloseHandle(wOut);
-        if (Valid(wErr)) CloseHandle(wErr);
-        if (Valid(rOut)) CloseHandle(rOut);
-        if (Valid(rErr)) CloseHandle(rErr);
-        if (Valid(nul)) CloseHandle(nul);
-        if (attrReady) DeleteProcThreadAttributeList(attrList);
-        if (attrList != IntPtr.Zero) Marshal.FreeHGlobal(attrList);
-        if (handlesPtr != IntPtr.Zero) Marshal.FreeHGlobal(handlesPtr);
-        if (jobPtr != IntPtr.Zero) Marshal.FreeHGlobal(jobPtr);
-        if (secCapPtr != IntPtr.Zero) Marshal.FreeHGlobal(secCapPtr);
-        if (capArrayPtr != IntPtr.Zero) Marshal.FreeHGlobal(capArrayPtr);
-        foreach (var pCap in capSidPtrs) LocalFree(pCap);
-        if (acSid != IntPtr.Zero) FreeSid(acSid);
-      }
-    }
-  }
-}
-`;
-
-async function runPwshAppContainerScript(scriptBody, envVars, timeoutMs) {
+async function runPwshAppContainerAction(action, envVars, timeoutMs) {
   const pwshExe = 'pwsh';
   const { stdout } = await execFileAsync(
     pwshExe,
-    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', scriptBody],
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', WIN32_APPCONTAINER_RUNNER_PS1, '-Action', action],
     {
       timeout: Math.max(10_000, timeoutMs + 15_000),
       maxBuffer: 8 * 1024 * 1024,
@@ -662,6 +322,8 @@ export async function runInWindowsAppContainer({
   rawCommandLine = '',
   cwd = '',
   workspaceDir = '',
+  env = {},
+  stdinText = '',
   profileName = '',
   ephemeralProfile = true,
   capabilities = null,
@@ -669,8 +331,9 @@ export async function runInWindowsAppContainer({
   policy = null,
   timeoutMs = 15_000,
   maxOutputBytes = 262_144,
+  _deps = null,
 } = {}) {
-  if (process.platform !== 'win32') {
+  if (process.platform !== 'win32' && !_deps) {
     return {
       ok: false,
       supported: false,
@@ -682,6 +345,7 @@ export async function runInWindowsAppContainer({
       stdout: '',
       stderr: '',
       errorCode: 'WINDOWS_ONLY',
+      aclRevoked: true,
     };
   }
   if (typeof command !== 'string' || !command.trim()) {
@@ -707,39 +371,30 @@ export async function runInWindowsAppContainer({
     : [resolvedCommand, ...args].map(quoteWin32Arg).join(' ');
   const safeTimeout = Math.max(100, Math.min(300_000, Math.floor(Number(timeoutMs) || 15_000)));
   const safeCap = Math.max(1024, Math.min(8 * 1024 * 1024, Math.floor(Number(maxOutputBytes) || 262_144)));
+  const childEnv = buildAppContainerEnv(process.env, env);
+  const stdinB64 = stdinText ? Buffer.from(String(stdinText), 'utf8').toString('base64') : '';
+
+  const ensureFn = _deps?.ensureProfile || ((prof) => runPwshAppContainerAction('ensure', { DF_APPC_PROFILE: prof }, safeTimeout));
+  const grantFn = _deps?.grantAcl || grantWorkspaceAcl;
+  const revokeFn = _deps?.revokeAcl || revokeWorkspaceAcl;
+  const runFn = _deps?.runProcess || ((vars) => runPwshAppContainerAction('run', vars, safeTimeout));
+  const deleteFn = _deps?.deleteProfile || ((prof) => runPwshAppContainerAction('delete', { DF_APPC_PROFILE: prof }, 10_000));
 
   let appContainerSid = '';
-  let aclGranted = false;
+  let aclGrantAttempted = false;
   let aclRevokeWarning = '';
   let parsed = null;
+  let primaryError = null;
   try {
-    appContainerSid = await runPwshAppContainerScript(
-      [
-        '$ErrorActionPreference = "Stop"',
-        'if (-not ("DfV2Sandbox.AppContainerRunner" -as [type])) { Add-Type -TypeDefinition $env:DF_APPC_CS }',
-        '[DfV2Sandbox.AppContainerRunner]::EnsureProfile($env:DF_APPC_PROFILE)',
-      ].join('; '),
-      {
-        DF_APPC_CS: WIN32_APPCONTAINER_CS,
-        DF_APPC_PROFILE: effectiveProfile,
-      },
-      safeTimeout,
-    );
+    try {
+      appContainerSid = await ensureFn(effectiveProfile);
 
-    if (absWorkspace && fs.existsSync(absWorkspace) && (resolvedCaps.effective.workspaceRead || resolvedCaps.effective.workspaceWrite)) {
-      grantWorkspaceAcl(absWorkspace, appContainerSid, resolvedCaps.effective.workspaceWrite);
-      aclGranted = true;
-    }
+      if (absWorkspace && fs.existsSync(absWorkspace) && (resolvedCaps.effective.workspaceRead || resolvedCaps.effective.workspaceWrite)) {
+        aclGrantAttempted = true;
+        await grantFn(absWorkspace, appContainerSid, resolvedCaps.effective.workspaceWrite);
+      }
 
-    const rawOut = await runPwshAppContainerScript(
-      [
-        '$ErrorActionPreference = "Stop"',
-        'if (-not ("DfV2Sandbox.AppContainerRunner" -as [type])) { Add-Type -TypeDefinition $env:DF_APPC_CS }',
-        '$r = [DfV2Sandbox.AppContainerRunner]::Run($env:DF_APPC_PROFILE, $env:DF_APPC_APP, $env:DF_APPC_CMD, $env:DF_APPC_CWD, $env:DF_APPC_CAPS, [int]$env:DF_APPC_TIMEOUT, [long]$env:DF_APPC_MAX_BYTES)',
-        '$r | ConvertTo-Json -Compress',
-      ].join('; '),
-      {
-        DF_APPC_CS: WIN32_APPCONTAINER_CS,
+      const rawOut = await runFn({
         DF_APPC_PROFILE: effectiveProfile,
         DF_APPC_APP: resolvedCommand,
         DF_APPC_CMD: cmdLine,
@@ -747,29 +402,30 @@ export async function runInWindowsAppContainer({
         DF_APPC_CAPS: resolvedCaps.capabilitySids.join(','),
         DF_APPC_TIMEOUT: String(safeTimeout),
         DF_APPC_MAX_BYTES: String(safeCap),
-      },
-      safeTimeout,
-    );
+        DF_APPC_ENV_JSON: JSON.stringify(childEnv),
+        DF_APPC_STDIN_B64: stdinB64,
+      });
 
-    parsed = JSON.parse(rawOut);
-  } finally {
-    if (aclGranted) {
-      const rev = revokeWorkspaceAcl(absWorkspace, appContainerSid);
-      if (!rev.ok) aclRevokeWarning = rev.error;
+      parsed = typeof rawOut === 'string' ? JSON.parse(rawOut) : rawOut;
+    } catch (err) {
+      primaryError = err;
+      throw err;
+    } finally {
+      if (aclGrantAttempted && absWorkspace && appContainerSid) {
+        try {
+          const rev = await revokeFn(absWorkspace, appContainerSid);
+          if (!rev || rev.ok === false) aclRevokeWarning = String(rev?.error || 'ACL_REVOKE_FAILED');
+        } catch (revErr) {
+          aclRevokeWarning = String(revErr?.message || revErr || 'ACL_REVOKE_FAILED');
+        }
+        if (primaryError && aclRevokeWarning) {
+          primaryError.aclRevokeWarning = aclRevokeWarning;
+        }
+      }
     }
+  } finally {
     if (ephemeralProfile) {
-      await runPwshAppContainerScript(
-        [
-          '$ErrorActionPreference = "Stop"',
-          'if (-not ("DfV2Sandbox.AppContainerRunner" -as [type])) { Add-Type -TypeDefinition $env:DF_APPC_CS }',
-          '[DfV2Sandbox.AppContainerRunner]::DeleteProfile($env:DF_APPC_PROFILE)',
-        ].join('; '),
-        {
-          DF_APPC_CS: WIN32_APPCONTAINER_CS,
-          DF_APPC_PROFILE: effectiveProfile,
-        },
-        10_000,
-      ).catch(() => {});
+      await Promise.resolve(deleteFn(effectiveProfile)).catch(() => {});
     }
   }
   return {
@@ -778,6 +434,7 @@ export async function runInWindowsAppContainer({
     exitCode: Number(parsed.ExitCode),
     timedOut: Boolean(parsed.TimedOut),
     outputLimitExceeded: Boolean(parsed.OutputLimitExceeded),
+    jobObjectUsed: Boolean(parsed.JobObjectUsed),
     appContainerSid: String(parsed.AppContainerSid || appContainerSid),
     capabilities: resolvedCaps.effective,
     deniedCapabilities: resolvedCaps.denied,

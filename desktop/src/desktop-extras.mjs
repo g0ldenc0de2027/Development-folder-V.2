@@ -1,10 +1,206 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SELF_DIR = path.dirname(fileURLToPath(import.meta.url));
+const HOST_IPV6_RE = /^(\[[0-9a-fA-F:]+\])(?::([1-9][0-9]{0,4}))?$/;
+const HOST_NAME_RE = /^([A-Za-z0-9.-]+)(?::([1-9][0-9]{0,4}))?$/;
+
+function isPrivateOrLinkLocalIpv4(host) {
+  if (isIP(host) !== 4) return false;
+  const [a, b] = host.split('.').map(Number);
+  return a === 10
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168)
+    || (a === 169 && b === 254);
+}
+
+function isLocalIpv6Literal(host) {
+  if (!host.startsWith('[') || !host.endsWith(']')) return false;
+  const inner = host.slice(1, -1).toLowerCase();
+  if (isIP(inner) !== 6) return false;
+  return inner === '::1' || /^(?:fe[89ab][0-9a-f]:|f[cd][0-9a-f]{2}:)/.test(inner);
+}
+
+function normalizeAllowedHostEntry(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s || s === '0.0.0.0' || s === '::' || s === '[::]' || s === '*') return '';
+  if (s.includes(':') && !s.startsWith('[')) return isIP(s) === 6 ? `[${s}]` : '';
+  return s;
+}
+
+export function isAllowedDesktopHostHeader(value, { allowLan = false, boundHost = '127.0.0.1', allowedHosts = [] } = {}) {
+  if (typeof value !== 'string' || !value || /[\s@/\\\x00-\x1f\x7f]/.test(value)) return false;
+  const match = value.startsWith('[') ? HOST_IPV6_RE.exec(value) : HOST_NAME_RE.exec(value);
+  if (!match) return false;
+  if (match[2] !== undefined && Number(match[2]) > 65535) return false;
+  const host = match[1].toLowerCase();
+  if (host.startsWith('[') && isIP(host.slice(1, -1)) !== 6) return false;
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  if (!allowLan) return isLoopback;
+  if (isLoopback) return true;
+  const normBound = normalizeAllowedHostEntry(boundHost);
+  if (normBound && host === normBound) return true;
+  if (Array.isArray(allowedHosts) && allowedHosts.some((entry) => normalizeAllowedHostEntry(entry) === host)) return true;
+  if (isPrivateOrLinkLocalIpv4(host)) return true;
+  return isLocalIpv6Literal(host);
+}
+
+export function isSecureDesktopRequest(request) {
+  return Boolean(request?.socket?.encrypted);
+}
+
+export function buildDesktopSessionCookie(name, value, { allowLan = false, isSecureRequest = false } = {}) {
+  const secureFlag = (allowLan || isSecureRequest) ? '; Secure' : '';
+  return `${name}=${value}; HttpOnly; SameSite=Strict${secureFlag}; Path=/`;
+}
+
+export function renderFallbackShellHtml({ arbiter = null, dataRootName = '', sharedKbStatus = 'disconnected' } = {}) {
+  const statusLabel = arbiter?.status || 'not_initialized';
+  const badgeText = statusLabel === 'ready' ? 'ARBITER Ready' : `ARBITER: ${statusLabel}`;
+  const safeName = String(dataRootName || 'DF-Studio-Desktop').replace(/[<>&"']/g, '');
+  const tasksCount = Number(arbiter?.tasks || 0);
+  const activeRuns = Number(arbiter?.activeRuns || 0);
+  const kbLine = sharedKbStatus === 'connected'
+    ? '<li><code>kb:search</code> — активен поверх проверенного переносного vault (<code>.kb-vault.json</code>)</li>'
+    : '<li><code>kb:search</code> — <code>501 KB_SEARCH_NOT_IMPLEMENTED</code>, пока общая БЗ не подключена в <code>workspace-roots.json</code></li>';
+
+  return [
+    '<!doctype html>',
+    '<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+    '<title>DF Control Center Desktop · Shell-Only</title>',
+    '<style>',
+    ':root{--bg:#0b1120;--surface:#111827;--border:#1f2937;--ink:#f3f4f6;--muted:#9ca3af;--accent:#38bdf8;--ok:#34d399;--warn:#fbbf24;}',
+    '@media(prefers-color-scheme:light){:root{--bg:#f8fafc;--surface:#ffffff;--border:#e2e8f0;--ink:#0f172a;--muted:#475569;--accent:#0284c7;--ok:#059669;--warn:#d97706;}}',
+    '@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important;}}',
+    'body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--ink);line-height:1.5;padding:24px;}',
+    'main{max-width:860px;margin:0 auto;display:grid;gap:16px;}',
+    '.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:18px;}',
+    '.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--border);color:var(--warn);}',
+    '.badge.ok{color:var(--ok);}',
+    'code{font-family:ui-monospace,Consolas,monospace;font-size:13px;background:rgba(148,163,184,0.14);padding:2px 6px;border-radius:6px;}',
+    'ul{margin:8px 0 0;padding-left:20px;} li{margin:4px 0;}',
+    '</style></head><body><main>',
+    '<section class="card">',
+    `<span class="badge ${statusLabel === 'ready' ? 'ok' : ''}">Shell-Only Mode · ${badgeText}</span>`,
+    '<h1>DF Control Center Desktop Shell</h1>',
+    `<p id="status">Локальный мост активен на <code>127.0.0.1</code> (профиль данных: <strong>${safeName}</strong>; задач в ARBITER: <strong>${tasksCount}</strong>, активных запусков: <strong>${activeRuns}</strong>).</p>`,
+    '</section>',
+    '<section class="card"><h2>Доступные каналы моста</h2><ul>',
+    '<li><code>cockpit:status</code>, <code>arbiter:summary</code>, <code>telemetry:read</code>, <code>control:ping</code> — активны (Bearer auth)</li>',
+    kbLine,
+    '<li><code>GET /api/health</code>, <code>GET /api/diagnostics</code> — диагностика состояния и целостности</li>',
+    '</ul></section>',
+    '<section class="card"><h2>Подключение полного Control Center UI</h2>',
+    '<p>Соберите <code>control-center/dist/app.html</code> командой <code>npm run build</code> в <code>control-center/</code> или передайте путь в <code>DF_DESKTOP_UI_BUNDLE</code>.</p>',
+    '</section></main></body></html>',
+  ].join('');
+}
+
+export function handleDesktopLiteFactoryAction(args = {}, { allowLan = false, v2Root = '', validateSafeLocalFile, readBoundedJsonSync } = {}) {
+  const action = String(args?.action || '').trim();
+  if (action === 'list_profiles') {
+    const candidates = [];
+    if (v2Root) candidates.push(path.join(v2Root, 'config', 'project-profiles.json'));
+    candidates.push(path.resolve(SELF_DIR, '../../config/project-profiles.json'));
+    for (const cand of candidates) {
+      try {
+        const canonical = validateSafeLocalFile ? validateSafeLocalFile(cand) : (existsSync(cand) ? cand : '');
+        if (!canonical) continue;
+        const catalog = readBoundedJsonSync ? readBoundedJsonSync(canonical) : JSON.parse(readFileSync(canonical, 'utf8'));
+        const profiles = Array.isArray(catalog?.profiles) ? catalog.profiles : [];
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            structuredContent: {
+              ok: true,
+              action: 'list_profiles',
+              profiles,
+              tiers: catalog?.tiers || {},
+              ndaLevels: Array.isArray(catalog?.ndaLevels) ? catalog.ndaLevels : ['public', 'private-cloud-ai-ok', 'strict-local-only'],
+            },
+          },
+        };
+      } catch {
+        // Try next candidate.
+      }
+    }
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        structuredContent: {
+          ok: true,
+          action: 'list_profiles',
+          profiles: [],
+          tiers: {},
+          ndaLevels: ['public', 'private-cloud-ai-ok', 'strict-local-only'],
+        },
+      },
+    };
+  }
+  if (allowLan) {
+    return { status: 403, body: { ok: false, isError: true, error: 'LAN_FACTORY_ACTION_FORBIDDEN' } };
+  }
+  return { status: 501, body: { ok: false, isError: true, error: 'FULL_ENGINE_REQUIRED_FOR_FACTORY_ACTION' } };
+}
+
+export function handleDesktopLiteSaveProjectPlan(args = {}, { allowLan = false, dataRoot = '' } = {}) {
+  if (allowLan) {
+    return { status: 403, body: { ok: false, isError: true, error: 'LAN_PLAN_WRITE_FORBIDDEN' } };
+  }
+  const projectId = String(args?.projectId || '').trim();
+  if (!projectId || projectId.length > 64) {
+    return { status: 400, body: { ok: false, isError: true, error: 'INVALID_PROJECT_PLAN' } };
+  }
+  const plan = {
+    startDate: typeof args?.startDate === 'string' ? args.startDate.slice(0, 10) : '',
+    targetEndDate: typeof args?.targetEndDate === 'string' ? args.targetEndDate.slice(0, 10) : '',
+    plannedTasks: Number.isFinite(Number(args?.plannedTasks)) ? Math.max(1, Math.min(10000, Math.round(Number(args.plannedTasks)))) : 12,
+    plannedHours: Number.isFinite(Number(args?.plannedHours)) ? Math.max(1, Math.min(50000, Number(args.plannedHours))) : 48,
+    hoursPerDay: Number.isFinite(Number(args?.hoursPerDay)) ? Math.max(1, Math.min(16, Number(args.hoursPerDay))) : 6,
+    workDaysPerWeek: [5, 6, 7].includes(Number(args?.workDaysPerWeek)) ? Number(args.workDaysPerWeek) : 5,
+    rateRub: Number.isFinite(Number(args?.rateRub)) ? Math.max(0, Math.min(1000000, Number(args.rateRub))) : 1500,
+    plannedAiUsd: Number.isFinite(Number(args?.plannedAiUsd)) ? Math.max(0, Math.min(1000000, Number(args.plannedAiUsd))) : 200,
+    riskBufferPct: Number.isFinite(Number(args?.riskBufferPct)) ? Math.max(0, Math.min(100, Number(args.riskBufferPct))) : 20,
+    updatedAtUtc: new Date().toISOString(),
+  };
+  const cfgDir = path.join(dataRoot, 'config');
+  const cfgPath = path.join(cfgDir, 'projects.json');
+  mkdirSync(cfgDir, { recursive: true });
+  let data = { projects: [] };
+  try {
+    const raw = readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.projects)) {
+      return { status: 409, body: { ok: false, isError: true, error: 'PROJECTS_REGISTRY_SCHEMA_INVALID' } };
+    }
+    data = parsed;
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      return { status: 409, body: { ok: false, isError: true, error: 'PROJECTS_REGISTRY_UNREADABLE' } };
+    }
+  }
+  const idx = data.projects.findIndex((p) => p && p.id === projectId);
+  if (idx >= 0) {
+    data.projects[idx] = { ...data.projects[idx], plan };
+  } else {
+    data.projects.push({ id: projectId, name: projectId, weightedProgress: { percent: 0, completed: 0, total: 0 }, tasks: [], plan });
+  }
+  const tmpPath = `${cfgPath}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
+  try {
+    writeFileSync(tmpPath, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+    renameSync(tmpPath, cfgPath);
+  } catch (err) {
+    try { unlinkSync(tmpPath); } catch { /* ignore cleanup error */ }
+    return { status: 500, body: { ok: false, isError: true, error: 'PROJECTS_REGISTRY_WRITE_FAILED' } };
+  }
+  return { status: 200, body: { ok: true, structuredContent: { ok: true, projectId, syncedDiskPath: '', plan } } };
+}
 
 function isSameOrInsideDir(candidatePath, rootDir) {
   const normCand = process.platform === 'win32' ? candidatePath.toLowerCase() : candidatePath;

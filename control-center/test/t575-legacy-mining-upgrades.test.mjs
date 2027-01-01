@@ -140,3 +140,14 @@ test('T-575: FinOps costPerFirstPassSuccessUsd and estimateProjectEffort report 
   assert.equal(toolOut.ok, true);
   assert.equal(toolOut.estimate.projectClass, 'C1');
 });
+
+test('T-615 IMM-08: t575 invokes app_estimate_project_effort through ModuleRegistry.invokeTool with schema validation', async () => {
+  const { ModuleRegistry } = await import('../src/modules/registry.mjs');
+  const reg = new ModuleRegistry([createUsageEconomicsModule()]);
+  const res = await reg.invokeTool('app_estimate_project_effort', { projectClass: 'C1', interfaceType: 'cli', mandatoryRequirements: 10, optionalRequirements: 0 }, {});
+  assert.equal(res.ok, true);
+  await assert.rejects(
+    () => reg.invokeTool('app_estimate_project_effort', { projectClass: 'C1', __bogusKey: 1 }, {}),
+    /INVALID_TOOL_ARGS/,
+  );
+});

@@ -29,9 +29,12 @@ test('T-600 operations-views: escapes numeric/rate interpolations and shows fall
 
 test('T-600 app-click-handler: defers revokeObjectURL, guards tool errors, resets overlays on close-modal', () => {
   const src = fs.readFileSync(path.join(CC_ROOT, 'src/ui/views/app-click-handler.mjs'), 'utf8');
+  const helpersSrc = fs.readFileSync(path.join(CC_ROOT, 'src/ui/app-helpers.mjs'), 'utf8');
   assert.ok(src.includes('setTimeout(() => URL.revokeObjectURL(url), 1000)'));
   assert.ok(src.includes("s?.skipped === true || res?.isError === true"));
-  assert.ok(src.includes('state.signalsDrawerOpen = false; state.sharedKbModalOpen = false;'));
+  assert.ok(src.includes('closeTransientAppModals(state);'));
+  assert.ok(helpersSrc.includes('state.sharedKbModalOpen = false;'));
+  assert.ok(helpersSrc.includes('state.signalsDrawerOpen = false;'));
 });
 
 test('T-601 styles.css: achieves 10.0/10 PREMIUM in validate.mjs and is enforced by ds:audit', () => {

@@ -167,3 +167,19 @@ test('T-567: MCP build_immunity_lock, get_pre_task_recall, auth policy & record_
   assert.doesNotMatch(secLock.lock.guardText, new RegExp(skTok));
   assert.doesNotMatch(secLock.lock.verifyCommandHint, new RegExp(skTok));
 });
+
+test('T-615 IMM-08: audit-combine-wave4 invokes app_improvement_journal_action through ModuleRegistry.invokeTool with schema validation', async () => {
+  const { ModuleRegistry } = await import('../src/modules/registry.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'df-imm08-acw4-'));
+  try {
+    const reg = new ModuleRegistry([createImprovementJournalModule()]);
+    const res = await reg.invokeTool('app_improvement_journal_action', { action: 'list', projectId: 'v2:test' }, { roots: { dataDir: dir, v2Root: dir } });
+    assert.equal(res.ok, true);
+    await assert.rejects(
+      () => reg.invokeTool('app_improvement_journal_action', { action: 'list', __bogusKey: 1 }, { roots: { dataDir: dir, v2Root: dir } }),
+      /INVALID_TOOL_ARGS/,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

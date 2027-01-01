@@ -241,3 +241,15 @@ test('T-568: commercial handoff persists/clears via localStorage & code-graph pa
   assert.match(html, /INDEX_BROKEN/);
   assert.doesNotMatch(html, /style\s*=/i);
 });
+
+test('T-615 IMM-08: aud0003 invokes app_workspace_action through ModuleRegistry.invokeTool with schema validation', async () => {
+  const { ModuleRegistry } = await import('../src/modules/registry.mjs');
+  const reg = new ModuleRegistry([createWorkspacePickerModule()]);
+  const res = await reg.invokeTool('app_workspace_action', { action: 'wizard_preflight' }, { roots: { dataDir: os.tmpdir(), v2Root: os.tmpdir() } });
+  assert.equal(typeof res.ok, 'boolean');
+  assert.ok(Array.isArray(res.checks) || res.preflight !== undefined || 'error' in res || 'ok' in res);
+  await assert.rejects(
+    () => reg.invokeTool('app_workspace_action', { action: 'wizard_preflight', __bogusKey: 1 }, { roots: { dataDir: os.tmpdir(), v2Root: os.tmpdir() } }),
+    /INVALID_TOOL_ARGS/,
+  );
+});
