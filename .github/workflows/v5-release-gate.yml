@@ -1,0 +1,85 @@
+name: v5-release-gate
+
+on:
+  merge_group:
+    branches: [main]
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v5-release-gate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-drill:
+    name: v5-release-gate (Lane 3)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact candidate revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select project Node
+        shell: pwsh
+        run: ./scripts/github/select-ci-node.ps1 target
+
+      - name: Verify target Node and SQLite
+        shell: pwsh
+        run: node scripts/verify-ci-node.mjs target
+
+      - name: Install control-center devDependencies
+        shell: pwsh
+        run: |
+          Remove-Item Env:npm_config_python -ErrorAction SilentlyContinue
+          npm --prefix control-center ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run V5-1 barriers and Windows release drills
+        shell: pwsh
+        run: |
+          $headSha = (git rev-parse HEAD).Trim()
+          $treeSha = (git rev-parse 'HEAD^{tree}').Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $headSha -or -not $treeSha) { exit 1 }
+
+          node scripts/verify.mjs --suite=all --base HEAD~1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          pwsh -NoLogo -NoProfile -File ./scripts/quality-gate.ps1 -SkipRegressionSuites
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          node scripts/verify-desktop-ui-live-canary.mjs --repo-root . --debt-register config/remediation-debt-register.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          pwsh -NoLogo -NoProfile -File ./tests/df-workflow-checks.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          pwsh -NoLogo -NoProfile -File ./tests/df-backup-regressions.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          pwsh -NoLogo -NoProfile -File ./tests/desktop-installer-checks.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $attestation = [ordered]@{
+            schema_id          = 'v5.release-gate-attestation.v1'
+            lane               = 'release'
+            result             = 'PASS'
+            head_sha           = $headSha
+            candidate_tree_sha = $treeSha
+            generated_at_utc   = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+          }
+          $json = $attestation | ConvertTo-Json -Depth 4
+          $outPath = Join-Path $env:RUNNER_TEMP 'v5-release-attestation.json'
+          [IO.File]::WriteAllText($outPath, $json, [Text.UTF8Encoding]::new($false))
+          $sha256 = (Get-FileHash -LiteralPath $outPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Output "RELEASE_ATTESTATION_SHA256=$sha256 head_sha=$headSha candidate_tree_sha=$treeSha"
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "### Lane 3 Release Attestation`n- result: PASS`n- head_sha: $headSha`n- candidate_tree_sha: $treeSha`n- sha256: $sha256"

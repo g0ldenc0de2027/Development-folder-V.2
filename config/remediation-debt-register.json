@@ -7,27 +7,5 @@
   "targetZeroWave": "R2",
   "maxEntries": 0,
   "maxTestOnlyUnreferencedExports": 26,
-  "allowedImpIds": [
-    "IMP-0339",
-    "IMP-0340",
-    "IMP-0341",
-    "IMP-0342",
-    "IMP-0343",
-    "IMP-0344",
-    "IMP-0345",
-    "IMP-0346",
-    "IMP-0347",
-    "IMP-0348",
-    "IMP-0349",
-    "IMP-0350",
-    "IMP-0351",
-    "IMP-0352",
-    "IMP-0353",
-    "IMP-0354",
-    "IMP-0355",
-    "IMP-0356",
-    "IMP-0357",
-    "IMP-0358"
-  ],
   "entries": []
 }

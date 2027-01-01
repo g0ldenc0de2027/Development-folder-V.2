@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import { openStrictSqliteDb } from '../ledger/db.mjs';
 import { wrapUntrustedMarkdownAsData } from '../runtime/malfex-guard.mjs';
 
 function sha256Hex(text) {
@@ -20,7 +20,7 @@ export function createLessonsProvider({ acDbPath = '', scope = 'global', include
       if (!acDbPath || !fs.existsSync(acDbPath)) return [];
       let db = null;
       try {
-        db = new DatabaseSync(acDbPath, { readOnly: true });
+        db = openStrictSqliteDb(acDbPath, { readOnly: true, requireForeignKeys: false });
         const hasTable = db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='instincts'").get();
         if (!hasTable) return [];
         const stages = includeShadow ? ['ACTIVE', 'CANDIDATE'] : ['ACTIVE'];

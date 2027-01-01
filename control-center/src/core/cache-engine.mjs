@@ -296,7 +296,7 @@ function initCasSchemaAndMigrate(db, dataDir) {
     }
   }
 
-  db.prepare("INSERT OR REPLACE INTO cas_meta (key, value) VALUES ('legacy_json_migrated', '1')").run();
+  db.prepare("INSERT INTO cas_meta (key, value) VALUES ('legacy_json_migrated', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value").run();
 }
 
 async function ensureCasInitialized(db, resolvedDir, dbPath) {

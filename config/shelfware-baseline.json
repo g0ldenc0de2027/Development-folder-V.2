@@ -1,6 +1,6 @@
 {
   "schemaVersion": 3,
-  "description": "ZERO SHELFWARE + ESM EXPORT GRAPH RATCHET (T-606 Wave S3: knip-style token/AST export graph; 0 unwired, 0 truly-dead exports, test-only unreferenced exports strictly ratcheted).",
+  "description": "ESM export graph ratchet (0 unwired, 0 truly-dead exports; 26 test-only unreferenced exports strictly ratcheted).",
   "maxAllowedUnwired": 0,
   "maxAllowedTrulyDeadExports": 0,
   "maxAllowedUnusedExports": 0,

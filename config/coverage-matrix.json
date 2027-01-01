@@ -1,0 +1,1681 @@
+{
+  "schema_id": "coverage-matrix.v1",
+  "schemaVersion": 1,
+  "baseCommit": "16e7121",
+  "wave": "V5-1",
+  "generatedAt": "2027-01-02T00:45:00Z",
+  "findings": [
+    {
+      "id": "A3-001",
+      "wave": "A8-f331873",
+      "severity": "S1",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/ledger/permits.mjs",
+      "title": "Межпроектный обход permit в ARBITER (consumePermitInTx не сверяет project_id)",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 1,
+          "ref": "orchestrator/src/ledger/permits.mjs",
+          "note": "Wave V5-2: STRICT/FK/CHECK/trigger enforcement via db.mjs single-writer"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: negative invariant test verifying zero side effects on rejection"
+        }
+      ]
+    },
+    {
+      "id": "A3-002",
+      "wave": "A8-f331873",
+      "severity": "S1",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/ledger/state-machine.mjs",
+      "title": "Проверка cardHash сравнивает разрешение с самим собой (cardHash || permitRow.card_hash)",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 1,
+          "ref": "orchestrator/src/ledger/state-machine.mjs",
+          "note": "Wave V5-2: STRICT/FK/CHECK/trigger enforcement via db.mjs single-writer"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: negative invariant test verifying zero side effects on rejection"
+        }
+      ]
+    },
+    {
+      "id": "A3-003",
+      "wave": "A8-f331873",
+      "severity": "S1",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/ledger/state-machine-lifecycle.mjs",
+      "title": "recordReview принимает самодекларируемую независимость без assertCrossVendorReviewEligible",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 1,
+          "ref": "orchestrator/src/ledger/state-machine-lifecycle.mjs",
+          "note": "Wave V5-2: STRICT/FK/CHECK/trigger enforcement via db.mjs single-writer"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: negative invariant test verifying zero side effects on rejection"
+        }
+      ]
+    },
+    {
+      "id": "A3-004",
+      "wave": "A8-f331873",
+      "severity": "S1",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/ledger/state-machine-lifecycle.mjs",
+      "title": "APPROVE не подтверждает фактический diff, spec_sha256 и policy_sha256",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 1,
+          "ref": "orchestrator/src/ledger/state-machine-lifecycle.mjs",
+          "note": "Wave V5-2: STRICT/FK/CHECK/trigger enforcement via db.mjs single-writer"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: negative invariant test verifying zero side effects on rejection"
+        }
+      ]
+    },
+    {
+      "id": "A3-005",
+      "wave": "A8-f331873",
+      "severity": "S1",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/contracts/orch-contracts.mjs",
+      "title": "ensureHexDigest фабрикует синтетические SHA-256 отсутствующих свидетельств",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "orchestrator/src/contracts/orch-contracts.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-006",
+      "wave": "A8-f331873",
+      "severity": "S1",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/ledger/state-machine-lifecycle.mjs",
+      "title": "transitionTask допускает READY_FOR_OWNER и MERGED без merge_train и подтверждения владельца",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 1,
+          "ref": "orchestrator/src/ledger/state-machine-lifecycle.mjs",
+          "note": "Wave V5-2: STRICT/FK/CHECK/trigger enforcement via db.mjs single-writer"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: negative invariant test verifying zero side effects on rejection"
+        }
+      ]
+    },
+    {
+      "id": "A3-007",
+      "wave": "A8-f331873",
+      "severity": "S1",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/cli-subcommands-extra.mjs",
+      "title": "df orch merge-train ставит bisectTrainReady=true на ошибке пустых аргументов",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "orchestrator/src/cli-subcommands-extra.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-008",
+      "wave": "A8-f331873",
+      "severity": "S1",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/cli-subcommands.mjs",
+      "title": "df orch plan-wave всегда планирует [] + 3 бутафорских *Ready в catch",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "orchestrator/src/cli-subcommands.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-009",
+      "wave": "A8-f331873",
+      "severity": "S1",
+      "status": "PLANNED_V5_2",
+      "filePath": "control-center/src/core/execution-intent-store.mjs",
+      "title": "Публичный appendEvidenceLogSafe рассинхронизирует JSONL/manifest с SQLite",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/src/core/execution-intent-store.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-010",
+      "wave": "A8-f331873",
+      "severity": "S1",
+      "status": "PLANNED_V5_2",
+      "filePath": "scripts/install-control-center.ps1",
+      "title": "In-place -Force fallback установщика плагина не имеет отката и пропускает node_modules",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "scripts/install-control-center.ps1",
+          "note": "Wave V5-2: 4-state STAGED->SWAPPED->VERIFIED|ROLLED_BACK protocol"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: Lane 3 Windows E2E fault-injection drill"
+        }
+      ]
+    },
+    {
+      "id": "A3-011",
+      "wave": "A8-f331873",
+      "severity": "S1",
+      "status": "PLANNED_V5_2",
+      "filePath": "scripts/verify-test-oracles.mjs",
+      "title": "ORACLE011: любой import (вкл. node:test) отключает детектор source-regex тестов",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: unified gate-the-gates verification + ESLint rules"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/lib/base-verifier.mjs",
+          "note": "Wave V5-2: isolated base-verifier + Gate-on-Gate mutation check"
+        }
+      ]
+    },
+    {
+      "id": "A3-012",
+      "wave": "A8-f331873",
+      "severity": "S1",
+      "status": "PLANNED_V5_2",
+      "filePath": "scripts/verify-diff-checkwash.mjs",
+      "title": "CHECKWASH-BASELINE-RAISE блокирует новые ненулевые ключи только в 1 из 5 рэтчет-конфигов",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: unified gate-the-gates verification + ESLint rules"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/lib/base-verifier.mjs",
+          "note": "Wave V5-2: isolated base-verifier + Gate-on-Gate mutation check"
+        }
+      ]
+    },
+    {
+      "id": "A3-013",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "control-center/src/core/finops-governance.mjs",
+      "title": "FinOps смешивает области: allTime расходы флота делятся на исходы ARBITER ($100/outcome, DRIFT_ALERT 4900%)",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/src/core/finops-governance.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-014",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "CLOSED",
+      "filePath": "scripts/lib/json-schema-lite.mjs",
+      "title": "json-schema-lite молча возвращает ok:true на additionalProperties/uniqueItems/oneOf/allOf/anyOf/$ref",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 0,
+          "ref": "scripts/lib/contract-validator.mjs",
+          "note": "Ajv2020 strict standaloneCode replaces json-schema-lite.mjs"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "control-center/test/contract-schema-parity.test.mjs",
+          "note": "Draft 2020-12 negative corpus + standalone build --check drift gate"
+        }
+      ]
+    },
+    {
+      "id": "A3-015",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "CLOSED",
+      "filePath": "control-center/src/server/mcp-server.mjs",
+      "title": "app_get_dashboard возвращает sessionToken без проверки ui.visibility: [app] (эскалировано в Z2-001)",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/src/modules/registry.mjs",
+          "note": "Enforce assertToolVisibilityAllowed before token/handler execution"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "control-center/test/v5-1-z2-001-visibility.test.mjs",
+          "note": "Negative test verifying app_get_dashboard denies model callers without sessionToken leak"
+        }
+      ]
+    },
+    {
+      "id": "A3-016",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "scripts/lib/DfMcp.psm1",
+      "title": "Пиннинг catalogSha256 не проверяется на прямом tools/call и не включает annotations",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "scripts/lib/DfMcp.psm1",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-017",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "control-center/src/core/execution-intent-store.mjs",
+      "title": "Гонка tombstone-восстановления в withEvidenceLock",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/src/core/execution-intent-store.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-018",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/ledger/state-machine-lifecycle.mjs",
+      "title": "computeDerivedTaskStatus доверяет строкам merge_train без проверки head_sha/spec_epoch",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 1,
+          "ref": "orchestrator/src/ledger/state-machine-lifecycle.mjs",
+          "note": "Wave V5-2: STRICT/FK/CHECK/trigger enforcement via db.mjs single-writer"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: negative invariant test verifying zero side effects on rejection"
+        }
+      ]
+    },
+    {
+      "id": "A3-019",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/ledger/state-machine-lifecycle.mjs",
+      "title": "Повтор recordReview не сверяет reviewId",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 1,
+          "ref": "orchestrator/src/ledger/state-machine-lifecycle.mjs",
+          "note": "Wave V5-2: STRICT/FK/CHECK/trigger enforcement via db.mjs single-writer"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: negative invariant test verifying zero side effects on rejection"
+        }
+      ]
+    },
+    {
+      "id": "A3-020",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/ledger/state-machine-lifecycle.mjs",
+      "title": "Идемпотентность transitionTask не сравнивает headSha, effectState, cancelIntent",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 1,
+          "ref": "orchestrator/src/ledger/state-machine-lifecycle.mjs",
+          "note": "Wave V5-2: STRICT/FK/CHECK/trigger enforcement via db.mjs single-writer"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: negative invariant test verifying zero side effects on rejection"
+        }
+      ]
+    },
+    {
+      "id": "A3-021",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/ledger/state-machine-lifecycle.mjs",
+      "title": "Повтор completeRun скрывает изменение resultPayload/токенов/длительности",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 1,
+          "ref": "orchestrator/src/ledger/state-machine-lifecycle.mjs",
+          "note": "Wave V5-2: STRICT/FK/CHECK/trigger enforcement via db.mjs single-writer"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: negative invariant test verifying zero side effects on rejection"
+        }
+      ]
+    },
+    {
+      "id": "A3-022",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/ledger/budget-tx.mjs",
+      "title": "recordIncrementalSpend допускает spendEventId=null (риск двойного списания)",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 1,
+          "ref": "orchestrator/src/ledger/budget-tx.mjs",
+          "note": "Wave V5-2: STRICT/FK/CHECK/trigger enforcement via db.mjs single-writer"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: negative invariant test verifying zero side effects on rejection"
+        }
+      ]
+    },
+    {
+      "id": "A3-023",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/ledger/budget-tx.mjs",
+      "title": "assertScopedBudgetCapInTx пропускает локальный лимит при budget_cap_usd <= 0 или NaN",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 1,
+          "ref": "orchestrator/src/ledger/budget-tx.mjs",
+          "note": "Wave V5-2: STRICT/FK/CHECK/trigger enforcement via db.mjs single-writer"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: negative invariant test verifying zero side effects on rejection"
+        }
+      ]
+    },
+    {
+      "id": "A3-024",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/ledger/permits.mjs",
+      "title": "consumePermitInTx потребляет permit при отсутствующей строке резервирования",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 1,
+          "ref": "orchestrator/src/ledger/permits.mjs",
+          "note": "Wave V5-2: STRICT/FK/CHECK/trigger enforcement via db.mjs single-writer"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: negative invariant test verifying zero side effects on rejection"
+        }
+      ]
+    },
+    {
+      "id": "A3-025",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/ledger/diagnostics.mjs",
+      "title": "Пустой catch глотает ошибку чтения coordinator_leases, оставляя leaseExpired=false",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 1,
+          "ref": "orchestrator/src/ledger/diagnostics.mjs",
+          "note": "Wave V5-2: STRICT/FK/CHECK/trigger enforcement via db.mjs single-writer"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: negative invariant test verifying zero side effects on rejection"
+        }
+      ]
+    },
+    {
+      "id": "A3-026",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/runtime/canary.mjs",
+      "title": "df orch canary использует T-CANARY-1 (нарушает ^T-[0-9]{3,}$), обходит dispatchTaskWithPermit",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "orchestrator/src/runtime/canary.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-027",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/runtime/process-runner.mjs",
+      "title": "Файловые потоки логов stdout/stderr не закрываются при ошибке открытия второго потока и error",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "orchestrator/src/runtime/process-runner.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-028",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "scripts/install-control-center.ps1",
+      "title": "Детектор блокировок видит только node.exe с полным путём и глушит ошибки WMI",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "scripts/install-control-center.ps1",
+          "note": "Wave V5-2: 4-state STAGED->SWAPPED->VERIFIED|ROLLED_BACK protocol"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: Lane 3 Windows E2E fault-injection drill"
+        }
+      ]
+    },
+    {
+      "id": "A3-029",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "scripts/lib/StudioBackup.psm1",
+      "title": "Внешние SQLite-снимки сохраняются с relPath=$null (путь восстановления теряется)",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "scripts/lib/StudioBackup.psm1",
+          "note": "Wave V5-2: 4-state STAGED->SWAPPED->VERIFIED|ROLLED_BACK protocol"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: Lane 3 Windows E2E fault-injection drill"
+        }
+      ]
+    },
+    {
+      "id": "A3-030",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "scripts/lib/StudioBackup.psm1",
+      "title": "Ошибка удаления журнала оставляет swapping и навсегда блокирует следующие restore",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "scripts/lib/StudioBackup.psm1",
+          "note": "Wave V5-2: 4-state STAGED->SWAPPED->VERIFIED|ROLLED_BACK protocol"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: Lane 3 Windows E2E fault-injection drill"
+        }
+      ]
+    },
+    {
+      "id": "A3-031",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "scripts/lib/StudioBackup.psm1",
+      "title": "Test-DfBackupRestoreDrill инвертирует added и deleted",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "scripts/lib/StudioBackup.psm1",
+          "note": "Wave V5-2: 4-state STAGED->SWAPPED->VERIFIED|ROLLED_BACK protocol"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: Lane 3 Windows E2E fault-injection drill"
+        }
+      ]
+    },
+    {
+      "id": "A3-032",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "desktop/src/main.mjs",
+      "title": "desktop использует node:http без TLS: allowLan=true принимает Bearer по открытому HTTP",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "desktop/src/main.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-033",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "control-center/design-system/validate.mjs",
+      "title": "validate.mjs --audit-json жёстко зашивает contrastPass: true",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/design-system/validate.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-034",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "control-center/src/core/shared-kb-vault.mjs",
+      "title": "Отсутствие try/catch вокруг lstatSync/scanSharedKbInboxSync позволяет сбою 1 диска оборвать discovery",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/src/core/shared-kb-vault.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-035",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "control-center/src/core/shared-kb-vault.mjs",
+      "title": "Перебор дисков игнорирует volumeSerial/volumeLabel; computePortableAnchor допускает ../",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/src/core/shared-kb-vault.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-036",
+      "wave": "A8-f331873",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "scripts/verify-targeted-mutation.mjs",
+      "title": "INCONCLUSIVE входит в знаменатель killRatePct, смешивая сбой среды со слабостью тестов",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: unified gate-the-gates verification + ESLint rules"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/lib/base-verifier.mjs",
+          "note": "Wave V5-2: isolated base-verifier + Gate-on-Gate mutation check"
+        }
+      ]
+    },
+    {
+      "id": "A3-037",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "CLOSED",
+      "filePath": "config/remediation-debt-register.json",
+      "title": "При maxEntries=0 и entries=[] оставлен allowedImpIds из 20 ID",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 5,
+          "ref": "config/remediation-debt-register.json",
+          "note": "Removed stale allowedImpIds whitelist from zero-debt register"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/lib/base-verifier.mjs",
+          "note": "Isolated base-verifier enforces non-growing debt caps across all 5 configs"
+        }
+      ]
+    },
+    {
+      "id": "A3-038",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "CLOSED",
+      "filePath": "config/shelfware-baseline.json",
+      "title": "Заголовок ZERO SHELFWARE при легализованных 26 test-only exports",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 5,
+          "ref": "config/shelfware-baseline.json",
+          "note": "Replaced misleading ZERO SHELFWARE label with accurate ratchet description"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/lib/base-verifier.mjs",
+          "note": "Base-verifier enforces shelfware-baseline ratchet cannot regress"
+        }
+      ]
+    },
+    {
+      "id": "A3-039",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "scripts/df-defect-immunity.mjs",
+      "title": "IMM-05 проверяет regex t.skip текстовым includes вместо функционального вызова",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: unified gate-the-gates verification + ESLint rules"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/lib/base-verifier.mjs",
+          "note": "Wave V5-2: isolated base-verifier + Gate-on-Gate mutation check"
+        }
+      ]
+    },
+    {
+      "id": "A3-040",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "scripts/verify-diff-checkwash.mjs",
+      "title": "Fallback-регэксп не ловит floorKillRatePct в многострочном diff",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: unified gate-the-gates verification + ESLint rules"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/lib/base-verifier.mjs",
+          "note": "Wave V5-2: isolated base-verifier + Gate-on-Gate mutation check"
+        }
+      ]
+    },
+    {
+      "id": "A3-041",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "control-center/src/core/execution-intent-store.mjs",
+      "title": "JSON.parse манифеста без try/catch; staleMs не применяется к живому PID",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/src/core/execution-intent-store.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-042",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "control-center/src/core/finops-governance.mjs",
+      "title": "isUnpriced обходится при оценке 0 токенов; freeOnly не пробрасывается в resolveEffectivePricingRate",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/src/core/finops-governance.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-043",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "control-center/src/core/llm-circuit-breaker-store.mjs",
+      "title": "Legacy-миграция теряет закрытые строки с trips/fails/generation > 0",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/src/core/llm-circuit-breaker-store.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-044",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "control-center/src/core/llm-circuit-breaker-store.mjs",
+      "title": "getSnapshot при ошибке SQLite возвращает пустой fallback (fail-open наблюдаемости)",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/src/core/llm-circuit-breaker-store.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-045",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "desktop/src/desktop-extras.mjs",
+      "title": "ENOENT возвращается как 403 UNSAFE_FILE_PATH вместо 404",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "desktop/src/desktop-extras.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-046",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "desktop/src/desktop-extras.mjs",
+      "title": "list_profiles обрабатывается до if (allowLan) return 403",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "desktop/src/desktop-extras.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-047",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "desktop/src/main.mjs",
+      "title": "closeIdleConnections + fullEngine.close могут зависнуть или выйти с кодом 0 при сбое",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "desktop/src/main.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-048",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "desktop/src/main.mjs",
+      "title": "Любое исключение в /api/ui/tool превращается в 400 вместо 500",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "desktop/src/main.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-049",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "desktop/src/main.mjs",
+      "title": "allowedTools в lite-режиме рекламирует инструменты, возвращающие skipped",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "desktop/src/main.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-050",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "desktop/src/main.mjs",
+      "title": "Пустой catch в readBoundedTelemetryEvents маскирует ошибку под events: []",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "desktop/src/main.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-051",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "control-center/design-system/validate.mjs",
+      "title": "Кросс-дисковый path.relative на Windows утекает абсолютным путём в SARIF",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/design-system/validate.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-052",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "control-center/design-system/validate.mjs",
+      "title": "--fix игнорирует --sarif/--audit-json/--score и всегда выходит с кодом 0",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/design-system/validate.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-053a",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "scripts/lib/DfMcp.psm1",
+      "title": "Invoke-DfAgentsSync не проверяет containment OutDir",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "scripts/lib/DfMcp.psm1",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-053b",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "scripts/install-control-center.ps1",
+      "title": "Дрейф-гард плагина асимметричен по .json и runtime-",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "scripts/install-control-center.ps1",
+          "note": "Wave V5-2: 4-state STAGED->SWAPPED->VERIFIED|ROLLED_BACK protocol"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: Lane 3 Windows E2E fault-injection drill"
+        }
+      ]
+    },
+    {
+      "id": "A3-054a",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "scripts/lib/StudioBackup.psm1",
+      "title": "-DryRun бэкапа пропускает лимиты размера, но сжимает живые БД",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "scripts/lib/StudioBackup.psm1",
+          "note": "Wave V5-2: 4-state STAGED->SWAPPED->VERIFIED|ROLLED_BACK protocol"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: Lane 3 Windows E2E fault-injection drill"
+        }
+      ]
+    },
+    {
+      "id": "A3-054b",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "control-center/src/core/shared-kb-vault.mjs",
+      "title": "unreadable vault отдаётся как connected; битый workspace-roots.json молча сливается",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/src/core/shared-kb-vault.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-055",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "control-center/test/t618-p1-audit-closure.test.mjs",
+      "title": "Тривиальные assert.ok(line1 && line2) и type-only typeof проверки без вызова",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/test/t618-p1-audit-closure.test.mjs",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "A3-056",
+      "wave": "A8-f331873",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "README.md",
+      "title": "Исторические 27/17 рядом с актуальными 40/59 и сверхдлинная дублирующая строка README.md:5",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "README.md",
+          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "scripts/verify.mjs",
+          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+        }
+      ]
+    },
+    {
+      "id": "Z2-001",
+      "wave": "V5-0-Zone2",
+      "severity": "S0",
+      "status": "CLOSED",
+      "filePath": "control-center/src/server/mcp-server.mjs",
+      "title": "visibility: [app] не проверяется на MCP stdio; app_get_dashboard отдаёт sessionToken (обход _appToken/confirmAction)",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/src/server/mcp-server.mjs",
+          "note": "Enforce visibility=[app] on MCP transport and never disclose sessionToken"
+        },
+        {
+          "kind": "verification",
+          "stage": 3,
+          "ref": "control-center/test/v5-1-z2-001-visibility.test.mjs",
+          "note": "RED->GREEN negative tests for model visibility denial and zero token leak"
+        }
+      ]
+    },
+    {
+      "id": "Z2-002",
+      "wave": "V5-0-Zone2",
+      "severity": "S1",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/runtime/win32/win32-job-runner.ps1",
+      "title": "CreateProcess передаёт IntPtr.Zero в lpEnvironment; buildHygieneEnv пропускает OPENAI_API_KEY/ANTHROPIC_API_KEY/DOCKER_AUTH_CONFIG/DATABASE_URL/NODE_OPTIONS",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "orchestrator/src/runtime/win32/win32-job-runner.ps1",
+          "note": "Wave V5-2: fail-closed env/path/host/DLP boundary hardening"
+        },
+        {
+          "kind": "verification",
+          "stage": 4,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: live negative probe + cross-family Zero-PARTIAL review"
+        }
+      ]
+    },
+    {
+      "id": "Z2-003",
+      "wave": "V5-0-Zone2",
+      "severity": "S1",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/runtime/appcontainer-sandbox.mjs",
+      "title": "extraEnv в buildAppContainerEnv обходит APPCONTAINER_ALLOWLIST_CANON (NODE_OPTIONS/PATH/CUSTOM_SECRET)",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "orchestrator/src/runtime/appcontainer-sandbox.mjs",
+          "note": "Wave V5-2: fail-closed env/path/host/DLP boundary hardening"
+        },
+        {
+          "kind": "verification",
+          "stage": 4,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: live negative probe + cross-family Zero-PARTIAL review"
+        }
+      ]
+    },
+    {
+      "id": "Z2-004",
+      "wave": "V5-0-Zone2",
+      "severity": "S1",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/adapters/credential-broker.mjs",
+      "title": "SENSITIVE_ENV_KEY_RE заякорен на $ и пропускает DOCKER_AUTH_CONFIG/AWS_SECRET_ACCESS_KEY_V2/GITHUB_TOKEN_FILE/MY_API_KEY_BACKUP/AWS_ACCESS_KEY_ID",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "orchestrator/src/adapters/credential-broker.mjs",
+          "note": "Wave V5-2: fail-closed env/path/host/DLP boundary hardening"
+        },
+        {
+          "kind": "verification",
+          "stage": 4,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: live negative probe + cross-family Zero-PARTIAL review"
+        }
+      ]
+    },
+    {
+      "id": "Z2-005",
+      "wave": "V5-0-Zone2",
+      "severity": "S1",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/adapters/credential-broker.mjs",
+      "title": "startEgressProxy доверяет клиентским x-df-channel и x-df-data-class (обход HTTPS/allowedDomains/ZDR через LOCAL)",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "orchestrator/src/adapters/credential-broker.mjs",
+          "note": "Wave V5-2: fail-closed env/path/host/DLP boundary hardening"
+        },
+        {
+          "kind": "verification",
+          "stage": 4,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: live negative probe + cross-family Zero-PARTIAL review"
+        }
+      ]
+    },
+    {
+      "id": "Z2-006",
+      "wave": "V5-0-Zone2",
+      "severity": "S1",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/runtime/appcontainer-sandbox.mjs",
+      "title": "Голые вызовы pwsh без абсолютного пути в appcontainer-sandbox, credential-broker (DPAPI) и win-safe-io",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "orchestrator/src/runtime/appcontainer-sandbox.mjs",
+          "note": "Wave V5-2: fail-closed env/path/host/DLP boundary hardening"
+        },
+        {
+          "kind": "verification",
+          "stage": 4,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: live negative probe + cross-family Zero-PARTIAL review"
+        }
+      ]
+    },
+    {
+      "id": "Z2-007",
+      "wave": "V5-0-Zone2",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/runtime/appcontainer-sandbox.mjs",
+      "title": "networkLoopback отображается в SID S-1-15-3-3 (privateNetworkClientServer = LAN доступ под меткой loopback)",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "orchestrator/src/runtime/appcontainer-sandbox.mjs",
+          "note": "Wave V5-2: fail-closed env/path/host/DLP boundary hardening"
+        },
+        {
+          "kind": "verification",
+          "stage": 4,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: live negative probe + cross-family Zero-PARTIAL review"
+        }
+      ]
+    },
+    {
+      "id": "Z2-008",
+      "wave": "V5-0-Zone2",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/runtime/win32/win32-appcontainer-runner.ps1",
+      "title": "processSpawn не транслируется в PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "orchestrator/src/runtime/win32/win32-appcontainer-runner.ps1",
+          "note": "Wave V5-2: fail-closed env/path/host/DLP boundary hardening"
+        },
+        {
+          "kind": "verification",
+          "stage": 4,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: live negative probe + cross-family Zero-PARTIAL review"
+        }
+      ]
+    },
+    {
+      "id": "Z2-009",
+      "wave": "V5-0-Zone2",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/runtime/appcontainer-sandbox.mjs",
+      "title": "workspaceDir не проверяется на containment и symlink/reparse перед icacls /grant; ошибка deleteProfile глушится",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "orchestrator/src/runtime/appcontainer-sandbox.mjs",
+          "note": "Wave V5-2: fail-closed env/path/host/DLP boundary hardening"
+        },
+        {
+          "kind": "verification",
+          "stage": 4,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: live negative probe + cross-family Zero-PARTIAL review"
+        }
+      ]
+    },
+    {
+      "id": "Z2-010",
+      "wave": "V5-0-Zone2",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/runtime/appcontainer-sandbox.mjs",
+      "title": "rawCommandLine полностью обходит quoteWin32Arg и resolvedCommand",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "orchestrator/src/runtime/appcontainer-sandbox.mjs",
+          "note": "Wave V5-2: fail-closed env/path/host/DLP boundary hardening"
+        },
+        {
+          "kind": "verification",
+          "stage": 4,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: live negative probe + cross-family Zero-PARTIAL review"
+        }
+      ]
+    },
+    {
+      "id": "Z2-011",
+      "wave": "V5-0-Zone2",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/runtime/job-object.mjs",
+      "title": "buildHygieneEnv применяет blockedKeys только к baseEnv, не к extraEnv",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "orchestrator/src/runtime/job-object.mjs",
+          "note": "Wave V5-2: fail-closed env/path/host/DLP boundary hardening"
+        },
+        {
+          "kind": "verification",
+          "stage": 4,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: live negative probe + cross-family Zero-PARTIAL review"
+        }
+      ]
+    },
+    {
+      "id": "Z2-012",
+      "wave": "V5-0-Zone2",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/adapters/credential-broker.mjs",
+      "title": "scanOutboundDlp делает однократный decodeURIComponent (двойное кодирование обходит DLP); upstreamFetch pinnedIps нестандартный",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "orchestrator/src/adapters/credential-broker.mjs",
+          "note": "Wave V5-2: fail-closed env/path/host/DLP boundary hardening"
+        },
+        {
+          "kind": "verification",
+          "stage": 4,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: live negative probe + cross-family Zero-PARTIAL review"
+        }
+      ]
+    },
+    {
+      "id": "Z2-013",
+      "wave": "V5-0-Zone2",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "control-center/src/core/win-safe-io.mjs",
+      "title": "writeFileAtomicAclSafe: нет root-containment/ADS/reserved names (CON.txt прошёл)/parent reparse; expectedPrevHash TOCTOU перед rename",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/src/core/win-safe-io.mjs",
+          "note": "Wave V5-2: fail-closed env/path/host/DLP boundary hardening"
+        },
+        {
+          "kind": "verification",
+          "stage": 4,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: live negative probe + cross-family Zero-PARTIAL review"
+        }
+      ]
+    },
+    {
+      "id": "Z2-014",
+      "wave": "V5-0-Zone2",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "control-center/src/core/tool-auth-policy.mjs",
+      "title": "isToolDestructiveByPolicy вызывает resolveToolAuthClass с пустым {}, выдавая destructiveHint:false на arg-gated confirmed-write",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/src/core/tool-auth-policy.mjs",
+          "note": "Wave V5-2: fail-closed env/path/host/DLP boundary hardening"
+        },
+        {
+          "kind": "verification",
+          "stage": 4,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: live negative probe + cross-family Zero-PARTIAL review"
+        }
+      ]
+    },
+    {
+      "id": "Z2-015",
+      "wave": "V5-0-Zone2",
+      "severity": "S2",
+      "status": "PLANNED_V5_2",
+      "filePath": "control-center/src/core/local-session-security.mjs",
+      "title": "Отсутствующий Host пропускается; при Origin http://localhost:5173 запрос проходит",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/src/core/local-session-security.mjs",
+          "note": "Wave V5-2: fail-closed env/path/host/DLP boundary hardening"
+        },
+        {
+          "kind": "verification",
+          "stage": 4,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: live negative probe + cross-family Zero-PARTIAL review"
+        }
+      ]
+    },
+    {
+      "id": "Z2-016",
+      "wave": "V5-0-Zone2",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/adapters/credential-broker.mjs",
+      "title": "sealSecretEnvelope использует прямой SHA-256 без salt/KDF; DLP high-entropy пропускает standard base64 (+/)",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "orchestrator/src/adapters/credential-broker.mjs",
+          "note": "Wave V5-2: fail-closed env/path/host/DLP boundary hardening"
+        },
+        {
+          "kind": "verification",
+          "stage": 4,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: live negative probe + cross-family Zero-PARTIAL review"
+        }
+      ]
+    },
+    {
+      "id": "Z2-017",
+      "wave": "V5-0-Zone2",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "control-center/src/core/local-session-security.mjs",
+      "title": "localhost:5173 в allowedOrigins; bootstrapToken без проверки энтропии; getBootstrapTokenOnce не потребляет; a*64 принимается",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "control-center/src/core/local-session-security.mjs",
+          "note": "Wave V5-2: fail-closed env/path/host/DLP boundary hardening"
+        },
+        {
+          "kind": "verification",
+          "stage": 4,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: live negative probe + cross-family Zero-PARTIAL review"
+        }
+      ]
+    },
+    {
+      "id": "Z2-018",
+      "wave": "V5-0-Zone2",
+      "severity": "S3",
+      "status": "PLANNED_V5_2",
+      "filePath": "orchestrator/src/runtime/appcontainer-sandbox.mjs",
+      "title": "sanitizeProfileName обрезает nonce до ~28 бит при длинном имени; ERROR_ALREADY_EXISTS переиспользует профиль",
+      "mechanisms": [
+        {
+          "kind": "prevention",
+          "stage": 2,
+          "ref": "orchestrator/src/runtime/appcontainer-sandbox.mjs",
+          "note": "Wave V5-2: fail-closed env/path/host/DLP boundary hardening"
+        },
+        {
+          "kind": "verification",
+          "stage": 4,
+          "ref": ".github/workflows/v5-release-gate.yml",
+          "note": "Wave V5-2: live negative probe + cross-family Zero-PARTIAL review"
+        }
+      ]
+    }
+  ]
+}

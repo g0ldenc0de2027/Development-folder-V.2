@@ -31,9 +31,16 @@ function schemaPattern(toolName, schema) {
   throw new Error(`INVALID_TOOL_SCHEMA:${toolName}:pattern`);
 }
 
+const UNSUPPORTED_TOOL_SCHEMA_KEYWORDS = Object.freeze(['oneOf', 'anyOf', 'allOf', '$ref']);
+
 function checkSchemaPatterns(toolName, schema, seen = new WeakSet()) {
   if (!schema || typeof schema !== 'object' || seen.has(schema)) return;
   seen.add(schema);
+  for (const kw of UNSUPPORTED_TOOL_SCHEMA_KEYWORDS) {
+    if (Object.hasOwn(schema, kw)) {
+      throw new Error(`INVALID_TOOL_SCHEMA:${toolName}:unsupported keyword ${kw}`);
+    }
+  }
   if (Object.hasOwn(schema, 'pattern')) schemaPattern(toolName, schema);
   for (const child of Object.values(schema.properties ?? {})) checkSchemaPatterns(toolName, child, seen);
   if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
@@ -120,6 +127,16 @@ function validateSchemaValue(toolName, schema, value, propPath = '') {
     const maxItems = typeof schema.maxItems === 'number' ? schema.maxItems : 500;
     if (value.length > maxItems) {
       throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} exceeds maxItems`);
+    }
+    if (schema.uniqueItems === true) {
+      const seenItems = new Set();
+      for (let i = 0; i < value.length; i++) {
+        const key = JSON.stringify(value[i]);
+        if (seenItems.has(key)) {
+          throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} must contain unique items`);
+        }
+        seenItems.add(key);
+      }
     }
     if (schema.items) {
       for (let i = 0; i < value.length; i++) {

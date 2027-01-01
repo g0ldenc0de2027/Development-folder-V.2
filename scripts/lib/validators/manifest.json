@@ -1,0 +1,129 @@
+{
+  "schemaVersion": 1,
+  "generator": "scripts/build-contract-validators.mjs",
+  "ajvMode": "Ajv2020-standalone-esm-strict",
+  "schemaCount": 18,
+  "bundleSha256": "7c9a4eae66dbae1f906988a29b4437dc3afba1d0413b40b29da82b3d0cd449bb",
+  "schemas": {
+    "ai-roster.v1": {
+      "file": "ai-roster.v1.mjs",
+      "schemaFile": "contracts/ai-roster.v1.schema.json",
+      "schemaSha256": "f990901e5e503e93999db8433caf097a2babbfee8b4a95d8753fd99a63521d06",
+      "validatorSha256": "ac90c314d5accfefa8a1ff174b7a58bceb9a556c0a6fb5c0c0752d8039b0d3ed"
+    },
+    "alp-lut.client.v1": {
+      "file": "alp-lut.client.v1.mjs",
+      "schemaFile": "contracts/alp-lut.client.v1.schema.json",
+      "schemaSha256": "f60fb1ac64121e110b474da2592b560783b0eab9834ae92416c3dbe72c9f49f5",
+      "validatorSha256": "584790a1cca564a3f00d4bc2ec2ae4ae902e910541c465993c0d6351f53bfa94"
+    },
+    "coverage-matrix.v1": {
+      "file": "coverage-matrix.v1.mjs",
+      "schemaFile": "contracts/coverage-matrix.v1.schema.json",
+      "schemaSha256": "a0d62739bfc21e7692ac8d985fbf99870cd1977d3220b3fe44e33d69cf826947",
+      "validatorSha256": "88c9601741b30de20c3efe2fd96eda70bfc318b2694f2f49b4dae99fa9e54b8f"
+    },
+    "design.audit.v1": {
+      "file": "design.audit.v1.mjs",
+      "schemaFile": "contracts/design.audit.v1.schema.json",
+      "schemaSha256": "ef9480c9598f8794d45764ce87dbedd6287b389823817d259c214066a7d95d0a",
+      "validatorSha256": "18c6a2e1499451ed07a1bd12163b3a25747150e3b21c2431c46da66fb03f9a1e"
+    },
+    "design.brief.v1": {
+      "file": "design.brief.v1.mjs",
+      "schemaFile": "contracts/design.brief.v1.schema.json",
+      "schemaSha256": "68ae493e2dd99c20b1afd2587536f80a5e930baa21a527c3963e9c66b72cd1b4",
+      "validatorSha256": "71a529a045ee243ab9130c4146ec537a3573e3c0723cbb5251cbaff9d34ed418"
+    },
+    "design.dna.v1": {
+      "file": "design.dna.v1.mjs",
+      "schemaFile": "contracts/design.dna.v1.schema.json",
+      "schemaSha256": "d3d249d24e7ed2f4dcf60e7ff341cc7427d5cf1286589638cbd5deb752c0c96c",
+      "validatorSha256": "9887b3c5a5accfdc2d8053349f427c3d3eef5fbfa7db934d0a74f30c601d84cb"
+    },
+    "design.evidence.v1": {
+      "file": "design.evidence.v1.mjs",
+      "schemaFile": "contracts/design.evidence.v1.schema.json",
+      "schemaSha256": "52c5ecfa2ff8f5322efd10a5edd47b0b56c9e83a0dfc3ab70ba1ce4b0b2addc4",
+      "validatorSha256": "efe1481df00b92c4f25541e9e20f8265cf7fc56703b030f1d410ebfa3ea85aa2"
+    },
+    "design.registry.v1": {
+      "file": "design.registry.v1.mjs",
+      "schemaFile": "contracts/design.registry.v1.schema.json",
+      "schemaSha256": "0f55f4005ca27715c46a5987fc2fac691bdc492135dead567966abe9a854dd11",
+      "validatorSha256": "70d5180640990238ac2145cd71d5d481b8c63dd90e95d9bea53e0e0bbe7ef91b"
+    },
+    "design.tokens.dtcg.v2025": {
+      "file": "design.tokens.dtcg.v2025.mjs",
+      "schemaFile": "contracts/design.tokens.dtcg.v2025.schema.json",
+      "schemaSha256": "268085cfade7f73f6708aa1e13684fba10eed868f79891fd73f6c968b13ec034",
+      "validatorSha256": "9dd266ed1dd0dddf856dabb16e4f03d109813e577930cbb0ecdb9539972f620e"
+    },
+    "design.uispec.v1": {
+      "file": "design.uispec.v1.mjs",
+      "schemaFile": "contracts/design.uispec.v1.schema.json",
+      "schemaSha256": "578fac1a8bfd9325a92d2ff5fef7510c5bcf17125169a7cce8370e2da538dac6",
+      "validatorSha256": "6f460d792699be0b71e94055a16e845847d31c723ac9a5b94ba2ab4e68a49abb"
+    },
+    "df.alp_lut.client.v1": {
+      "file": "alp-lut.client.v1.mjs",
+      "schemaFile": "contracts/alp-lut.client.v1.schema.json",
+      "schemaSha256": "f60fb1ac64121e110b474da2592b560783b0eab9834ae92416c3dbe72c9f49f5",
+      "validatorSha256": "584790a1cca564a3f00d4bc2ec2ae4ae902e910541c465993c0d6351f53bfa94"
+    },
+    "df.release_passport.v1": {
+      "file": "release-passport.v1.mjs",
+      "schemaFile": "contracts/release-passport.v1.schema.json",
+      "schemaSha256": "18b68d5063ffe638cf154604411380dc48e200070b7251b19f4e32204323a914",
+      "validatorSha256": "71e6c006d0319ef45cc9ee96c7650978e1a9a8498776fbdb1c3f4b91d7fe029d"
+    },
+    "dialog.v1": {
+      "file": "dialog.v1.mjs",
+      "schemaFile": "contracts/dialog.v1.schema.json",
+      "schemaSha256": "58c048e0bf5784a154365da04e7dfdbf85ca4ee37a484866b21da18078553172",
+      "validatorSha256": "cffe5ec03a74a36ad521bf334d288d388ff45d70686f9a91df6753ca3832a022"
+    },
+    "orch.evidence.v1": {
+      "file": "orch.evidence.v1.mjs",
+      "schemaFile": "contracts/orch.evidence.v1.schema.json",
+      "schemaSha256": "8ed26f616da52f37c77bccf5f6f9ab4d3b4c88008afa979c8f8ab7a1c8dd3e7b",
+      "validatorSha256": "61f83f2a8d4a028863a414927de282fe2330e899804a99251da6c0d32dc0fc52"
+    },
+    "orch.result.v1": {
+      "file": "orch.result.v1.mjs",
+      "schemaFile": "contracts/orch.result.v1.schema.json",
+      "schemaSha256": "9ddb2a66c31d28776ddc6c0d5f25adcb7465dc0d9ee3f5d2374e7666b326d940",
+      "validatorSha256": "03fc97954b494ec141a103da90e8055f7236ca79a43eb97b32a637720a7fc330"
+    },
+    "orch.review.v1": {
+      "file": "orch.review.v1.mjs",
+      "schemaFile": "contracts/orch.review.v1.schema.json",
+      "schemaSha256": "6d3f2781ba9674402e717a4b17107be22e7c9e298a01abbac3cc6e1c56388907",
+      "validatorSha256": "1ee85244950794c6ec6cd4cebfad5510ec37229acef0dd7274559ccfd3288002"
+    },
+    "orch.task.v1": {
+      "file": "orch.task.v1.mjs",
+      "schemaFile": "contracts/orch.task.v1.schema.json",
+      "schemaSha256": "42aee2893276a2d18d0bb42d0228f59abfe8ebedc7a49e9d63515e5f17187e7c",
+      "validatorSha256": "6f370428ccba6dba809c8b7f949ade8247fbe93665b4f253cc9a4e232cdd9b79"
+    },
+    "post-task.v1": {
+      "file": "post-task.v1.mjs",
+      "schemaFile": "contracts/post-task.v1.schema.json",
+      "schemaSha256": "a0c3c628b3ac8bcc1272b358c611269882c7c13a4b9a0a624f922a4fa09ac96f",
+      "validatorSha256": "b69fadde59df8099db11f07f07da3dfbf1a86140fcd09d3febd1149e09b8098e"
+    },
+    "release-passport.v1": {
+      "file": "release-passport.v1.mjs",
+      "schemaFile": "contracts/release-passport.v1.schema.json",
+      "schemaSha256": "18b68d5063ffe638cf154604411380dc48e200070b7251b19f4e32204323a914",
+      "validatorSha256": "71e6c006d0319ef45cc9ee96c7650978e1a9a8498776fbdb1c3f4b91d7fe029d"
+    },
+    "review-attestation.v1": {
+      "file": "review-attestation.v1.mjs",
+      "schemaFile": "contracts/review-attestation.v1.schema.json",
+      "schemaSha256": "c0e4fdbff5600ca013f4283e5f28c8b7f1f6f62743562829e6ef7997170da161",
+      "validatorSha256": "0e66c7f6ba42795f1f54a8b0c3120d241abe1dbf738ef9fbafe7c81c1620d0bd"
+    }
+  }
+}

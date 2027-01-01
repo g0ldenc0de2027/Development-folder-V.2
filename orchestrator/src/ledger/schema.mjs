@@ -2,7 +2,7 @@
  * ARBITER Core Ledger schema definitions and deterministic task state machine tables.
  */
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export const TASK_STATES = Object.freeze([
   'QUEUED',
@@ -110,7 +110,7 @@ CREATE TABLE IF NOT EXISTS coordinator_leases (
     lease_epoch     INTEGER NOT NULL DEFAULT 1,
     heartbeat_utc   TEXT NOT NULL,
     expires_utc     TEXT NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS waves (
     wave_id         TEXT PRIMARY KEY,
@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS waves (
     spent_usd       REAL NOT NULL DEFAULT 0,
     created_at_utc  TEXT NOT NULL,
     updated_at_utc  TEXT NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS tasks (
     task_id             TEXT PRIMARY KEY,
@@ -155,7 +155,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     expected_version    INTEGER NOT NULL DEFAULT 1,
     created_at_utc      TEXT NOT NULL,
     updated_at_utc      TEXT NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS assignments (
     assignment_id       TEXT PRIMARY KEY,
@@ -173,7 +173,7 @@ CREATE TABLE IF NOT EXISTS assignments (
     fallback_chain_json TEXT NOT NULL DEFAULT '[]',
     started_at_utc      TEXT NOT NULL,
     finished_at_utc     TEXT
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS runs (
     run_id              TEXT PRIMARY KEY,
@@ -210,7 +210,7 @@ CREATE TABLE IF NOT EXISTS runs (
     result_json         TEXT,
     created_at_utc      TEXT NOT NULL,
     finished_at_utc     TEXT
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS model_telemetry_stats (
     provider_id          TEXT NOT NULL,
@@ -244,7 +244,7 @@ CREATE TABLE IF NOT EXISTS model_telemetry_stats (
     last_run_utc         TEXT,
     updated_at_utc       TEXT NOT NULL,
     PRIMARY KEY (provider_id, model_id, channel, effort_level)
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS reviews (
     review_id               TEXT PRIMARY KEY,
@@ -263,7 +263,7 @@ CREATE TABLE IF NOT EXISTS reviews (
     findings_json           TEXT NOT NULL,
     disagreement_notes      TEXT,
     created_at_utc          TEXT NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS events (
     seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -275,7 +275,7 @@ CREATE TABLE IF NOT EXISTS events (
     payload_json        TEXT NOT NULL,
     prev_hash           TEXT NOT NULL,
     event_hash          TEXT NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS bus_messages (
     msg_id              TEXT PRIMARY KEY,
@@ -289,7 +289,7 @@ CREATE TABLE IF NOT EXISTS bus_messages (
     body_sanitized      TEXT NOT NULL,
     binding             INTEGER NOT NULL DEFAULT 0 CHECK (binding = 0),
     created_at_utc      TEXT NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS merge_train (
     train_id            TEXT PRIMARY KEY,
@@ -304,7 +304,7 @@ CREATE TABLE IF NOT EXISTS merge_train (
     position            INTEGER NOT NULL,
     created_at_utc      TEXT NOT NULL,
     updated_at_utc      TEXT NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS permits (
     permit_id             TEXT PRIMARY KEY,
@@ -323,7 +323,7 @@ CREATE TABLE IF NOT EXISTS permits (
     expires_utc           TEXT NOT NULL,
     consumed_utc          TEXT,
     created_at_utc        TEXT NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS reservations (
     reservation_id        TEXT PRIMARY KEY,
@@ -339,7 +339,7 @@ CREATE TABLE IF NOT EXISTS reservations (
     state                 TEXT NOT NULL CHECK (state IN ('ACTIVE','SETTLED','RELEASED','INVALIDATED_SPEC_EPOCH','UNRESOLVED')) DEFAULT 'ACTIVE',
     created_at_utc        TEXT NOT NULL,
     updated_at_utc        TEXT NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS project_budgets (
     project_id                  TEXT NOT NULL,
@@ -352,7 +352,7 @@ CREATE TABLE IF NOT EXISTS project_budgets (
     max_concurrent_runs         INTEGER NOT NULL DEFAULT 32,
     updated_at_utc              TEXT NOT NULL,
     PRIMARY KEY (project_id, spec_epoch)
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS dispatch_outbox (
     outbox_id             TEXT PRIMARY KEY,
@@ -372,7 +372,7 @@ CREATE TABLE IF NOT EXISTS dispatch_outbox (
     classification_json   TEXT,
     created_at_utc        TEXT NOT NULL,
     updated_at_utc        TEXT NOT NULL
-);
+) STRICT;
 
 CREATE TABLE IF NOT EXISTS pilot_submissions (
     submission_id         TEXT PRIMARY KEY,
@@ -386,7 +386,7 @@ CREATE TABLE IF NOT EXISTS pilot_submissions (
     status                TEXT NOT NULL CHECK (status IN ('ACCEPTED','REJECTED','LATE_AUDIT','QUARANTINED_DIVERGENCE')),
     reason                TEXT,
     created_at_utc        TEXT NOT NULL
-);
+) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_tasks_state ON tasks(project_id, lifecycle_state);
 CREATE INDEX IF NOT EXISTS idx_runs_model ON runs(provider_id, model_id, created_at_utc);

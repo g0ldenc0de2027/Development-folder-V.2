@@ -195,8 +195,7 @@ try {
     }
     $revSchema = [IO.File]::ReadAllText((Join-Path $V2Root 'contracts/orch.review.v1.schema.json'), $utf8) | ConvertFrom-Json -AsHashtable
     Assert-WorkflowThat ($revSchema['properties']['self_review']['const'] -eq $false) 'orch.review.v1 enforces self_review const false'
-    $taskSchemaPath = Join-Path $V2Root 'contracts/orch.task.v1.schema.json'
-    $liteValidatorPath = Join-Path $V2Root 'scripts/lib/json-schema-lite.mjs'
+    $contractValidatorPath = Join-Path $V2Root 'scripts/lib/contract-validator.mjs'
     $realContractJson = $realPkt.contract | ConvertTo-Json -Depth 8 -Compress
     $evilContractJson = $evilPkt.contract | ConvertTo-Json -Depth 8 -Compress
     $realContractTmp = Join-Path $fixtureRoot 'real-orch-task.json'
@@ -206,14 +205,13 @@ try {
     $contractCheckOut = & node --input-type=module -e "
       import fs from 'node:fs';
       import { pathToFileURL } from 'node:url';
-      const { validateSchemaLite } = await import(pathToFileURL(process.argv[1]).href);
-      const schema = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-      const good = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
-      const bad = JSON.parse(fs.readFileSync(process.argv[4], 'utf8'));
-      const rg = validateSchemaLite(schema, good);
-      const rb = validateSchemaLite(schema, bad);
+      const { validateContract } = await import(pathToFileURL(process.argv[1]).href);
+      const good = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+      const bad = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+      const rg = validateContract('orch.task.v1', good);
+      const rb = validateContract('orch.task.v1', bad);
       console.log(JSON.stringify({ goodOk: rg.ok, goodErrors: rg.errors, badOk: rb.ok, badErrorCount: rb.errors.length }));
-    " $liteValidatorPath $taskSchemaPath $realContractTmp $evilContractTmp
+    " $contractValidatorPath $realContractTmp $evilContractTmp
     $contractCheck = $contractCheckOut | ConvertFrom-Json
     Assert-WorkflowThat ($contractCheck.goodOk -eq $true -and $contractCheck.badOk -eq $false -and $contractCheck.badErrorCount -ge 1) 'Get-DfTaskPacket emits real orch.task.v1 contract payload passing valid cards and failing invalid cards'
 

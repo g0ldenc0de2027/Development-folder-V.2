@@ -1,8 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { ArbiterError, withImmediateTx } from '../ledger/db.mjs';
+import { ArbiterError, openStrictSqliteDb, withImmediateTx } from '../ledger/db.mjs';
 import { hardenNtfsDaclSync } from '../runtime/ntfs-acl.mjs';
 
 const GENESIS_HASH = '0'.repeat(64);
@@ -141,7 +140,7 @@ export class AuditTailLedger {
       || Array.from(events).some((event) => !event || typeof event !== 'object' || Array.isArray(event))) {
       throw new ArbiterError('ERR_AUDIT_EVENTS_INVALID', 400, 'Expected a non-empty array of audit event objects.');
     }
-    const lock = new DatabaseSync(this.lockPath);
+    const lock = openStrictSqliteDb(this.lockPath, { requireForeignKeys: false });
     try {
       lock.exec('PRAGMA busy_timeout = 5000;');
       return withImmediateTx(lock, () => {

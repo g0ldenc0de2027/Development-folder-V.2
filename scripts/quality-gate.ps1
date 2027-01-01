@@ -681,6 +681,8 @@ try {
         @{ Name = 'ze-ratchet-selftest'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/ze-ratchet.mjs'), '--self-test') }
         @{ Name = 'ze-ratchet'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/ze-ratchet.mjs'), '--repo-root', $repoRoot) }
         @{ Name = 'diff-checkwash-selftest'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify-diff-checkwash.mjs'), '--self-test') }
+        @{ Name = 'verify-v51-selftest'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify.mjs'), '--self-test') }
+        @{ Name = 'verify-v51-contracts'; Script = 'scripts/verify.mjs'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify.mjs'), '--suite=contracts', '--repo-root', $repoRoot) }
         @{ Name = 'targeted-mutation-selftest'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify-targeted-mutation.mjs'), '--self-test') }
         @{ Name = 'targeted-mutation'; Script = 'scripts/verify-targeted-mutation.mjs'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify-targeted-mutation.mjs'), '--repo-root', $repoRoot, '--mode', 'block', '--debt-register', $debtRegisterPath) }
         @{ Name = 'orch-canary'; Script = 'orchestrator/src/cli.mjs'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'orchestrator/src/cli.mjs'), 'canary', '--project-root', $repoRoot, '--json') }
@@ -998,6 +1000,7 @@ console.log(`DESIGN-ENGINE-SELF-GATE=PASS cssBytes=${cssBytes} schemes=18 templa
         Invoke-NativeChecked -Executable $nodeGate.Source -Arguments @((Join-Path $repoRoot 'scripts/plan.mjs'), '--base', $BaseRef) -Label 'plan.mjs diff planner'
         Invoke-NativeChecked -Executable $nodeGate.Source -Arguments @((Join-Path $repoRoot 'scripts/verify-diff-mutation.mjs'), '--repo-root', $repoRoot, '--base', $BaseRef, '--mode', 'shadow', '--budget-ms', '15000') -Label 'verify-diff-mutation.mjs shadow'
         Invoke-NativeChecked -Executable $nodeGate.Source -Arguments @((Join-Path $repoRoot 'scripts/verify-diff-checkwash.mjs'), '--base', $BaseRef, '--repo-root', $repoRoot, '--mode', 'block') -Label 'verify-diff-checkwash.mjs block'
+        Invoke-NativeChecked -Executable $nodeGate.Source -Arguments @((Join-Path $repoRoot 'scripts/verify.mjs'), '--suite=integrity,arch', '--base', $BaseRef, '--repo-root', $repoRoot) -Label 'verify.mjs v5-1 integrity+arch'
         $gateChecks.Add(@{ name = 'diff-zero-escape'; status = 'PASS'; required = $true })
     }
     Invoke-NativeChecked -Executable (Get-Command git).Source -Arguments @('--no-pager','diff', '--check') -Label 'unstaged diff check'

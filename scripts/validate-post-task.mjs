@@ -7,10 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validateSchemaLite } from './lib/json-schema-lite.mjs';
-
-const POST_TASK_SCHEMA_PATH = fileURLToPath(new URL('../contracts/post-task.v1.schema.json', import.meta.url));
-const POST_TASK_SCHEMA = JSON.parse(fs.readFileSync(POST_TASK_SCHEMA_PATH, 'utf8'));
+import { validateContract } from './lib/contract-validator.mjs';
 
 function isPlainObject(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -95,7 +92,7 @@ export function validatePostTask(obj) {
   if (Object.hasOwn(obj, 'summary') && (typeof obj.summary !== 'string' || obj.summary.length > 2000)) {
     errors.push('BAD_SUMMARY');
   }
-  const schemaRes = validateSchemaLite(POST_TASK_SCHEMA, obj);
+  const schemaRes = validateContract('post-task.v1', obj);
   if (!schemaRes.ok) {
     for (const se of schemaRes.errors) {
       errors.push(`SCHEMA_VIOLATION:${se.path}:${se.code}`);

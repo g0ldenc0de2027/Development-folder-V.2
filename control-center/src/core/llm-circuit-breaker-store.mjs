@@ -134,7 +134,7 @@ function initBreakerSchemaAndMigrate(db, legacyJsonPath, nowMs) {
       );
     }
   }
-  db.prepare("INSERT OR REPLACE INTO breaker_meta (key, value) VALUES ('legacy_json_migrated', '1')").run();
+  db.prepare("INSERT INTO breaker_meta (key, value) VALUES ('legacy_json_migrated', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value").run();
 }
 
 function withBreakerDb(dbPath, legacyJsonPath, fn, nowMs = Date.now(), { writeTx = false } = {}) {
