@@ -12,8 +12,14 @@ import {
   transitionExecutionIntent,
   validateStartExecutionRequest,
 } from '../src/core/execution-intent.mjs';
-import { openExecutionIntentStore } from '../src/core/execution-intent-store.mjs';
-import { evaluateExecutionIntentReadiness } from '../src/modules/spec-gate-security.mjs';
+import {
+  openExecutionIntentStore,
+  verifyExecutionIntentArtifactsReadOnly,
+} from '../src/core/execution-intent-store.mjs';
+import {
+  evaluateExecutionIntentReadiness,
+  runExecutionIntentAdmission,
+} from '../src/modules/spec-gate-security.mjs';
 
 const IMG_DIGEST = `sha256:${'1'.repeat(64)}`;
 const CAND_DIGEST = `sha256:${'2'.repeat(64)}`;
@@ -191,8 +197,48 @@ test('T-611 IMP-0242: transactional SQLite admission, immutability triggers, rep
     assert.throws(() => store.appendEvidenceLogSafe({ event: 'should-block', atUtc: '2027-01-01T10:00:00Z' }),
       (err) => err?.code === 'HARDLINK_EVIDENCE_BLOCKED');
 
-    // 11. Live module readiness wire check
-    assert.equal(evaluateExecutionIntentReadiness('').ok, true);
+    // 11. Live module readiness fail-closed checks (no T-PROBE / NOT_INITIALIZED ok:true)
+    const emptyReadiness = evaluateExecutionIntentReadiness('');
+    assert.equal(emptyReadiness.ok, false);
+    assert.equal(emptyReadiness.code, 'V2_ROOT_NOT_CONFIGURED');
+    const uninitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'df-t617-uninit-'));
+    try {
+      const uninitReadiness = evaluateExecutionIntentReadiness(uninitDir);
+      assert.equal(uninitReadiness.ok, false);
+      assert.equal(uninitReadiness.initialized, false);
+      assert.equal(uninitReadiness.code, 'NOT_INITIALIZED');
+      const roMissing = verifyExecutionIntentArtifactsReadOnly({
+        dbPath: path.join(uninitDir, 'missing.sqlite'),
+        evidenceLogPath: path.join(uninitDir, 'missing.jsonl'),
+        manifestPath: path.join(uninitDir, 'missing.manifest.json'),
+      });
+      assert.equal(roMissing.ok, false);
+      assert.equal(roMissing.code, 'NOT_INITIALIZED');
+
+      const orphanLog = path.join(uninitDir, 'orphan.jsonl');
+      fs.writeFileSync(orphanLog, '{}\n', 'utf8');
+      const roOrphan = verifyExecutionIntentArtifactsReadOnly({
+        dbPath: path.join(uninitDir, 'missing.sqlite'),
+        evidenceLogPath: orphanLog,
+        manifestPath: path.join(uninitDir, 'missing.manifest.json'),
+      });
+      assert.equal(roOrphan.ok, false);
+      assert.equal(roOrphan.code, 'ORPHANED_EVIDENCE_WITHOUT_DB');
+
+      const liveAdmit = runExecutionIntentAdmission(uninitDir, {
+        request: baseRequest({ idempotencyKey: 'idem-live-readiness' }),
+        nowUtc: '2027-01-01T10:30:00Z',
+        approval: activeApproval(),
+        expectedCandidateDigest: CAND_DIGEST,
+      });
+      assert.equal(liveAdmit.ok, true);
+      const liveReady = evaluateExecutionIntentReadiness(uninitDir);
+      assert.equal(liveReady.ok, true);
+      assert.equal(liveReady.initialized, true);
+      assert.equal(liveReady.code, 'OK');
+    } finally {
+      fs.rmSync(uninitDir, { recursive: true, force: true });
+    }
 
     // 12. Codex Round 1 regression locks: digest & approval binding, malformed blackouts, orphaned evidence, append refuses tampered log
     assert.equal(store.admitExecutionIntent({
@@ -221,6 +267,84 @@ test('T-611 IMP-0242: transactional SQLite admission, immutability triggers, rep
       (err) => err?.code === 'HARDLINK_EVIDENCE_BLOCKED' || err?.code === 'EVIDENCE_LOG_HASH_MISMATCH' || err?.code === 'EVIDENCE_LOG_LENGTH_MISMATCH');
   } finally {
     store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('T-617 IMM-13: symlink ancestry & evidence lock stale/live/dead PID recovery guards', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'df-t617-lock-'));
+  try {
+    // 1. Symlink/junction ancestry blocked in nested child path (kills parent === cur mutant)
+    const realDir = path.join(tmpDir, 'real');
+    const nestedDir = path.join(realDir, 'nested');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    const linkDir = path.join(tmpDir, 'link');
+    fs.symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+    const linkDb = path.join(linkDir, 'nested', 'intents.sqlite');
+    const linkLog = path.join(linkDir, 'nested', 'evidence.jsonl');
+    const linkMan = path.join(linkDir, 'nested', 'evidence.manifest.json');
+    assert.throws(
+      () => openExecutionIntentStore({ dbPath: linkDb, evidenceLogPath: linkLog, manifestPath: linkMan }),
+      (err) => err?.code === 'SYMLINK_EVIDENCE_BLOCKED',
+    );
+    const roSymlink = verifyExecutionIntentArtifactsReadOnly({ dbPath: linkDb, evidenceLogPath: linkLog, manifestPath: linkMan });
+    assert.equal(roSymlink.ok, false);
+    assert.equal(roSymlink.code, 'SYMLINK_EVIDENCE_BLOCKED');
+
+    // 2. Evidence lock recovery: live PID contended, dead PID recovered, malformed fresh contended, malformed exact stale boundary recovered
+    let nowMs = 1_800_000_000_000;
+    const dbPath = path.join(tmpDir, 'store', 'intents.sqlite');
+    const logPath = path.join(tmpDir, 'store', 'evidence.jsonl');
+    const manPath = path.join(tmpDir, 'store', 'evidence.manifest.json');
+    const lockPath = `${logPath}.lock`;
+    const store = openExecutionIntentStore({
+      dbPath,
+      evidenceLogPath: logPath,
+      manifestPath: manPath,
+      lockStaleMs: 5_000,
+      nowFn: () => nowMs,
+    });
+    try {
+      // Live PID lock must NOT be stolen (kills isPidAlive return true->false mutant)
+      fs.writeFileSync(lockPath, `${process.pid}:${nowMs}:foreign\n`, 'utf8');
+      assert.throws(
+        () => store.syncEvidenceLogFromDb(),
+        (err) => err?.code === 'EVIDENCE_LOCK_CONTENDED',
+      );
+      assert.equal(fs.existsSync(lockPath), true);
+
+      // Fresh empty/malformed lock must NOT be stolen
+      fs.writeFileSync(lockPath, '', 'utf8');
+      const baseTimeSec = Math.floor(nowMs / 1000);
+      fs.utimesSync(lockPath, baseTimeSec, baseTimeSec);
+      nowMs = baseTimeSec * 1000 + 4_999;
+      assert.throws(
+        () => store.syncEvidenceLogFromDb(),
+        (err) => err?.code === 'EVIDENCE_LOCK_CONTENDED',
+      );
+
+      // Exact stale boundary (mtime + 5000ms) MUST recover lock (kills >= to > mutant)
+      nowMs = baseTimeSec * 1000 + 5_000;
+      const synced = store.syncEvidenceLogFromDb();
+      assert.equal(synced.lineCount, 0);
+      assert.equal(fs.existsSync(lockPath), false);
+
+      // Non-empty malformed stale lock MUST recover (kills !raw || !Number.isInteger(ownerPid) -> && mutant)
+      fs.writeFileSync(lockPath, 'garbage-owner-token\n', 'utf8');
+      fs.utimesSync(lockPath, baseTimeSec, baseTimeSec);
+      const syncedMalformed = store.syncEvidenceLogFromDb();
+      assert.equal(syncedMalformed.lineCount, 0);
+      assert.equal(fs.existsSync(lockPath), false);
+
+      // Dead PID lock MUST recover immediately even if fresh
+      fs.writeFileSync(lockPath, `99999999:${nowMs}:dead\n`, 'utf8');
+      const syncedDead = store.syncEvidenceLogFromDb();
+      assert.equal(syncedDead.lineCount, 0);
+      assert.equal(fs.existsSync(lockPath), false);
+    } finally {
+      store.close();
+    }
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

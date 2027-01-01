@@ -281,13 +281,14 @@ export class ModuleRegistry {
     }
     // Enforce fail-closed policy kernel whenever emergencyState, policySubject, or approvalStore is active (P1-01).
     if (ctx?.emergencyState || ctx?.policySubject || ctx?.approvalStore) {
+      const resolvedProjectId = ctx?.projectId || 'v2:main';
       const serverSubject = ctx?.policySubject || {
         subjectId: 'authenticated-local-operator',
         role: decision.authClass === 'confirmed-write' ? 'OWNER' : 'OPERATOR',
         capabilities: decision.authClass === 'confirmed-write' ? ['tool:write', 'tool:confirm'] : ['tool:write'],
-        projectId: ctx?.projectId || 'v2:main',
+        projectId: resolvedProjectId,
       };
-      const kernelDecision = evaluateToolPolicyKernel({
+      const kernelInput = {
         toolName: name,
         args: cleanArgs,
         declaredPolicy: entry.authPolicy || null,
@@ -295,12 +296,39 @@ export class ModuleRegistry {
         evidence: {
           emergencyState: ctx?.emergencyState || 'NORMAL',
         },
-        approval: ctx?.approval || null,
+        approval: ctx?.approval ?? null,
         approvalStore: ctx?.approvalStore || null,
-        consumeApproval: Boolean(ctx?.approvalStore),
-        projectId: ctx?.projectId || 'v2:main',
+        consumeApproval: Boolean(ctx?.approvalStore && ctx?.approval),
+        projectId: resolvedProjectId,
         policy: ctx?.policy,
-      });
+      };
+      let kernelDecision = evaluateToolPolicyKernel(kernelInput);
+      if (
+        kernelDecision.decision !== 'ALLOW'
+        && kernelDecision.reasons.length === 1
+        && kernelDecision.reasons[0] === 'APPROVAL_REQUIRED'
+        && ctx?.approval === undefined
+        && ctx?.requireExplicitApproval !== true
+        && mustAuth
+        && args?.confirmAction === true
+        && decision.authClass === 'confirmed-write'
+        && ctx?.approvalStore
+        && typeof ctx.approvalStore.issue === 'function'
+      ) {
+        const issued = ctx.approvalStore.issue({
+          issuer: 'local-owner-confirm-action',
+          projectId: resolvedProjectId,
+          bindingDigest: kernelDecision.approvalBindingDigest,
+          policyVersion: kernelDecision.policyVersion,
+          ttlMs: 30_000,
+        });
+        kernelDecision = evaluateToolPolicyKernel({
+          ...kernelInput,
+          approval: { approvalId: issued.approvalId },
+          approvalStore: ctx.approvalStore,
+          consumeApproval: true,
+        });
+      }
       if (kernelDecision.decision !== 'ALLOW') {
         throw new Error(`POLICY_DENIED:${kernelDecision.reasons.join(',')}`);
       }

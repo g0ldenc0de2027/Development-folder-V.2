@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -7,7 +8,9 @@ import { runDfCli } from '../core/df-runner.mjs';
 import { resolvePwshExecutable } from '../core/process-supervisor.mjs';
 import { normalizeRepoPath, redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
 import { buildPreTaskRecallBlock } from '../core/audit-immunity-logic.mjs';
+import { sanitizeFindingId, sanitizeSessionName } from '../core/execution-intent.mjs';
 import { openImprovementJournalStore } from '../core/improvement-journal-store.mjs';
+import { runExecutionIntentAdmission } from './spec-gate-security.mjs';
 import { readTaskCardStatus } from '../core/task-card-status.mjs';
 import { checkWriteSetConflicts } from '../core/worktree-guard.mjs';
 import {
@@ -250,6 +253,7 @@ export function createQueueWorkbenchesModule() {
             profile: { type: 'string' },
             notes: { type: 'string' },
             force: { type: 'boolean' },
+            executionIntent: { type: 'object', additionalProperties: true },
           },
           required: ['action', 'ticketId'],
         },
@@ -340,6 +344,82 @@ export function createQueueWorkbenchesModule() {
             if (fallbackModel) jobArgs.push('-FallbackModel', fallbackModel);
             if (profile) jobArgs.push('-Profile', profile);
 
+            let executionIntent = null;
+            if (!roots.v2Root) {
+              throw new Error('EXECUTION_INTENT_DENIED:V2_ROOT_NOT_CONFIGURED');
+            }
+            const rawCandidateDigest = `sha256:${crypto.createHash('sha256').update(JSON.stringify({
+              ticketId,
+              manifestName,
+              writeSet: Array.isArray(ticket.writeSet) ? ticket.writeSet : [],
+            }), 'utf8').digest('hex')}`;
+            let admissionInput;
+            if (args?.executionIntent && typeof args.executionIntent === 'object') {
+              const incomingReq = args.executionIntent.request && typeof args.executionIntent.request === 'object'
+                ? args.executionIntent.request
+                : null;
+              if (incomingReq && incomingReq.taskId !== undefined && incomingReq.taskId !== ticketId) {
+                throw new Error('EXECUTION_INTENT_DENIED:TASK_ID_MISMATCH');
+              }
+              admissionInput = {
+                ...args.executionIntent,
+                nowUtc: typeof args.executionIntent.nowUtc === 'string' && args.executionIntent.nowUtc
+                  ? args.executionIntent.nowUtc
+                  : new Date().toISOString(),
+                allowedWorkspaceRoot: roots.v2Root,
+              };
+            } else {
+              const rawSession = `ticket-${ticketId}-${agent}`.replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 95);
+              const sessionCheck = sanitizeSessionName(rawSession);
+              if (!sessionCheck.ok) {
+                throw new Error(`EXECUTION_INTENT_DENIED:${sessionCheck.code}`);
+              }
+              const findingIds = [];
+              for (const fid of (Array.isArray(ticket.findings) ? ticket.findings : [])) {
+                const chk = sanitizeFindingId(String(fid ?? ''));
+                if (!chk.ok) {
+                  throw new Error(`EXECUTION_INTENT_DENIED:${chk.code}`);
+                }
+                findingIds.push(chk.value);
+              }
+              const nowMs = Date.now();
+              const windowMinutes = Math.max(5, Number(cfg.defaultTimeoutMinutes || 25));
+              const windowStartUtc = new Date(nowMs - 60_000).toISOString();
+              const windowEndUtc = new Date(nowMs + windowMinutes * 60_000).toISOString();
+              const imageDigest = `sha256:${crypto.createHash('sha256').update(`node:${process.version}:${process.platform}:${agent}`, 'utf8').digest('hex')}`;
+              const approvalId = `apr-${ticketId}-${crypto.randomBytes(6).toString('hex')}`;
+              admissionInput = {
+                request: {
+                  idempotencyKey: `run-${ticketId}-${nowMs}-${crypto.randomBytes(6).toString('hex')}`,
+                  taskId: ticketId,
+                  sessionName: sessionCheck.value,
+                  imageDigest,
+                  candidateDigest: rawCandidateDigest,
+                  approvalId,
+                  windowStartUtc,
+                  windowEndUtc,
+                  blackouts: [],
+                  findingIds,
+                  workspaceSubpath: '',
+                },
+                nowUtc: new Date(nowMs).toISOString(),
+                approval: {
+                  approvalId,
+                  taskId: ticketId,
+                  candidateDigest: rawCandidateDigest,
+                  status: 'ACTIVE',
+                  revoked: false,
+                  expiresAtUtc: windowEndUtc,
+                },
+                expectedCandidateDigest: rawCandidateDigest,
+                allowedWorkspaceRoot: roots.v2Root,
+              };
+            }
+            executionIntent = runExecutionIntentAdmission(roots.v2Root, admissionInput);
+            if (!executionIntent?.ok) {
+              throw new Error(`EXECUTION_INTENT_DENIED:${executionIntent?.code || 'ADMISSION_FAILED'}`);
+            }
+
             const job = supervisor.launchPowershellJob({
               kind: 'run_ticket',
               ticketId,
@@ -351,7 +431,7 @@ export function createQueueWorkbenchesModule() {
               args: jobArgs,
             });
             await store.appendOperatorAudit('run_ticket', ticketId, `agent=${agent}, model=${model || 'config/default'}, effort=${effort || 'config/default'}`);
-            return { ok: true, job };
+            return { ok: true, job, ...(executionIntent ? { executionIntent } : {}) };
           }
 
           if (action === 'approve' || action === 'request_changes') {

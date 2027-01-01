@@ -22,7 +22,7 @@ test('T-613 IMM-01..13: repo passes with debt register and zero unwaived finding
   assert.equal(rep.rulesChecked, 13);
   assert.equal(rep.status, 'pass', JSON.stringify(rep.findings, null, 2));
   assert.equal(rep.findingCount, 0);
-  assert.ok(rep.waivedDebtCount > 0, 'Expected explicit pre-existing debt tracking in Phase 1');
+  assert.equal(rep.waivedDebtCount, 0, 'Wave R2 closed all pre-existing remediation debt (expected 0 waived findings)');
 });
 
 test('T-613 IMM-08..13: rejects injected violations when not in debt register', () => {

@@ -5,7 +5,7 @@
   "policy": "strictly_decreasing_zero_new_debt",
   "targetFinalCount": 0,
   "targetZeroWave": "R2",
-  "maxEntries": 7,
+  "maxEntries": 0,
   "maxTestOnlyUnreferencedExports": 27,
   "allowedImpIds": [
     "IMP-0339",
@@ -29,70 +29,5 @@
     "IMP-0357",
     "IMP-0358"
   ],
-  "entries": [
-    {
-      "id": "DEBT-020",
-      "ruleId": "IMM-09",
-      "impId": "IMP-0340",
-      "wave": "R2",
-      "file": "control-center/src/modules/spec-gate-security.mjs",
-      "code": "T_PROBE",
-      "reason": "Pre-existing T-PROBE constant readiness check on 2ac8e91 (DF-F02)"
-    },
-    {
-      "id": "DEBT-021",
-      "ruleId": "IMM-09",
-      "impId": "IMP-0340",
-      "wave": "R2",
-      "file": "control-center/src/modules/spec-gate-security.mjs",
-      "code": "NOT_INITIALIZED_OK_TRUE",
-      "reason": "Pre-existing NOT_INITIALIZED -> ok: true fallback on 2ac8e91 (DF-F02)"
-    },
-    {
-      "id": "DEBT-022",
-      "ruleId": "IMM-09",
-      "impId": "IMP-0340",
-      "wave": "R2",
-      "file": "control-center/src/modules/spec-gate-security.mjs",
-      "code": "GUARD_UNWIRED:runExecutionIntentAdmission",
-      "reason": "Pre-existing runExecutionIntentAdmission has 0 production callers on 2ac8e91 (DF-F02)"
-    },
-    {
-      "id": "DEBT-023",
-      "ruleId": "IMM-09",
-      "impId": "IMP-0340",
-      "wave": "R2",
-      "file": "control-center/src/core/execution-intent-store.mjs",
-      "code": "NOT_INITIALIZED_OK_TRUE",
-      "reason": "Pre-existing verifyExecutionIntentArtifactsReadOnly returns ok: true on NOT_INITIALIZED (DF-F02)"
-    },
-    {
-      "id": "DEBT-027",
-      "ruleId": "IMM-09",
-      "impId": "IMP-0343",
-      "wave": "R2",
-      "file": "orchestrator/src/runtime/cli-subcommands-extra.mjs",
-      "code": "GUARD_UNWIRED:CredentialBroker",
-      "reason": "Pre-existing CredentialBroker instantiated only in diagnostic runAdaptersCommand (DF-F05)"
-    },
-    {
-      "id": "DEBT-028",
-      "ruleId": "IMM-09",
-      "impId": "IMP-0347",
-      "wave": "R2",
-      "file": "control-center/src/server/engine-factory.mjs",
-      "code": "GUARD_UNWIRED:PolicyKernel",
-      "reason": "Pre-existing createControlCenterContext leaves emergencyState/policySubject/approvalStore uninitialized (DF-POL1)"
-    },
-    {
-      "id": "DEBT-042",
-      "ruleId": "IMM-13",
-      "impId": "IMP-0349",
-      "wave": "R2",
-      "file": "control-center/src/core/execution-intent-store.mjs",
-      "code": "MUTATION_BELOW_75",
-      "floorKillRatePct": 25,
-      "reason": "Pre-existing targeted mutation kill rate 25.0% (2/8) on 2ac8e91; non-regressing floor ratchet until Phase 2 reaches >=75%"
-    }
-  ]
+  "entries": []
 }

@@ -189,6 +189,8 @@ export async function runOrchCanaryCommand({ repoRoot = '' } = {}) {
       args: ['-e', childScript],
       cwd: gitRepoDir,
       env: childEnv,
+      runId,
+      credentialBroker: broker,
       timeoutMs: 15_000,
       runnerVerified: true,
       permissionLevel: 'P1',
