@@ -39,6 +39,7 @@ import {
   normalizeMinimalTab,
   openAppModalKey,
   pushToast,
+  readInitialRouteFromLocation,
   readSavedOperatorDraft,
   readSavedTheme,
   readSavedViewMode,
@@ -46,6 +47,7 @@ import {
   renderBootLoading,
   renderToasts,
   resolveFocusTarget,
+  syncTabToLocationHash,
 } from './app-helpers.mjs';
 
 const crossIdeSession = createCrossIdeHandoffSession();
@@ -243,7 +245,7 @@ function getViewerPort() {
   return resolveViewerPort(state);
 }
 
-function setActiveTab(tabId) {
+function setActiveTab(tabId, { syncUrl = true } = {}) {
   const modules = state.dashboard?.modules || [];
   const requested = modules.find((m) => m.id === tabId);
   const mod = requested || modules[0];
@@ -257,6 +259,7 @@ function setActiveTab(tabId) {
   state.activeTab = mod.id;
   state.activeGroup = mod.group || 'projects';
   state.lastTabByGroup[state.activeGroup] = mod.id;
+  if (syncUrl) syncTabToLocationHash(mod.id);
 }
 
 function setActiveGroup(groupId) {
@@ -268,6 +271,7 @@ function setActiveGroup(groupId) {
   if (target) {
     state.activeTab = target.id;
     state.lastTabByGroup[groupId] = target.id;
+    syncTabToLocationHash(target.id);
   }
 }
 
@@ -1087,10 +1091,30 @@ async function boot() {
     }
   });
   await refreshDashboard(true);
+  const initialRoute = readInitialRouteFromLocation(
+    globalThis.location,
+    (id) => (state.dashboard?.modules || []).some((m) => m.id === id) && Boolean(getView(id)),
+  );
+  let initialRouteChanged = false;
+  if (initialRoute.mode === 'minimal' || initialRoute.mode === 'advanced') {
+    if (state.viewMode !== initialRoute.mode) {
+      state.viewMode = initialRoute.mode;
+      initialRouteChanged = true;
+    }
+  } else if (initialRoute.tab && state.viewMode === 'minimal') {
+    state.viewMode = 'advanced';
+    initialRouteChanged = true;
+  }
+  if (initialRoute.tab) {
+    setActiveTab(initialRoute.tab, { syncUrl: false });
+    initialRouteChanged = true;
+  }
+  if (initialRouteChanged) render();
   ensureAnalyticsHydrated();
   maybeAutoCheckCliFreshness();
   maybeAutoScanFreeModels();
   state.refreshTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden === true) return;
     const activeCount = state.dashboard?.summaries?.['mission-control']?.activeJobs?.length || 0;
     if (state.autoRefresh) {
       if (activeCount > 0) {
@@ -1105,6 +1129,26 @@ async function boot() {
     maybeAutoCheckCliFreshness();
     maybeAutoScanFreeModels();
   }, 5000);
+
+  window.addEventListener('hashchange', () => {
+    const nextRoute = readInitialRouteFromLocation(
+      globalThis.location,
+      (id) => (state.dashboard?.modules || []).some((m) => m.id === id) && Boolean(getView(id)),
+    );
+    let changed = false;
+    if ((nextRoute.mode === 'minimal' || nextRoute.mode === 'advanced') && state.viewMode !== nextRoute.mode) {
+      state.viewMode = nextRoute.mode;
+      changed = true;
+    } else if (nextRoute.tab && state.viewMode === 'minimal' && nextRoute.mode !== 'minimal') {
+      state.viewMode = 'advanced';
+      changed = true;
+    }
+    if (nextRoute.tab && nextRoute.tab !== state.activeTab) {
+      setActiveTab(nextRoute.tab, { syncUrl: false });
+      changed = true;
+    }
+    if (changed) render();
+  });
 
   const refreshDashboardOnFocus = () => {
     if (!state.autoRefresh || isUserEditingInput() || hasOpenModal()) return;
@@ -1136,7 +1180,9 @@ async function boot() {
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-      refreshDashboardOnFocus();
+      if (Date.now() - lastDashboardRefreshAt >= 15_000) {
+        refreshDashboardOnFocus();
+      }
       refreshTodoIfVisible();
     }
   });

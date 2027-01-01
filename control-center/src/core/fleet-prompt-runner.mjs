@@ -16,6 +16,94 @@ import { redactSecrets } from './redaction.mjs';
 const MAX_REPLY_CHARS = 12000;
 const MAX_KB_CATALOG_BYTES = 25 * 1024 * 1024;
 const DEFAULT_PROMPT_TIMEOUT_MS = 60000;
+export const DEFAULT_MAX_A2A_HOPS = 4;
+const SOFT_ERROR_STATUS_RE = /^(?:error|failed|failure|rejected|denied|halted|blocked|timeout)$/i;
+const SOFT_ERROR_TYPE_RE = /^(?:error|step_error|fatal)$/i;
+
+/**
+ * Enforces a hard hop limit on multi-agent A2A threads to stop infinite ping-pong loops (IMP-0097).
+ */
+export function evaluateA2aHopGuard({ hopCount = 0, maxHops = DEFAULT_MAX_A2A_HOPS } = {}) {
+  const numericMax = Number(maxHops);
+  const effectiveMax = Number.isInteger(numericMax) && numericMax >= 1
+    ? Math.min(16, numericMax)
+    : DEFAULT_MAX_A2A_HOPS;
+  if (!Number.isInteger(hopCount) || hopCount < 0) {
+    return {
+      ok: false,
+      errorCode: 'A2A_INVALID_HOP_COUNT',
+      severity: 'P0',
+      hopCount,
+      maxHops: effectiveMax,
+      error: `Недопустимое значение hopCount (${String(hopCount)}): требуется неотрицательное целое.`,
+    };
+  }
+  if (hopCount >= effectiveMax) {
+    return {
+      ok: false,
+      errorCode: 'A2A_LOOP_HALTED',
+      severity: 'P0',
+      hopCount,
+      maxHops: effectiveMax,
+      error: `A2A-цикл остановлен (halted_loop): hopCount=${hopCount} достиг лимита maxHops=${effectiveMax}.`,
+    };
+  }
+  return {
+    ok: true,
+    hopCount,
+    nextHopCount: hopCount + 1,
+    maxHops: effectiveMax,
+  };
+}
+
+const SAFE_ERROR_CODE_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+function sanitizeSoftErrorCode(rawCode) {
+  const redacted = redactSecrets(String(rawCode ?? '').trim());
+  return SAFE_ERROR_CODE_RE.test(redacted) ? redacted : 'SOFT_ERROR';
+}
+
+function detectJsonSoftError(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  const statusStr = typeof obj.status === 'string' ? obj.status.trim() : '';
+  const typeStr = typeof obj.type === 'string' ? obj.type.trim() : '';
+  const hasExplicitBoolFail = obj.is_error === true || obj.ok === false || obj.success === false;
+  const hasStatusFail = Boolean(statusStr) && SOFT_ERROR_STATUS_RE.test(statusStr);
+  const hasTypeFail = Boolean(typeStr) && SOFT_ERROR_TYPE_RE.test(typeStr);
+  const hasErrorObj = Boolean(
+    obj.error && typeof obj.error === 'object' && !Array.isArray(obj.error) && Object.keys(obj.error).length > 0,
+  );
+  const hasErrorField = (typeof obj.error === 'string' && obj.error.trim().length > 0) || hasErrorObj;
+  if (!hasExplicitBoolFail && !hasStatusFail && !hasTypeFail && !hasErrorField) return null;
+
+  let code = 'SOFT_ERROR';
+  let detail = '';
+  if (typeof obj.error === 'string' && obj.error.trim()) {
+    detail = obj.error.trim();
+  } else if (hasErrorObj) {
+    code = sanitizeSoftErrorCode(obj.error.code || code);
+    detail = String(obj.error.message || obj.error.error || obj.error.code || '').trim();
+    if (!detail) {
+      try { detail = JSON.stringify(obj.error); } catch { detail = 'structured_error'; }
+    }
+  }
+  if (!detail) {
+    if (Array.isArray(obj.errors) && obj.errors.length > 0) {
+      detail = obj.errors.map((e) => (typeof e === 'string' ? e : (e?.message || JSON.stringify(e)))).filter(Boolean).join('; ');
+    } else if (typeof obj.message === 'string' && obj.message.trim()) detail = obj.message.trim();
+    else if (typeof obj.result === 'string' && obj.result.trim()) detail = obj.result.trim();
+    else if (statusStr) detail = `CLI status=${statusStr}`;
+    else if (typeStr) detail = `CLI event=${typeStr}`;
+    else detail = 'CLI returned error flag with exit code 0';
+  }
+  if (code === 'SOFT_ERROR') {
+    if (typeof obj.error_code === 'string' && obj.error_code.trim()) code = sanitizeSoftErrorCode(obj.error_code);
+    else if (typeof obj.code === 'string' && obj.code.trim()) code = sanitizeSoftErrorCode(obj.code);
+    else if (hasStatusFail) code = sanitizeSoftErrorCode(`STATUS_${statusStr.toUpperCase()}`);
+    else if (hasTypeFail) code = sanitizeSoftErrorCode(`EVENT_${typeStr.toUpperCase()}`);
+  }
+  return { code: sanitizeSoftErrorCode(code), message: detail };
+}
 
 const RUNNER_DEFAULTS = Object.freeze({
   workbuddy: 'hy4.1-flash',
@@ -99,12 +187,23 @@ function extractJsonMetrics(obj) {
 
 export function extractFleetReplyText(rawOutput) {
   const raw = String(rawOutput ?? '').trim();
-  if (!raw) return { text: '', tokensUsed: 0, costUsd: 0 };
+  if (!raw) return { text: '', tokensUsed: 0, costUsd: 0, softError: '', softErrorCode: '' };
 
   let tokensUsed = 0;
   let costUsd = 0;
   const ndjsonTextParts = [];
   let sawNdjsonEvent = false;
+  let softError = '';
+  let softErrorCode = '';
+
+  const captureSoftErr = (evt) => {
+    if (softError) return;
+    const found = detectJsonSoftError(evt);
+    if (found) {
+      softError = redactSecrets(found.message).slice(0, 240);
+      softErrorCode = found.code;
+    }
+  };
 
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -115,17 +214,32 @@ export function extractFleetReplyText(rawOutput) {
       if (evt.type === 'text' && typeof evt.part?.text === 'string') {
         sawNdjsonEvent = true;
         ndjsonTextParts.push(evt.part.text);
+        if (evt.is_error === true || evt.ok === false || evt.success === false) {
+          captureSoftErr(evt);
+        }
       } else if (evt.type === 'step_finish') {
         sawNdjsonEvent = true;
         const m = extractJsonMetrics(evt);
         tokensUsed = Math.min(1e8, tokensUsed + m.tokensUsed);
         costUsd = Math.min(1e5, costUsd + m.costUsd);
-      } else if (evt.type === 'result' && typeof evt.result === 'string') {
+        captureSoftErr(evt);
+      } else if (evt.type === 'result') {
         sawNdjsonEvent = true;
-        ndjsonTextParts.push(evt.result);
+        if (typeof evt.result === 'string') {
+          ndjsonTextParts.push(evt.result);
+        }
         const m = extractJsonMetrics(evt);
         tokensUsed = Math.min(1e8, tokensUsed + m.tokensUsed);
         costUsd = Math.min(1e5, costUsd + m.costUsd);
+        captureSoftErr(evt);
+      } else if (typeof evt.type === 'string' && SOFT_ERROR_TYPE_RE.test(evt.type.trim())) {
+        sawNdjsonEvent = true;
+        captureSoftErr(evt);
+      } else if (!evt.type) {
+        if (detectJsonSoftError(evt)) {
+          sawNdjsonEvent = true;
+          captureSoftErr(evt);
+        }
       }
     } catch {
       // Ignore non-JSON lines in mixed CLI streams
@@ -138,6 +252,7 @@ export function extractFleetReplyText(rawOutput) {
   } else {
     try {
       const parsed = JSON.parse(raw);
+      captureSoftErr(parsed);
       const fromJson = pickJsonReplyText(parsed);
       const m = extractJsonMetrics(parsed);
       if (m.tokensUsed > 0) tokensUsed = m.tokensUsed;
@@ -149,7 +264,7 @@ export function extractFleetReplyText(rawOutput) {
   }
 
   const safeText = redactSecrets(String(extracted || '').trim()).slice(0, MAX_REPLY_CHARS);
-  return { text: safeText, tokensUsed, costUsd };
+  return { text: safeText, tokensUsed, costUsd, softError, softErrorCode };
 }
 
 export async function runFleetPrompt({
@@ -159,10 +274,26 @@ export async function runFleetPrompt({
   cwd = '',
   pluginRoot = '',
   timeoutMs = DEFAULT_PROMPT_TIMEOUT_MS,
+  hopCount = 0,
+  maxHops = DEFAULT_MAX_A2A_HOPS,
   cliExecutor = null,
   circuitBreaker = null,
   bypassCircuitBreaker = false,
 } = {}) {
+  const hopCheck = evaluateA2aHopGuard({ hopCount, maxHops });
+  if (!hopCheck.ok) {
+    return {
+      ok: false,
+      errorCode: hopCheck.errorCode,
+      severity: hopCheck.severity,
+      error: hopCheck.error,
+      hopCount: hopCheck.hopCount,
+      maxHops: hopCheck.maxHops,
+      providerId: String(providerId || ''),
+      modelId: String(modelId || '').trim(),
+      latencyMs: 0,
+    };
+  }
   const runnerId = normalizeFleetProviderId(providerId);
   const requestedModel = String(modelId || '').trim();
   if (!runnerId) {
@@ -216,6 +347,22 @@ export async function runFleetPrompt({
   }
   const latencyMs = Math.max(0, Date.now() - started);
   const extracted = extractFleetReplyText(raw?.stdout || '');
+  if (raw?.ok && extracted.softError) {
+    const cbRes = breaker
+      ? breaker.recordFailure(runnerId, { stderr: extracted.softError, stdout: raw?.stdout, errorMessage: extracted.softError }, Date.now())
+      : null;
+    return {
+      ok: false,
+      errorCode: 'CLI_SOFT_ERROR',
+      softErrorCode: extracted.softErrorCode || 'SOFT_ERROR',
+      error: extracted.softError,
+      failureClass: cbRes?.classification?.kind || '',
+      circuitTripped: Boolean(cbRes?.tripped),
+      providerId: runnerId,
+      modelId: model,
+      latencyMs,
+    };
+  }
   if (!raw?.ok || !extracted.text) {
     const errRaw = raw?.stderr || raw?.stdout || `exit=${raw?.exitCode ?? 1}`;
     const cbRes = breaker
@@ -241,6 +388,9 @@ export async function runFleetPrompt({
     tokensUsed: extracted.tokensUsed,
     costUsd: extracted.costUsd,
     latencyMs,
+    hopCount: hopCheck.hopCount,
+    nextHopCount: hopCheck.nextHopCount,
+    maxHops: hopCheck.maxHops,
   };
 }
 

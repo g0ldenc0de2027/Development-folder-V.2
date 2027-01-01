@@ -244,11 +244,11 @@ export function normalizeMinimalTab(state) {
 
 export function renderBootError(message) {
   const detail = message && typeof message === 'object' ? (message.message || String(message)) : String(message || 'Неизвестная ошибка');
-  return `<div class="boot-loader"><div class="panel df-boot-card"><div class="panel-body df-boot-body"><strong>Не удалось загрузить DF Control Center</strong><div class="section-sub">${esc(detail)}</div><div><button type="button" class="btn btn-primary" data-action="retry-dashboard">${dfIcon('refresh', { size: 12 })} Повторить</button></div></div></div></div>`;
+  return `<div class="boot-loader"><div class="panel df-boot-card"><div class="panel-body df-boot-body"><h1 class="df-boot-title">Не удалось загрузить DF Control Center</h1><div class="section-sub">${esc(detail)}</div><div><button type="button" class="btn btn-primary" data-action="retry-dashboard">${dfIcon('refresh', { size: 12 })} Повторить</button></div></div></div></div>`;
 }
 
 export function renderBootLoading() {
-  return `<div class="boot-loader"><div class="boot-spinner"></div><div>Подключение к DF Control Center...</div></div>`;
+  return `<div class="boot-loader"><div class="boot-spinner"></div><h1 class="df-boot-title">Подключение к DF Control Center...</h1></div>`;
 }
 
 export function getViewerPort(state) {
@@ -658,4 +658,43 @@ export function mountTrustedHtml(el, html) {
     return;
   }
   el.textContent = text;
+}
+
+const ROUTE_TAB_RE = /^[a-z0-9-]{2,48}$/;
+
+export function readInitialRouteFromLocation(loc = globalThis.location, isValidTab = null) {
+  try {
+    if (!loc || typeof loc !== 'object') return { tab: '', mode: '' };
+    const searchStr = typeof loc.search === 'string' ? loc.search.replace(/^\?/, '') : '';
+    const hashStr = typeof loc.hash === 'string' ? loc.hash.replace(/^#/, '') : '';
+    const searchParams = new URLSearchParams(searchStr);
+    const hashParams = new URLSearchParams(hashStr.includes('=') ? hashStr : '');
+    const rawTab = String(hashParams.get('tab') || searchParams.get('tab') || '').trim().toLowerCase();
+    const rawMode = String(hashParams.get('mode') || searchParams.get('mode') || '').trim().toLowerCase();
+    let tab = ROUTE_TAB_RE.test(rawTab) ? rawTab : '';
+    if (tab && typeof isValidTab === 'function' && !isValidTab(tab)) {
+      tab = '';
+    }
+    const mode = rawMode === 'minimal' || rawMode === 'advanced' ? rawMode : '';
+    return { tab, mode };
+  } catch {
+    return { tab: '', mode: '' };
+  }
+}
+
+export function syncTabToLocationHash(tabId, win = globalThis.window) {
+  try {
+    const clean = String(tabId || '').trim().toLowerCase();
+    if (!ROUTE_TAB_RE.test(clean)) return false;
+    if (!win || !win.history || typeof win.history.replaceState !== 'function') return false;
+    const loc = win.location;
+    if (!loc || loc.protocol === 'about:' || loc.protocol === 'data:') return false;
+    const nextHash = `#tab=${clean}`;
+    if (loc.hash === nextHash) return true;
+    const baseUrl = `${String(loc.pathname || '')}${String(loc.search || '')}${nextHash}`;
+    win.history.replaceState(null, '', baseUrl);
+    return true;
+  } catch {
+    return false;
+  }
 }

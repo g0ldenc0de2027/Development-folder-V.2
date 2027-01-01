@@ -17,7 +17,7 @@ import {
   readDesktopJournalFromDisk as readJournalLite,
   sqliteTableExists,
 } from './lite-readers.mjs';
-import { applyDesktopNonceCsp, openDesktopWorkspaceFile, resolveDesktopTokenWatchBundle } from './desktop-extras.mjs';
+import { applyDesktopNonceCsp, listenAvoidingBadPorts, openDesktopWorkspaceFile, resolveDesktopTokenWatchBundle } from './desktop-extras.mjs';
 
 export const BRIDGE_CHANNELS = Object.freeze([
   'cockpit:status', 'arbiter:summary', 'telemetry:read', 'kb:search', 'control:ping',
@@ -1415,27 +1415,7 @@ export function createDesktopServer({
     },
     dataRoot,
     listen() {
-      return new Promise((resolve, reject) => {
-        function onError(error) {
-          server.off('listening', onListening);
-          reject(error);
-        }
-
-        function onListening() {
-          server.off('error', onError);
-          resolve(server.address());
-        }
-
-        server.once('error', onError);
-        server.once('listening', onListening);
-        try {
-          server.listen(port, host);
-        } catch (error) {
-          server.off('error', onError);
-          server.off('listening', onListening);
-          reject(error);
-        }
-      });
+      return listenAvoidingBadPorts(server, host, port);
     },
     close() {
       return new Promise((resolve, reject) => {

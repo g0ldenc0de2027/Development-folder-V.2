@@ -13,7 +13,7 @@ import test from 'node:test';
 import { createDesktopServer, invokeBridgeChannel, renderFallbackShellHtml } from '../src/main.mjs';
 import { DESKTOP_KB_ACTIONS_ALL, DESKTOP_KB_ACTIONS_SHARED_FULL } from '../src/kb-runtime.mjs';
 import { DESKTOP_WORKSPACE_ACTIONS_FULL } from '../src/workspace-runtime.mjs';
-import { applyDesktopNonceCsp } from '../src/desktop-extras.mjs';
+import { applyDesktopNonceCsp, isFetchBadPort, listenAvoidingBadPorts } from '../src/desktop-extras.mjs';
 
 const unavailableSearch = { ok: false, channel: 'kb:search', error: 'KB_SEARCH_NOT_IMPLEMENTED' };
 
@@ -1803,4 +1803,58 @@ test('T-607 Wave S4: desktop catalog cache returns deep-frozen immutable snapsho
   const blockUnsafePath = () => { throw new Error('SYMLINK_BLOCKED'); };
   assert.equal(readDesktopJournalFromDisk(journalRoot, { validateSafeLocalFile: blockUnsafePath }).reason, 'read_error');
   assert.equal(readDesktopCommercialIdeasFromDisk(ideasRoot, { validateSafeLocalFile: blockUnsafePath }).reason, 'read_error');
+});
+
+test('T-608: listenAvoidingBadPorts retries past WHATWG Fetch bad ports for ephemeral binds', async () => {
+  assert.equal(isFetchBadPort(6000), true);
+  assert.equal(isFetchBadPort(6667), true);
+  assert.equal(isFetchBadPort(6679), true);
+  assert.equal(isFetchBadPort(5060), true);
+  assert.equal(isFetchBadPort(8080), false);
+
+  const createFakeServer = (ports) => {
+    const handlers = new Map();
+    let idx = 0;
+    let currentPort = null;
+    const srv = {
+      listenCount: 0,
+      closeCount: 0,
+      once(ev, fn) {
+        if (!handlers.has(ev)) handlers.set(ev, new Set());
+        handlers.get(ev).add(fn);
+      },
+      off(ev, fn) {
+        handlers.get(ev)?.delete(fn);
+      },
+      address() {
+        return { address: '127.0.0.1', port: currentPort };
+      },
+      listen(_p, _h) {
+        srv.listenCount += 1;
+        currentPort = ports[idx++];
+        queueMicrotask(() => {
+          const list = [...(handlers.get('listening') || [])];
+          handlers.get('listening')?.clear();
+          for (const fn of list) fn();
+        });
+      },
+      close(cb) {
+        srv.closeCount += 1;
+        if (cb) queueMicrotask(cb);
+      },
+    };
+    return srv;
+  };
+
+  const fakeEphemeral = createFakeServer([6665, 6666, 6667, 6668, 6669, 41234]);
+  const addr = await listenAvoidingBadPorts(fakeEphemeral, '127.0.0.1', 0);
+  assert.equal(addr.port, 41234);
+  assert.equal(fakeEphemeral.listenCount, 6);
+  assert.equal(fakeEphemeral.closeCount, 5);
+
+  const fakeExplicit = createFakeServer([6000]);
+  const explicitAddr = await listenAvoidingBadPorts(fakeExplicit, '127.0.0.1', 6000);
+  assert.equal(explicitAddr.port, 6000);
+  assert.equal(fakeExplicit.listenCount, 1);
+  assert.equal(fakeExplicit.closeCount, 0);
 });

@@ -162,3 +162,63 @@ export async function openDesktopWorkspaceFile({
     return { ok: false, status: 500, error: 'OPEN_FILE_FAILED' };
   }
 }
+
+export const WHATWG_FETCH_BAD_PORTS = new Set([
+  1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79,
+  87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137,
+  139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532,
+  540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723,
+  2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669,
+  6679, 6697, 10080,
+]);
+
+export function isFetchBadPort(port) {
+  return WHATWG_FETCH_BAD_PORTS.has(Number(port));
+}
+
+function bindOnce(server, host, port) {
+  return new Promise((resolve, reject) => {
+    function onError(error) {
+      server.off('listening', onListening);
+      reject(error);
+    }
+
+    function onListening() {
+      server.off('error', onError);
+      resolve(server.address());
+    }
+
+    server.once('error', onError);
+    server.once('listening', onListening);
+    try {
+      server.listen(port, host);
+    } catch (error) {
+      server.off('error', onError);
+      server.off('listening', onListening);
+      reject(error);
+    }
+  });
+}
+
+function closeOnce(server) {
+  return new Promise((resolve) => {
+    server.closeIdleConnections?.();
+    server.close(() => resolve());
+  });
+}
+
+/**
+ * Binds `server` and retries when `port === 0` returns a WHATWG Fetch blocked port
+ * (common on Windows when dynamic TCP ports start at 1024).
+ */
+export async function listenAvoidingBadPorts(server, host, port, { maxRetries = 12 } = {}) {
+  const attempts = port === 0 ? Math.max(1, Math.trunc(Number(maxRetries) || 12)) : 1;
+  for (let i = 0; i < attempts; i += 1) {
+    const addr = await bindOnce(server, host, port);
+    if (port !== 0 || !isFetchBadPort(addr?.port)) {
+      return addr;
+    }
+    await closeOnce(server);
+  }
+  throw new Error('DESKTOP_EPHEMERAL_BAD_PORT_EXHAUSTED');
+}

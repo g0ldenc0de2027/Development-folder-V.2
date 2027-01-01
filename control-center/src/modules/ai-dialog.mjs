@@ -107,6 +107,8 @@ function buildReplyCard({
   estimatedUsd = 0,
   latencyMs = 0,
   errorCode = '',
+  hopCount = 0,
+  nextHopCount = 0,
 }) {
   const cleanText = redactSecrets(String(text || '').trim());
   const refs = recalledItems.slice(0, 8);
@@ -154,6 +156,8 @@ function buildReplyCard({
       developer: {
         role: 'ai', execution_mode: executionMode, draft_only: !isLiveOk,
         tokens_used: tokensUsed, latency_ms: latencyMs, error_code: errorCode,
+        hop_count: Math.max(0, Math.trunc(Number(hopCount) || 0)),
+        next_hop_count: Math.max(0, Math.trunc(Number(nextHopCount) || 0)),
         source_prompt: cleanText.slice(0, 400), operator_decision: null,
       },
     },
@@ -362,7 +366,15 @@ export function createAiDialogModule() {
                 recentMessages: priorMessages,
                 userText: rawText,
               });
-              const runOpts = { cwd: projectPath, pluginRoot: roots?.pluginRoot || '', cliExecutor: ctx?.cliExecutor || null };
+              const hasExplicitHop = args?.hopCount !== undefined && args?.hopCount !== null;
+              const hopCount = hasExplicitHop ? Number(args.hopCount) : 0;
+              const runOpts = {
+                cwd: projectPath,
+                pluginRoot: roots?.pluginRoot || '',
+                cliExecutor: ctx?.cliExecutor || null,
+                hopCount,
+                ...(args?.maxHops !== undefined ? { maxHops: Number(args.maxHops) } : {}),
+              };
               const isCouncil = dispatchMode === 'council_blind' || dispatchMode === 'audit_duplicate';
               const results = isCouncil
                 ? await Promise.all([
@@ -399,6 +411,8 @@ export function createAiDialogModule() {
                   tokensUsed: totalTokens,
                   estimatedUsd: totalCost,
                   latencyMs: totalLatency,
+                  hopCount: Math.max(...okResults.map((r) => Number(r.hopCount) || 0)),
+                  nextHopCount: Math.max(...okResults.map((r) => Number(r.nextHopCount) || 1)),
                 });
               } else {
                 const errText = results.map((r) => `${r.providerId}: ${r.errorCode} (${r.error || 'no output'})`).join('; ');

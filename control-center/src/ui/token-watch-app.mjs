@@ -153,13 +153,13 @@ export function renderSettingsFormMarkup(cfg) {
 
 function renderTelemetrySections(viewState) {
   if (viewState.loading && !viewState.snapshot) {
-    return `<div class="tw-boot" role="status" aria-live="polite"><div class="tw-spinner" aria-hidden="true"></div><div>Считываю локальные транскрипты и статус квоты...</div></div>`;
+    return `<div class="tw-boot" role="status" aria-live="polite"><div class="tw-spinner" aria-hidden="true"></div><h1 class="tw-boot-title">Считываю локальные транскрипты и статус квоты...</h1></div>`;
   }
 
   const snap = viewState.snapshot;
   if (!snap) {
     return `<section class="tw-panel" role="alert">
-      <div class="tw-panel-title">${dfIcon('alert-circle', { size: 16 })}Не удалось загрузить Token Watch</div>
+      <h1 class="tw-boot-title">${dfIcon('alert-circle', { size: 20 })}Не удалось загрузить Token Watch</h1>
       <p class="tw-summary">${esc(viewState.error || 'Нет связи с MCP-сервером DF Control Center.')}</p>
       <div class="tw-form-actions">
         <button type="button" class="tw-btn tw-btn-primary" data-action="tw-refresh">${dfIcon('refresh', { size: 14 })}Повторить</button>

@@ -72,6 +72,40 @@ import {
 const execFileAsync = promisify(execFile);
 const MCP_MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const MCP_SLOW_TOOLS = new Set(['doctor_report', 'gate_run', 'deps_audit', 'handover_cleanroom_verify']);
+export const MAX_AGENTS_MD_BYTES = 24000;
+
+/**
+ * Ensures root AGENTS.md stays within Antigravity CLI's 24,000-byte context budget (IMP-0097).
+ */
+export function evaluateAgentsMdSizeGuard(targetDir, { maxBytes = MAX_AGENTS_MD_BYTES } = {}) {
+  const limit = Number.isInteger(Number(maxBytes)) && Number(maxBytes) > 0
+    ? Number(maxBytes)
+    : MAX_AGENTS_MD_BYTES;
+  if (!targetDir || typeof targetDir !== 'string') {
+    return { ok: true, exists: false, bytes: 0, maxBytes: limit, headroomBytes: limit, code: 'AGENTS_MD_NOT_PRESENT' };
+  }
+  const agentsPath = path.join(targetDir, 'AGENTS.md');
+  try {
+    const st = fsSync.lstatSync(agentsPath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return { ok: false, exists: true, bytes: 0, maxBytes: limit, headroomBytes: 0, code: 'AGENTS_MD_UNSAFE_FILE' };
+    }
+    const bytes = st.size;
+    return {
+      ok: bytes <= limit,
+      exists: true,
+      bytes,
+      maxBytes: limit,
+      headroomBytes: limit - bytes,
+      code: bytes <= limit ? 'OK' : 'AGENTS_MD_SIZE_BUDGET_EXCEEDED',
+    };
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+      return { ok: true, exists: false, bytes: 0, maxBytes: limit, headroomBytes: limit, code: 'AGENTS_MD_NOT_PRESENT' };
+    }
+    return { ok: false, exists: true, bytes: 0, maxBytes: limit, headroomBytes: 0, code: 'AGENTS_MD_UNREADABLE' };
+  }
+}
 
 function cleanChildEnv() {
   const env = { ...process.env };
@@ -650,6 +684,23 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
         licenseAllowlist: Array.isArray(lastCheck?.data?.licenseAllowlist) ? lastCheck.data.licenseAllowlist : [],
         enabled: Array.isArray(lastCheck?.data?.callAnalysisEnabled) ? lastCheck.data.callAnalysisEnabled : [],
       });
+      const agentsMdGuard = evaluateAgentsMdSizeGuard(ctx.roots?.v2Root || '');
+      if (agentsMdGuard.exists && !agentsMdGuard.ok) {
+        const isSizeExceeded = agentsMdGuard.code === 'AGENTS_MD_SIZE_BUDGET_EXCEEDED';
+        const isUnsafe = agentsMdGuard.code === 'AGENTS_MD_UNSAFE_FILE';
+        alerts.push({
+          severity: 'warn',
+          code: agentsMdGuard.code,
+          title: isSizeExceeded
+            ? `AGENTS.md превышает бюджет ${agentsMdGuard.maxBytes} байт`
+            : (isUnsafe ? 'AGENTS.md отклонен: небезопасный тип файла' : 'Не удалось прочитать AGENTS.md'),
+          message: isSizeExceeded
+            ? `Текущий размер ${agentsMdGuard.bytes} байт (${agentsMdGuard.code}). Сократите файл во избежание усечения в Antigravity CLI.`
+            : (isUnsafe
+              ? 'AGENTS.md не должен быть символической ссылкой или каталогом.'
+              : 'Проверьте права доступа к корневому AGENTS.md.'),
+        });
+      }
       return {
         descriptor: {
           id: 'spec-gate-security',
@@ -666,6 +717,7 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
           targets,
           lastCheck,
           evidenceReadModel,
+          agentsMdGuard,
           waveBGovernance,
           waveDSupplyChain,
           dfStudioMcp: {
