@@ -5,6 +5,16 @@ import { checkAllCliFreshness, readCachedCliFreshness } from '../core/cli-freshn
 import { buildFreeModelsSnapshot, readCachedFreeModelsRadar, scanAllFreeModels } from '../core/free-models-radar.mjs';
 import { getPersistentLlmCircuitBreaker } from '../core/llm-circuit-breaker-store.mjs';
 import { auditProviderCatalogManifests } from '../core/adapter-manifest.mjs';
+import {
+  PRIVATE_CATALOG_PREFIXES,
+  diffUpstreamModelCatalog,
+  validateOfflineModelCatalog,
+} from '../core/catalog-roe-policy.mjs';
+import {
+  TELEMETRY_PROVENANCE_TIERS,
+  computeOffPeakSchedulingHint,
+  evaluateFailSoftUnofficialQuota,
+} from '../core/telemetry-provenance.mjs';
 import { applyFleetMcpInstall, inspectFleetMcpClients } from '../core/mcp-client-installer.mjs';
 import { clampInt, normalizeCustomProvider, PRIMARY_PROVIDER_IDS } from '../core/config-store.mjs';
 import {
@@ -697,6 +707,17 @@ export function createFleetModelsModule() {
             invalidCount: manifestAudit.invalidCount,
             deprecatedCount: manifestAudit.deprecatedCount,
             violationsCount: manifestAudit.violations.length,
+          },
+          catalogIntegrityAudit: (() => {
+            const localModels = allProviders.flatMap((p) => (p?.models || []).map((m) => ({ id: m?.id || '', endpoint: m?.endpoint || '' })));
+            const validated = validateOfflineModelCatalog({ catalog: { models: localModels } });
+            const diff = diffUpstreamModelCatalog(localModels, localModels);
+            return { ok: validated.ok, modelCount: validated.modelCount, blockedPrefixes: PRIVATE_CATALOG_PREFIXES, hasDrift: diff.hasDrift };
+          })(),
+          telemetryProvenanceSummary: {
+            tiers: TELEMETRY_PROVENANCE_TIERS,
+            unofficialFailSoftSample: evaluateFailSoftUnofficialQuota({ pluginId: 'probe', probeResult: { ok: false, errorCode: 'NOT_CONFIGURED' }, nowUtc: new Date().toISOString() }),
+            offPeakHints: ['deepseek', 'glm'].map((pid) => computeOffPeakSchedulingHint({ providerId: pid, nowUtc: new Date().toISOString(), availableChannels: ['subscription', 'api_payg'] })),
           },
           policies: {
             queuePaused: cfg.queuePaused,

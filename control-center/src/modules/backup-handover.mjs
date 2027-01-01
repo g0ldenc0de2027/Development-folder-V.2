@@ -6,9 +6,11 @@ import {
   inspectBackupFolder,
   normalizeBackupSettings,
   pickBackupFolderNativeWindows,
+  planBackupBeforePurgeUninstall,
   resolveEffectiveBackupDir,
   syncAutopilotBackupsDir,
   writeBackupsDirToWorkspaceRoots,
+  writeEnvFileAtomic0600,
 } from '../core/backup-folder.mjs';
 import { readJsonSafe, writeJsonAtomic } from '../core/config-store.mjs';
 import { buildSessionSketchDigest } from '../core/cross-ide-handoff.mjs';
@@ -485,10 +487,20 @@ export function createBackupHandoverModule() {
           lastDrillAtUtc: lastDrillResult?.timestampUtc ?? null,
           rpoTargetOk: lastDrillResult?.rpoTargetOk ?? null,
           lastDrillResult,
+          uninstallPlan: planBackupBeforePurgeUninstall({
+            workspaceDir: ctx.roots?.v2Root || '',
+            backupDir: globalEffective.baseDir || '',
+            volumeDir: globalEffective.baseDir || '',
+            backupDigestVerified: Boolean(lastDrillResult?.snapshotMatch),
+          }),
           crossIdeReaderAvailable: typeof reader === 'function',
           crossIdeWorktreeCount: wtMap.size,
         },
       };
     },
   };
+}
+
+export function writeScopedEnvFileAtomic(filePath, envContent) {
+  return writeEnvFileAtomic0600(filePath, envContent);
 }

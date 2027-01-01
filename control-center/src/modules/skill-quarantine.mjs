@@ -1,3 +1,5 @@
+import { evaluatePluginBundleAllowlist } from '../core/catalog-roe-policy.mjs';
+
 export const SKILL_STAGES = Object.freeze(['QUARANTINE', 'CANDIDATE', 'ACTIVE', 'DEPRECATED']);
 
 const BIDI_CONTROL = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/u;
@@ -76,9 +78,11 @@ export class SkillQuarantineManager {
     return { ok: true, reason: null, stage: skill.stage };
   }
 
-  filterForCtxPack(idsOrAll = 'all') {
+  filterForCtxPack(idsOrAll = 'all', { bundleAllowlistCsv = '' } = {}) {
     const ids = idsOrAll === 'all' ? null : new Set(Array.isArray(idsOrAll) ? idsOrAll : [idsOrAll]);
-    return this.listSkills().filter(skill => skill.safe && skill.stage === 'ACTIVE' && (ids === null || ids.has(skill.id)));
+    const active = this.listSkills().filter(skill => skill.safe && skill.stage === 'ACTIVE' && (ids === null || ids.has(skill.id)));
+    if (!bundleAllowlistCsv) return active;
+    return evaluatePluginBundleAllowlist(active, bundleAllowlistCsv).allowed;
   }
 
   getSummary() {

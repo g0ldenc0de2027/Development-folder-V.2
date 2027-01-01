@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { DF_STUDIO_READ_TOOLS, DF_STUDIO_WRITE_TOOLS } from './df-studio-mcp-catalog.mjs';
+import { evaluateRoePolicy, parseAllowlistCsvFailClosed } from './catalog-roe-policy.mjs';
 import { EFFECT_CLASSES, evaluatePolicyKernel, policyValueDigest } from './policy-kernel.mjs';
 
 /**
@@ -392,6 +393,19 @@ export function evaluateToolPolicyKernel({
   const mapped = AUTH_CLASS_TO_ACTION_EFFECT[authClass];
   const effectClass = EFFECT_CLASSES.includes(mapped.effectClass) ? mapped.effectClass : 'E2_LOCAL_STATE';
   const payloadDigest = policyValueDigest({ toolName: normalizedName, args });
+  if (args && typeof args.targetHost === 'string' && args.targetHost.trim()) {
+    const roeCheck = evaluateToolTargetRoe({
+      targetHost: args.targetHost,
+      targetPath: typeof args.targetPath === 'string' ? args.targetPath : '',
+      allowlistCsv: typeof args.allowlistCsv === 'string' ? args.allowlistCsv : '',
+      forbiddenPatterns: Array.isArray(args.forbiddenPatterns) ? args.forbiddenPatterns : [],
+      blackouts: Array.isArray(args.blackouts) ? args.blackouts : [],
+      nowUtc: typeof args.nowUtc === 'string' ? args.nowUtc : '',
+    });
+    if (!roeCheck.allowed) {
+      throw new Error(`ROE_POLICY_DENIED:${roeCheck.code}`);
+    }
+  }
   if (Object.hasOwn(evidence, 'payloadDigest') && evidence.payloadDigest !== payloadDigest) {
     throw new Error('PAYLOAD_DIGEST_MISMATCH');
   }
@@ -428,4 +442,10 @@ export function evaluateToolPolicyKernel({
     },
     ...(approval ? { approval } : {}),
   }, policy, { approvalStore, consumeApproval, nowMs });
+}
+
+function evaluateToolTargetRoe({ targetHost, targetPath = '', allowlistCsv = '', forbiddenPatterns = [], blackouts = [], nowUtc = '' } = {}) {
+  const parsed = parseAllowlistCsvFailClosed(allowlistCsv, { allowWildcard: false });
+  if (!parsed.ok) return { allowed: false, code: parsed.code };
+  return evaluateRoePolicy({ targetHost, targetPath, allowlist: parsed.entries, forbiddenPatterns, blackouts, nowUtc });
 }
