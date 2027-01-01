@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cleanGitEnv, readUtf8StripBom, relPosix, walkRepoFiles } from './lib/gate-utils.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(HERE, '..');
@@ -54,7 +55,7 @@ function parseArgs(argv) {
 function readTextIfExists(filePath) {
   try {
     return fs.existsSync(filePath) && fs.statSync(filePath).isFile()
-      ? fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '')
+      ? readUtf8StripBom(filePath)
       : null;
   } catch {
     return null;
@@ -72,22 +73,7 @@ function readJsonIfExists(filePath) {
 }
 
 function listFiles(dir, predicate) {
-  if (!fs.existsSync(dir)) return [];
-  const out = [];
-  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, ent.name);
-    if (ent.isDirectory()) {
-      if (['node_modules', '.git', '.worktrees', 'dist'].includes(ent.name)) continue;
-      out.push(...listFiles(full, predicate));
-    } else if (ent.isFile() && predicate(full, ent.name)) {
-      out.push(full);
-    }
-  }
-  return out.sort();
-}
-
-function relPosix(root, p) {
-  return path.relative(root, p).replace(/\\/g, '/');
+  return walkRepoFiles(dir, predicate).sort();
 }
 
 function checkImm01SemanticShelfware(repoRoot, addFinding) {
@@ -206,25 +192,17 @@ function checkImm03SsotAndParity(repoRoot, addFinding) {
   }
 }
 
-function cleanGitEnv() {
-  const env = { ...process.env };
-  for (const key of Object.keys(env)) {
-    if (key.toUpperCase().startsWith('GIT_')) delete env[key];
-  }
-  env.GCM_INTERACTIVE = 'never';
-  env.LC_ALL = 'C';
-  return env;
-}
-
 function getGitCommitCount(repoRoot) {
-  const res = spawnSync('git', ['-C', repoRoot, 'rev-list', '--count', 'HEAD'], { encoding: 'utf8', env: cleanGitEnv(), windowsHide: true });
+  const env = { ...cleanGitEnv(), GCM_INTERACTIVE: 'never', LC_ALL: 'C' };
+  const res = spawnSync('git', ['-C', repoRoot, 'rev-list', '--count', 'HEAD'], { encoding: 'utf8', env, windowsHide: true });
   if (res.status !== 0) return null;
   const n = Number(String(res.stdout || '').trim());
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
 function isGitShallowRepository(repoRoot) {
-  const res = spawnSync('git', ['-C', repoRoot, 'rev-parse', '--is-shallow-repository'], { encoding: 'utf8', env: cleanGitEnv(), windowsHide: true });
+  const env = { ...cleanGitEnv(), GCM_INTERACTIVE: 'never', LC_ALL: 'C' };
+  const res = spawnSync('git', ['-C', repoRoot, 'rev-parse', '--is-shallow-repository'], { encoding: 'utf8', env, windowsHide: true });
   if (res.status !== 0) return false;
   return String(res.stdout || '').trim().toLowerCase() === 'true';
 }

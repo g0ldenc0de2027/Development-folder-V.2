@@ -9,12 +9,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseFlagValue, readJsonSafe } from './lib/gate-utils.mjs';
 
 export function verifyEscapeCoverage(repoRoot) {
-  const reg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'config', 'audit-registry.json'), 'utf8').replace(/^\uFEFF/, ''));
+  const reg = readJsonSafe(path.join(repoRoot, 'config', 'audit-registry.json'));
   const corpusPath = path.join(repoRoot, 'security', 'attack-corpus', 'v4-vectors.json');
   const escapesPath = path.join(repoRoot, 'security', 'escapes.jsonl');
-  const corpus = JSON.parse(fs.readFileSync(corpusPath, 'utf8').replace(/^\uFEFF/, ''));
+  const corpus = readJsonSafe(corpusPath);
   const vectors = Array.isArray(corpus.vectors) ? corpus.vectors : [];
   const escapeRows = fs.readFileSync(escapesPath, 'utf8').split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
 
@@ -42,9 +43,9 @@ export function verifyEscapeCoverage(repoRoot) {
 
 function main() {
   const args = process.argv.slice(2);
-  const ri = args.indexOf('--repo-root');
-  const repoRoot = ri >= 0 && args[ri + 1]
-    ? path.resolve(args[ri + 1])
+  const rawRoot = parseFlagValue(args, '--repo-root', '');
+  const repoRoot = rawRoot
+    ? path.resolve(rawRoot)
     : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const res = verifyEscapeCoverage(repoRoot);
   if (res.ok) {

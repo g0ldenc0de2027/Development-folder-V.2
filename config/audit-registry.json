@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "updatedAtUtc": "2026-12-31T13:40:00Z",
+  "updatedAtUtc": "2026-12-31T19:31:31Z",
   "pilotStartCommit": "3b98600",
   "preflight": {
-    "checkedAtUtc": "2026-12-31T13:40:00Z",
-    "repoCommits": 486,
+    "checkedAtUtc": "2026-12-31T19:31:31Z",
+    "repoCommits": 490,
     "shallow": false,
     "worktreeCount": 3,
     "volumeI": "NTFS Fixed local (345 GB free; not subst, not SMB, not OneDrive)",
@@ -179,13 +179,13 @@
       "severity": "P1",
       "origin": "legacy",
       "module": "orchestrator/ledger",
-      "regressionProof": "none",
-      "regressionTestId": null,
-      "guardId": null,
+      "regressionProof": "fixture",
+      "regressionTestId": "orchestrator/test/arbiter-ledger.test.mjs",
+      "guardId": "G-LEDGER-TX",
       "failureLayer": "generation",
       "chain": {
         "classId": "CLS-STATE-RACE-LOCK",
-        "guardId": null,
+        "guardId": "G-LEDGER-TX",
         "attackVectorId": null
       }
     },
@@ -199,13 +199,13 @@
       "severity": "P1",
       "origin": "legacy",
       "module": "orchestrator/merge-train",
-      "regressionProof": "none",
-      "regressionTestId": null,
-      "guardId": null,
+      "regressionProof": "fixture",
+      "regressionTestId": "orchestrator/test/review-oracle-and-merge-train.test.mjs",
+      "guardId": "G-MERGE-TRAIN",
       "failureLayer": "generation",
       "chain": {
         "classId": "CLS-STATE-RACE-LOCK",
-        "guardId": null,
+        "guardId": "G-MERGE-TRAIN",
         "attackVectorId": null
       }
     },
@@ -264,11 +264,11 @@
       "module": "scripts/backup",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-backup-regressions.ps1",
-      "guardId": null,
+      "guardId": "G-BACKUP-INTEGRITY",
       "failureLayer": "generation",
       "chain": {
         "classId": "CLS-RECOVERY-BACKUP",
-        "guardId": null,
+        "guardId": "G-BACKUP-INTEGRITY",
         "attackVectorId": null
       }
     },
@@ -305,11 +305,11 @@
       "module": "scripts/template-feedback",
       "regressionProof": "fixture",
       "regressionTestId": "tests/df-template-feedback-regressions.ps1",
-      "guardId": null,
+      "guardId": "G-RECOVERY-JOURNAL",
       "failureLayer": "generation",
       "chain": {
         "classId": "CLS-RECOVERY-BACKUP",
-        "guardId": null,
+        "guardId": "G-RECOVERY-JOURNAL",
         "attackVectorId": null
       }
     },
@@ -469,8 +469,8 @@
       "severity": "P1",
       "origin": "legacy",
       "module": "scripts/eval",
-      "regressionProof": "none",
-      "regressionTestId": null,
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/df-t488-eval-pilot-checks.ps1",
       "guardId": "G-05",
       "failureLayer": "orchestration",
       "chain": {
@@ -490,13 +490,13 @@
       "severity": "P1",
       "origin": "legacy",
       "module": "scripts/eval",
-      "regressionProof": "none",
-      "regressionTestId": null,
-      "guardId": null,
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/df-t488-eval-pilot-checks.ps1",
+      "guardId": "G-EVAL-BOUNDS",
       "failureLayer": "generation",
       "chain": {
         "classId": "CLS-BOUNDARY-SCHEMA",
-        "guardId": null,
+        "guardId": "G-EVAL-BOUNDS",
         "attackVectorId": null
       }
     },
@@ -511,13 +511,13 @@
       "severity": "P1",
       "origin": "legacy",
       "module": "scripts/eval",
-      "regressionProof": "none",
-      "regressionTestId": null,
-      "guardId": null,
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/df-t488-eval-pilot-checks.ps1",
+      "guardId": "G-EVAL-LOCK",
       "failureLayer": "generation",
       "chain": {
         "classId": "CLS-STATE-RACE-LOCK",
-        "guardId": null,
+        "guardId": "G-EVAL-LOCK",
         "attackVectorId": null
       }
     },
@@ -552,13 +552,13 @@
       "severity": "P1",
       "origin": "legacy",
       "module": "control-center/design-system",
-      "regressionProof": "none",
-      "regressionTestId": null,
-      "guardId": null,
+      "regressionProof": "fixture",
+      "regressionTestId": "control-center/test/design-system.test.mjs",
+      "guardId": "G-DS-SCHEMA",
       "failureLayer": "generation",
       "chain": {
         "classId": "CLS-BOUNDARY-SCHEMA",
-        "guardId": null,
+        "guardId": "G-DS-SCHEMA",
         "attackVectorId": null
       }
     },
@@ -573,13 +573,13 @@
       "severity": "P1",
       "origin": "legacy",
       "module": "control-center/design-system",
-      "regressionProof": "none",
-      "regressionTestId": null,
-      "guardId": null,
+      "regressionProof": "fixture",
+      "regressionTestId": "control-center/test/design-system.test.mjs",
+      "guardId": "G-DS-LOCK",
       "failureLayer": "generation",
       "chain": {
         "classId": "CLS-STATE-RACE-LOCK",
-        "guardId": null,
+        "guardId": "G-DS-LOCK",
         "attackVectorId": null
       }
     },
@@ -596,11 +596,11 @@
       "module": "scripts/project-viewer",
       "regressionProof": "fixture",
       "regressionTestId": "tests/project-viewer-regressions.ps1",
-      "guardId": null,
+      "guardId": "G-VIEWER-SCHEMA",
       "failureLayer": "generation",
       "chain": {
         "classId": "CLS-UI-LIFECYCLE",
-        "guardId": null,
+        "guardId": "G-VIEWER-SCHEMA",
         "attackVectorId": null
       }
     },
@@ -614,13 +614,13 @@
       "severity": "P1",
       "origin": "legacy",
       "module": "control-center/design-system",
-      "regressionProof": "none",
-      "regressionTestId": null,
-      "guardId": null,
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/df-t490-design-system-checks.ps1",
+      "guardId": "G-DS-CSS-PARSE",
       "failureLayer": "generation",
       "chain": {
         "classId": "CLS-BOUNDARY-SCHEMA",
-        "guardId": null,
+        "guardId": "G-DS-CSS-PARSE",
         "attackVectorId": null
       }
     },
@@ -635,13 +635,13 @@
       "severity": "P1",
       "origin": "legacy",
       "module": "control-center/design-system",
-      "regressionProof": "none",
-      "regressionTestId": null,
-      "guardId": null,
+      "regressionProof": "fixture",
+      "regressionTestId": "control-center/test/design-system.test.mjs",
+      "guardId": "G-DS-BUDGET",
       "failureLayer": "orchestration",
       "chain": {
         "classId": "CLS-ARCH-BUDGET",
-        "guardId": null,
+        "guardId": "G-DS-BUDGET",
         "attackVectorId": null
       }
     },
@@ -655,8 +655,8 @@
       "severity": "P1",
       "origin": "legacy",
       "module": "control-center/design-system",
-      "regressionProof": "none",
-      "regressionTestId": null,
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/df-t490-design-system-checks.ps1",
       "guardId": "G-05",
       "failureLayer": "orchestration",
       "chain": {
@@ -676,13 +676,13 @@
       "severity": "P1",
       "origin": "legacy",
       "module": "control-center/design-system",
-      "regressionProof": "none",
-      "regressionTestId": null,
-      "guardId": null,
+      "regressionProof": "fixture",
+      "regressionTestId": "control-center/test/design-system.test.mjs",
+      "guardId": "G-DS-SSOT",
       "failureLayer": "orchestration",
       "chain": {
         "classId": "CLS-SSOT-DRIFT",
-        "guardId": null,
+        "guardId": "G-DS-SSOT",
         "attackVectorId": null
       }
     },
@@ -718,8 +718,8 @@
       "severity": "P0",
       "origin": "legacy",
       "module": "github/rulesets",
-      "regressionProof": "none",
-      "regressionTestId": null,
+      "regressionProof": "fixture",
+      "regressionTestId": "tests/github-merge-regressions.ps1",
       "guardId": "G-RULESET-SYNC",
       "failureLayer": "orchestration",
       "chain": {

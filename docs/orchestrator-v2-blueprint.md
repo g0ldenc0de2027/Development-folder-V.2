@@ -243,14 +243,14 @@
 
 | Задача | Название | Покрытые механизмы из §3 |
 |---|---|---|
-| [`T-276`](../tasks/T-276-arbiter-permits-outbox-and-budget-tx.md) | Transactional Permits, Budget Invariant, Outbox & Crash/Pilot Protocol | № 1, 2, 3, 28 |
-| [`T-277`](../tasks/T-277-windows-runtime-job-objects-and-pull-only-git.md) | Windows Process Runtime (`Job Objects`, `Named Pipes + PID`, Reparse/CWD Guard) & Pull-Only Git + Anti-MALFEX | № 4, 5, 6, 21, 28 |
-| [`T-278`](../tasks/T-278-acp-a2a-api-adapters-and-credential-broker.md) | 9-канальные адаптеры (`ACP`, `MCP v2`, `A2A`, `App-Server`, `Playwright-MCP`, `manifest.yaml`), Privacy Firewall & Credential Broker | № 7, 8, 9, 23, 27, 29 |
-| [`T-279`](../tasks/T-279-context-compiler-dag-scheduler-and-cr-engine.md) | `ctxpack.json`, `S2-AUTO` Ambiguity Breaker, `T-000` Freeze, Параллельный DAG, `Lead Write-Capable` & `CR-Engine / OpenSpec` | № 10, 11, 12, 24 |
-| [`T-280`](../tasks/T-280-sealed-test-vault-cross-review-and-bisecting-merge-train.md) | Sealed Test Vault (`tests/proposed/`), `L2 Syft/Trivy`, `L3 Playwright`, Cross-Vendor Review, `Reactions` & `Merge Train` | № 13, 14, 15, 24, 25, 29, 30 |
-| [`T-281`](../tasks/T-281-quota-guard-waste-monitor-watchdog-and-otel.md) | `Quota Guard v3` (`Seamless Relay`), `Online Waste Monitor`, Watchdog, `Empirical Bayes ETA`, Drift Alert & `OTel` | № 16, 17, 27, 31 |
-| [`T-282`](../tasks/T-282-control-center-exception-cockpit-and-swarm-board.md) | Exception-First 5-Second Cockpit, Live Swarm Board, Outbox `BUGS/IMPROVEMENTS` & SVG-аналитика в `DF Control Center` | № 18, 25 |
-| [`T-283`](../tasks/T-283-hard-isolation-b2-client-contour-and-orch-conformance.md) | Фаза B2 (`df_worker` / `docker sbx` WHP), 4-актная приёмка + `smoke-verify` артефакта и `ORCH-01..28` | № 19, 27, 30, 31 |
-| [`T-284`](../tasks/T-284-desktop-exe-installer-packaging.md) | Упаковка и подпись десктопного Windows `.exe` инсталлятора `DF Control Center + ARBITER` | № 20 |
-| [`T-286`](../tasks/T-286-polyglot-stack-profile-and-mise-worktree-caches.md) | Полиглот-фабрика `stack-profile.v1.json`, `mise.exe` и worktree-безопасные общие CAS-кэши для 9 стеков | № 22 |
-| [`T-287`](../tasks/T-287-skillrl-bitemporal-kb-and-freshness-radar.md) | Самоэволюция навыков (`SkillRL`, `SkillsBench` при `reuse >= 3`), би-темпоральная БЗ (`OptMem TREE/`) и `Freshness Radar` | № 26 |
+| [`T-276`](../tasks/archive/rollup-T-001-T-589.md) | Transactional Permits, Budget Invariant, Outbox & Crash/Pilot Protocol | № 1, 2, 3, 28 |
+| [`T-277`](../tasks/archive/rollup-T-001-T-589.md) | Windows Process Runtime (`Job Objects`, `Named Pipes + PID`, Reparse/CWD Guard) & Pull-Only Git + Anti-MALFEX | № 4, 5, 6, 21, 28 |
+| [`T-278`](../tasks/archive/rollup-T-001-T-589.md) | 9-канальные адаптеры (`ACP`, `MCP v2`, `A2A`, `App-Server`, `Playwright-MCP`, `manifest.yaml`), Privacy Firewall & Credential Broker | № 7, 8, 9, 23, 27, 29 |
+| [`T-279`](../tasks/archive/rollup-T-001-T-589.md) | `ctxpack.json`, `S2-AUTO` Ambiguity Breaker, `T-000` Freeze, Параллельный DAG, `Lead Write-Capable` & `CR-Engine / OpenSpec` | № 10, 11, 12, 24 |
+| [`T-280`](../tasks/archive/rollup-T-001-T-589.md) | Sealed Test Vault (`tests/proposed/`), `L2 Syft/Trivy`, `L3 Playwright`, Cross-Vendor Review, `Reactions` & `Merge Train` | № 13, 14, 15, 24, 25, 29, 30 |
+| [`T-281`](../tasks/archive/rollup-T-001-T-589.md) | `Quota Guard v3` (`Seamless Relay`), `Online Waste Monitor`, Watchdog, `Empirical Bayes ETA`, Drift Alert & `OTel` | № 16, 17, 27, 31 |
+| [`T-282`](../tasks/archive/rollup-T-001-T-589.md) | Exception-First 5-Second Cockpit, Live Swarm Board, Outbox `BUGS/IMPROVEMENTS` & SVG-аналитика в `DF Control Center` | № 18, 25 |
+| [`T-283`](../tasks/archive/rollup-T-001-T-589.md) | Фаза B2 (`df_worker` / `docker sbx` WHP), 4-актная приёмка + `smoke-verify` артефакта и `ORCH-01..28` | № 19, 27, 30, 31 |
+| [`T-284`](../tasks/archive/rollup-T-001-T-589.md) | Упаковка и подпись десктопного Windows `.exe` инсталлятора `DF Control Center + ARBITER` | № 20 |
+| [`T-286`](../tasks/archive/rollup-T-001-T-589.md) | Полиглот-фабрика `stack-profile.v1.json`, `mise.exe` и worktree-безопасные общие CAS-кэши для 9 стеков | № 22 |
+| [`T-287`](../tasks/archive/rollup-T-001-T-589.md) | Самоэволюция навыков (`SkillRL`, `SkillsBench` при `reuse >= 3`), би-темпоральная БЗ (`OptMem TREE/`) и `Freshness Radar` | № 26 |

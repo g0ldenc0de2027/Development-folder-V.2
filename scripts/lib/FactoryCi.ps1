@@ -258,7 +258,7 @@ function Invoke-DfCiProject {
         [hashtable]$ToolVersions=@{}, [switch]$IncludeWorkflow,
         [string]$ApplyDigest, [switch]$ShowContent, [ValidatePattern('\A[a-fA-F0-9]{64}\z')][string]$RecoverDigest
     )
-    $root = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $root = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
     if (![IO.Directory]::Exists($root)) { throw 'CI_DIRECTORY_REQUIRED' }
     if ($PSBoundParameters.ContainsKey('RecoverDigest')) {
         if ($PSBoundParameters.ContainsKey('ApplyDigest')) { throw 'CI_RECOVERY_EXCLUSIVE' }

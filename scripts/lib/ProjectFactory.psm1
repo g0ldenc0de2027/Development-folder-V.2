@@ -203,8 +203,8 @@ function New-DfProject {
     } else {
         $PSCmdlet.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
     }
-    $destFull = Assert-KbLocalPath -Path $resolvedDestination -MustExist $false
-    $targetDir = Assert-KbLocalPath -Path (Join-Path $destFull $Name) -MustExist $false
+    $destFull = Assert-KbLocalPath -Path $resolvedDestination -MustExist:$false
+    $targetDir = Assert-KbLocalPath -Path (Join-Path $destFull $Name) -MustExist:$false
     if (Test-Path -LiteralPath $targetDir) {
         $existing = @(Get-ChildItem -LiteralPath $targetDir -Force)
         if ($existing.Count -gt 0) { throw 'FACTORY_TARGET_NOT_EMPTY' }
@@ -1258,7 +1258,7 @@ public static class HealthServiceTests
         $operationError = $null
         try {
             foreach ($rel in $files.Keys) {
-                $outPath = Assert-KbLocalPath -Path (Join-Path $stagingDir $rel) -MustExist $false
+                $outPath = Assert-KbLocalPath -Path (Join-Path $stagingDir $rel) -MustExist:$false
                 $pDir = Split-Path -Parent $outPath
                 if (-not [IO.Directory]::Exists($pDir)) { [void][IO.Directory]::CreateDirectory($pDir) }
                 $normalized = ($files[$rel] -replace "`r`n", "`n").TrimEnd() + "`n"

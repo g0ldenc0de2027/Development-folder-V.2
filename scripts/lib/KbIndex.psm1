@@ -327,7 +327,7 @@ function Test-KbIndexCorpus {
 
     $corpus = Read-KbCatalogNormalized -Root $ProjectRoot -CatalogBytes $CatalogBytes
     $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $recordsDir = Assert-KbLocalPath -Path (Join-Path $corpus.projectRoot 'knowledge/records') -MustExist $true
+    $recordsDir = Assert-KbLocalPath -Path (Join-Path $corpus.projectRoot 'knowledge/records') -MustExist:$true
     foreach ($record in $corpus.records) {
         if (-not $paths.Add($record.relPath)) { throw 'KB2_RECORD_PATH' }
         Assert-KbNoSecret ($record.title + "`n" + $record.bodyMarkdown + "`n" + ($record.sources -join "`n"))
@@ -361,7 +361,7 @@ function Acquire-KbIndexLock {
         [int]$TimeoutMs = 10000
     )
 
-    $lockPath = Assert-KbLocalPath -Path "$TargetPath.lock" -MustExist $false
+    $lockPath = Assert-KbLocalPath -Path "$TargetPath.lock" -MustExist:$false
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($true) {
         try {
@@ -392,9 +392,9 @@ function Write-KbIndex {
     if ([string]::IsNullOrWhiteSpace($IndexPath)) {
         $IndexPath = Join-Path $corpus.projectRoot '.index/kb.sqlite'
     }
-    $targetPath = Assert-KbLocalPath -Path $IndexPath -MustExist $false
+    $targetPath = Assert-KbLocalPath -Path $IndexPath -MustExist:$false
     $parentDir = Split-Path -Parent $targetPath
-    $null = Assert-KbLocalPath -Path $parentDir -MustExist $false
+    $null = Assert-KbLocalPath -Path $parentDir -MustExist:$false
     if (-not [IO.Directory]::Exists($parentDir)) {
         [void][IO.Directory]::CreateDirectory($parentDir)
     }
@@ -743,10 +743,10 @@ function Ensure-FreshKbIndex {
         [Parameter(Mandatory)][string]$ProjectRoot,
         [string]$IndexPath
     )
-    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
     $catalogPath = Resolve-KbRelFile -Root $fullRoot -RelativePath 'knowledge/catalog.json'
     $effectiveIndexPath = if ([string]::IsNullOrWhiteSpace($IndexPath)) { Join-Path $fullRoot '.index/kb.sqlite' } else { $IndexPath }
-    $targetPath = Assert-KbLocalPath -Path $effectiveIndexPath -MustExist $false
+    $targetPath = Assert-KbLocalPath -Path $effectiveIndexPath -MustExist:$false
     $normRootKey = $fullRoot.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar).ToUpperInvariant()
     $cacheKey = "$normRootKey|$($targetPath.ToUpperInvariant())"
 
@@ -859,7 +859,7 @@ function Get-CallerSqlParams {
         [Parameter(Mandatory)]$Corpus,
         [string]$CallerProjectId,
         [string]$CallerRole,
-        [bool]$AllowRestricted,
+        [switch]$AllowRestricted,
         [string]$AsOf
     )
     $effProject = if ([string]::IsNullOrWhiteSpace($CallerProjectId)) { $Corpus.projectId } else { $CallerProjectId }
@@ -956,7 +956,7 @@ function Get-KbGraphWalk {
 
     if ([string]::IsNullOrWhiteSpace($EntityId)) { throw 'KB2_ENTITY_ID_REQUIRED' }
     $ensured = Ensure-FreshKbIndex -ProjectRoot $ProjectRoot -IndexPath $IndexPath
-    $params = Get-CallerSqlParams -Corpus $ensured.corpus -CallerProjectId $CallerProjectId -CallerRole $CallerRole -AllowRestricted ([bool]$AllowRestricted) -AsOf $AsOf
+    $params = Get-CallerSqlParams -Corpus $ensured.corpus -CallerProjectId $CallerProjectId -CallerRole $CallerRole -AllowRestricted:([bool]$AllowRestricted) -AsOf $AsOf
     $params['start_entity_id'] = $EntityId
     $params['max_depth'] = $MaxDepth
     $params['max_graph_rows'] = [math]::Max(($MaxPaths * 4) + 1, 200)
@@ -1042,7 +1042,7 @@ function Search-KbIndex {
 
     $ftsQuery = Format-FtsMatchExpression -Query $Query
     $ensured = Ensure-FreshKbIndex -ProjectRoot $ProjectRoot -IndexPath $IndexPath
-    $params = Get-CallerSqlParams -Corpus $ensured.corpus -CallerProjectId $CallerProjectId -CallerRole $CallerRole -AllowRestricted ([bool]$AllowRestricted) -AsOf $AsOf
+    $params = Get-CallerSqlParams -Corpus $ensured.corpus -CallerProjectId $CallerProjectId -CallerRole $CallerRole -AllowRestricted:([bool]$AllowRestricted) -AsOf $AsOf
     if ($null -eq $ftsQuery) {
         $emptyResp = [pscustomobject][ordered]@{
             collectionId  = $ensured.corpus.collectionId

@@ -17,13 +17,13 @@ function Import-DfTemplateFeedbackBundle {
         [switch]$DryRun
     )
 
-    $tplFull = Assert-TfLocalPath -Path $TemplateRoot -MustExist $true
-    $zipFull = Assert-TfLocalPath -Path $BundlePath -MustExist $true
+    $tplFull = Assert-TfLocalPath -Path $TemplateRoot -MustExist:$true
+    $zipFull = Assert-TfLocalPath -Path $BundlePath -MustExist:$true
     $sidecarPath = "$zipFull.sha256.json"
     if (-not [IO.File]::Exists($sidecarPath)) {
         throw 'TEMPLATE_BUNDLE_SIDECAR_MISSING'
     }
-    $checkedSidecar = Assert-TfLocalPath -Path $sidecarPath -MustExist $true
+    $checkedSidecar = Assert-TfLocalPath -Path $sidecarPath -MustExist:$true
     $sidecarObj = ([IO.File]::ReadAllText($checkedSidecar, $script:TfUtf8NoBom)) | ConvertFrom-Json -AsHashtable
     $zipRawBytes = [IO.File]::ReadAllBytes($zipFull)
     $actualZipSha = Get-TfSha256Hex -Bytes $zipRawBytes
@@ -391,7 +391,7 @@ function Get-DfTemplateDoctorSummary {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$ProjectRoot)
 
-    $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist $true
+    $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist:$true
     $origin = Read-TfOriginManifest -ProjectRoot $projFull
     if ($null -ne $origin) {
         $drift = Get-DfTemplateDrift -ProjectRoot $projFull

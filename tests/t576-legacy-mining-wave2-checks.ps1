@@ -156,6 +156,17 @@ try {
         $baselineFile = Join-Path $sandbox 'watch-baseline.json'
         [IO.File]::WriteAllText($baselineFile, $greenRaw + "`n", $utf8)
 
+        # Hash approval does not mean that a scan ran. Non-dry-run must keep the project in attention.
+        $unscannedRaw = (& $watchScript -Root $watchRoot -Json) -join "`n"
+        $unscannedRc = $LASTEXITCODE
+        $unscannedData = $unscannedRaw | ConvertFrom-Json
+        Assert-True (
+            $unscannedRc -eq 1 -and
+            $unscannedData.projects[0].state -ceq 'unchecked_hash_only' -and
+            [int]$unscannedData.unscannedCount -eq 1 -and
+            [int]$unscannedData.attentionCount -eq 1
+        ) 'approved hash without executed scan remains unchecked and requires attention'
+
         # Modify quality.json -> config_drifted + baseline drift!
         [IO.File]::WriteAllText($cfgFile, '{"schema":1,"gate":"tampered"}' + "`n", $utf8)
         $ErrorActionPreference = 'Continue'

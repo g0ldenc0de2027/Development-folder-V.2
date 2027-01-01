@@ -1,7 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, closeSync, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -13,8 +12,10 @@ import {
 import { createDesktopWorkspaceRuntime } from './workspace-runtime.mjs';
 import { createDesktopFullEngineRuntime } from './full-engine-runtime.mjs';
 import {
+  openReadOnlySqliteSafe,
   readDesktopCommercialIdeasFromDisk as readIdeasLite,
   readDesktopJournalFromDisk as readJournalLite,
+  sqliteTableExists,
 } from './lite-readers.mjs';
 import { applyDesktopNonceCsp, openDesktopWorkspaceFile, resolveDesktopTokenWatchBundle } from './desktop-extras.mjs';
 
@@ -144,6 +145,19 @@ function readBoundedJsonSync(filePath, maxBytes = MAX_JSON_CONFIG_BYTES) {
   return JSON.parse(readFileSync(canonical, 'utf8').replace(/^\uFEFF/, ''));
 }
 
+function deepFreeze(value, seen = new WeakSet()) {
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return value;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) deepFreeze(value[i], seen);
+  } else {
+    const keys = Object.keys(value);
+    for (let i = 0; i < keys.length; i += 1) deepFreeze(value[keys[i]], seen);
+  }
+  return Object.freeze(value);
+}
+
 function readCachedCatalogJsonSync(catalogPath) {
   const canonical = validateSafeLocalFile(catalogPath);
   if (!canonical) return null;
@@ -153,16 +167,16 @@ function readCachedCatalogJsonSync(catalogPath) {
   if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs && cached.ctimeMs === st.ctimeMs) {
     desktopCatalogCache.delete(canonical);
     desktopCatalogCache.set(canonical, cached);
-    return structuredClone(cached.data);
+    return cached.data;
   }
-  const data = JSON.parse(readFileSync(canonical, 'utf8').replace(/^\uFEFF/, ''));
+  const data = deepFreeze(JSON.parse(readFileSync(canonical, 'utf8').replace(/^\uFEFF/, '')));
   if (desktopCatalogCache.has(canonical)) desktopCatalogCache.delete(canonical);
   else if (desktopCatalogCache.size >= MAX_CACHED_CATALOGS) {
     const oldest = desktopCatalogCache.keys().next().value;
     if (oldest !== undefined) desktopCatalogCache.delete(oldest);
   }
   desktopCatalogCache.set(canonical, { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, data });
-  return structuredClone(data);
+  return data;
 }
 
 const SESSION_COOKIE_NAME = 'df_desktop_sid';
@@ -176,23 +190,22 @@ function readArbiterDetailsFromDisk(dataRoot, arbiterDbPath = '', v2Root = '') {
   let lastFailure = null;
   for (const dbFile of candidates) {
     if (!dbFile) continue;
-    let safeDb = '';
-    try {
-      if (!existsSync(dbFile)) continue;
-      safeDb = validateSafeLocalFile(dbFile);
-    } catch {
-      lastFailure = { status: 'unsafe_path_blocked', dbPresent: false, activeRuns: 0, tasks: 0, waves: 0, eventsCount: 0, telemetryModels: 0, taskRows: [], runRows: [], activeRunRows: [], projects: [] };
+    const opened = openReadOnlySqliteSafe(dbFile, validateSafeLocalFile);
+    if (!opened.ok) {
+      if (opened.reason === 'unsafe_path_blocked') {
+        lastFailure = { status: 'unsafe_path_blocked', dbPresent: false, activeRuns: 0, tasks: 0, waves: 0, eventsCount: 0, telemetryModels: 0, taskRows: [], runRows: [], activeRunRows: [], projects: [] };
+      } else if (opened.reason === 'read_error') {
+        lastFailure = { status: 'unreadable_or_stub', dbPresent: true, activeRuns: 0, tasks: 0, waves: 0, eventsCount: 0, telemetryModels: 0, taskRows: [], runRows: [], activeRunRows: [], projects: [] };
+      }
       continue;
     }
-    if (!safeDb) continue;
-    let db = null;
+    const db = opened.db;
     try {
-      db = new DatabaseSync(safeDb, { readOnly: true });
-      const hasTasks = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'").get());
-      const hasRuns = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").get());
-      const hasWaves = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='waves'").get());
-      const hasEvents = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").get());
-      const hasTelemetry = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_telemetry_stats'").get());
+      const hasTasks = sqliteTableExists(db, 'tasks');
+      const hasRuns = sqliteTableExists(db, 'runs');
+      const hasWaves = sqliteTableExists(db, 'waves');
+      const hasEvents = sqliteTableExists(db, 'events');
+      const hasTelemetry = sqliteTableExists(db, 'model_telemetry_stats');
       if (!hasTasks && !hasRuns && !hasWaves) {
         lastFailure = { status: 'uninitialized_schema', dbPresent: true, activeRuns: 0, tasks: 0, waves: 0, eventsCount: 0, telemetryModels: 0, taskRows: [], runRows: [], activeRunRows: [], projects: [] };
         continue;

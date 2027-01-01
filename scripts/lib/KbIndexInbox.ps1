@@ -11,9 +11,9 @@ function Get-KbInboxItems {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$ProjectRoot)
 
-    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
     $inboxPath = Join-Path $fullRoot 'data/knowledge/inbox'
-    $inboxDir = Assert-KbLocalPath -Path $inboxPath -MustExist $false
+    $inboxDir = Assert-KbLocalPath -Path $inboxPath -MustExist:$false
     if (-not [IO.Directory]::Exists($inboxDir)) {
         return [pscustomobject][ordered]@{
             status              = 'ok'
@@ -73,7 +73,7 @@ function Get-KbInboxItems {
     $rejectedCount = 0
     $rejectedDir = Join-Path $inboxDir 'rejected'
     if ([IO.Directory]::Exists($rejectedDir)) {
-        $null = Assert-KbLocalPath -Path $rejectedDir -MustExist $true
+        $null = Assert-KbLocalPath -Path $rejectedDir -MustExist:$true
         $rejectedCount = @(
             Get-ChildItem -LiteralPath $rejectedDir -Filter '*.json' -File -Force |
                 Where-Object { -not $_.Name.EndsWith('.rejected.json', [StringComparison]::OrdinalIgnoreCase) }
@@ -98,7 +98,7 @@ function Get-KbInboxItem {
     )
 
     Assert-KbInboxDraftId -DraftId $DraftId
-    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
     $relFile = "data/knowledge/inbox/$DraftId.json"
     $abs = Resolve-KbRelFile -Root $fullRoot -RelativePath $relFile
     $bytes = [IO.File]::ReadAllBytes($abs)
@@ -126,7 +126,7 @@ function Test-KbInboxItem {
     )
 
     Assert-KbInboxDraftId -DraftId $DraftId
-    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
     $corpus = Read-KbCatalogNormalized -Root $fullRoot
     $errors = [Collections.Generic.List[string]]::new()
     $sha = $null
@@ -206,18 +206,18 @@ function Invoke-KbInboxReject {
     }
     Assert-KbNoSecret $Reason
 
-    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
     $relFile = "data/knowledge/inbox/$DraftId.json"
     $srcPath = Resolve-KbRelFile -Root $fullRoot -RelativePath $relFile
     $srcBytes = [IO.File]::ReadAllBytes($srcPath)
     $srcSha = Get-BytesSha256 $srcBytes
 
     $rejectedDirPath = Join-Path $fullRoot 'data/knowledge/inbox/rejected'
-    $rejectedDir = Assert-KbLocalPath -Path $rejectedDirPath -MustExist $false
+    $rejectedDir = Assert-KbLocalPath -Path $rejectedDirPath -MustExist:$false
     if (-not [IO.Directory]::Exists($rejectedDir)) {
         [void][IO.Directory]::CreateDirectory($rejectedDir)
     }
-    $null = Assert-KbLocalPath -Path $rejectedDir -MustExist $true
+    $null = Assert-KbLocalPath -Path $rejectedDir -MustExist:$true
 
     $destJson = Join-Path $rejectedDir "$DraftId.json"
     $destAudit = Join-Path $rejectedDir "$DraftId.rejected.json"
@@ -392,9 +392,9 @@ function Get-KbProjectRadar {
         [string]$IndexPath
     )
 
-    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
     if (-not [string]::IsNullOrWhiteSpace($IndexPath)) {
-        $null = Assert-KbLocalPath -Path $IndexPath -MustExist $false
+        $null = Assert-KbLocalPath -Path $IndexPath -MustExist:$false
     }
     $nowDto = if ([string]::IsNullOrWhiteSpace($AsOf)) {
         [DateTimeOffset]::UtcNow
@@ -596,7 +596,7 @@ function Get-KbContextualBrief {
         throw 'KB2_BRIEF_QUERY_OR_ENTITY_REQUIRED'
     }
 
-    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
     $asOfDto = if ([string]::IsNullOrWhiteSpace($AsOf)) {
         [DateTimeOffset]::UtcNow
     } else {

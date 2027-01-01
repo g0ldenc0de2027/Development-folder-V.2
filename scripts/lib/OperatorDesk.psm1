@@ -149,7 +149,7 @@ function Add-DfDeskRosterAgent {
         [Parameter(Mandatory)][string]$DisplayName,
         [Parameter(Mandatory)][string]$VendorFamily,
         [string]$Transport = 'CLI',
-        [bool]$EnabledGlobal = $true,
+        [switch]$EnabledGlobal = $true,
         [string[]]$Capabilities = @('read', 'spec', 'audit', 'review'),
         [string[]]$AllowedDataClasses = @('portfolio-general', 'internal'),
         [string]$DefaultRoleLens = 'developer',
@@ -171,7 +171,7 @@ function Add-DfDeskRosterAgent {
             agent_id             = $AgentId
             display_name         = $DisplayName
             vendor_family        = $VendorFamily
-            enabled_global       = $EnabledGlobal
+            enabled_global       = [bool]$EnabledGlobal
             transport            = $Transport
             capabilities         = @($Capabilities)
             allowed_data_classes = @($AllowedDataClasses)

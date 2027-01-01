@@ -15,7 +15,7 @@ function Build-KbMentalModel {
     )
 
     $ensured = Ensure-FreshKbIndex -ProjectRoot $ProjectRoot -IndexPath $IndexPath
-    $params = Get-CallerSqlParams -Corpus $ensured.corpus -CallerProjectId $CallerProjectId -CallerRole $CallerRole -AllowRestricted ([bool]$AllowRestricted) -AsOf $AsOf
+    $params = Get-CallerSqlParams -Corpus $ensured.corpus -CallerProjectId $CallerProjectId -CallerRole $CallerRole -AllowRestricted:([bool]$AllowRestricted) -AsOf $AsOf
 
     $recSql = @"
 SELECT r.id, r.kind, r.title, r.content_sha256, r.recorded_at
@@ -143,13 +143,13 @@ function Invoke-KbAcceptDraft {
         [string]$CallerRole = ''
     )
 
-    if (Test-KbCronContext -RetainCron ([bool]$RetainCron) -CallerRole $CallerRole) { throw 'KB_RETAIN_CRON_FORBIDDEN' }
+    if (Test-KbCronContext -RetainCron:([bool]$RetainCron) -CallerRole $CallerRole) { throw 'KB_RETAIN_CRON_FORBIDDEN' }
 
     if ($DraftId -cnotmatch '\A[a-zA-Z0-9-]{3,64}\z') { throw 'KB2_INVALID_DRAFT_ID' }
     if ($RecordId -cnotmatch '\A[a-z][a-z0-9-]{2,63}\z') { throw 'KB2_RECORD_ID' }
 
-    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
-    $dataKbDir = Assert-KbLocalPath -Path (Join-Path $fullRoot 'data/knowledge') -MustExist $false
+    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
+    $dataKbDir = Assert-KbLocalPath -Path (Join-Path $fullRoot 'data/knowledge') -MustExist:$false
     if (-not [IO.Directory]::Exists($dataKbDir)) { [void][IO.Directory]::CreateDirectory($dataKbDir) }
     $lockPath = Join-Path $dataKbDir '.kb-write.lock'
     $lockStream = $null
@@ -254,7 +254,7 @@ function Invoke-KbAcceptDraft {
         }
 
         $relRecordPath = "knowledge/records/$RecordId.md"
-        $absRecordPath = Assert-KbLocalPath -Path (Join-Path $fullRoot $relRecordPath) -MustExist $false
+        $absRecordPath = Assert-KbLocalPath -Path (Join-Path $fullRoot $relRecordPath) -MustExist:$false
         if ([IO.File]::Exists($absRecordPath)) { throw 'KB2_RECORD_FILE_ALREADY_EXISTS' }
         $recDir = Split-Path -Parent $absRecordPath
         if (-not [IO.Directory]::Exists($recDir)) { [void][IO.Directory]::CreateDirectory($recDir) }
@@ -450,7 +450,7 @@ function Invoke-KbCaptureDraft {
         [string]$CallerRole = ''
     )
 
-    if (Test-KbCronContext -RetainCron ([bool]$RetainCron) -CallerRole $CallerRole -Runtime $Runtime) {
+    if (Test-KbCronContext -RetainCron:([bool]$RetainCron) -CallerRole $CallerRole -Runtime $Runtime) {
         throw 'KB_RETAIN_CRON_FORBIDDEN'
     }
 
@@ -491,11 +491,11 @@ function Invoke-KbCaptureDraft {
     $bytes = $script:Kb2Utf8.GetBytes($serialized)
     if ($bytes.Length -gt 131072) { throw 'KB2_CAPTURE_TOO_LARGE' }
 
-    $inboxDir = Assert-KbLocalPath -Path (Join-Path $corpus.projectRoot 'data/knowledge/inbox') -MustExist $false
+    $inboxDir = Assert-KbLocalPath -Path (Join-Path $corpus.projectRoot 'data/knowledge/inbox') -MustExist:$false
     if (-not [IO.Directory]::Exists($inboxDir)) {
         [void][IO.Directory]::CreateDirectory($inboxDir)
     }
-    $null = Assert-KbLocalPath -Path $inboxDir -MustExist $true
+    $null = Assert-KbLocalPath -Path $inboxDir -MustExist:$true
     $stage = Join-Path $inboxDir ($captureId + '.part')
     $ready = Join-Path $inboxDir ($captureId + '.json')
     $stream = [IO.File]::Open($stage, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
@@ -533,7 +533,7 @@ function Resolve-KbSharedRoot {
     $validateShared = {
         param([string]$Candidate, [string]$ExpectedProjectId = '')
         try {
-            $full = Assert-KbLocalPath -Path $Candidate -MustExist $true
+            $full = Assert-KbLocalPath -Path $Candidate -MustExist:$true
             if (-not [IO.Directory]::Exists($full)) { throw 'KB_SHARED_UNAVAILABLE' }
             $null = Resolve-KbRelFile -Root $full -RelativePath 'knowledge/catalog.json'
             $vaultPath = Join-Path $full '.kb-vault.json'
@@ -560,7 +560,7 @@ function Resolve-KbSharedRoot {
             throw 'KB_SHARED_UNAVAILABLE'
         }
         try {
-            $safeRootsFile = Assert-KbLocalPath -Path $rootsFile -MustExist $true
+            $safeRootsFile = Assert-KbLocalPath -Path $rootsFile -MustExist:$true
             if ((Get-Item -LiteralPath $safeRootsFile).Length -gt 2097152) { throw 'KB_SHARED_UNAVAILABLE' }
             $rootsObj = $script:Kb2Utf8.GetString([IO.File]::ReadAllBytes($safeRootsFile)).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable -DateKind String
             if ($rootsObj -is [Collections.IDictionary] -and $rootsObj.Contains('kbRoot') -and $rootsObj['kbRoot'] -is [string] -and -not [string]::IsNullOrWhiteSpace([string]$rootsObj['kbRoot'])) {
@@ -580,7 +580,7 @@ function Resolve-KbSharedRoot {
         return (& $validateShared $envPath '')
     }
 
-    $fullProj = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $fullProj = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
     $searchDirs = [Collections.Generic.List[string]]::new()
     $searchDirs.Add($fullProj)
     $parent1 = Split-Path -Parent $fullProj
@@ -592,7 +592,7 @@ function Resolve-KbSharedRoot {
     foreach ($dir in $searchDirs) {
         $markerPath = Join-Path $dir '.etalon.json'
         if (-not (Test-Path -LiteralPath $markerPath)) { continue }
-        $safeMarker = Assert-KbLocalPath -Path $markerPath -MustExist $true
+        $safeMarker = Assert-KbLocalPath -Path $markerPath -MustExist:$true
         try {
             $markerObj = $script:Kb2Utf8.GetString([IO.File]::ReadAllBytes($safeMarker)).TrimStart([char]0xFEFF) | ConvertFrom-Json -AsHashtable -DateKind String
         } catch {
@@ -616,7 +616,7 @@ function Assert-KbSharedRequired {
     param([Parameter(Mandatory)][string]$ProjectRoot, [string]$SharedRoot = '')
     if (-not [string]::IsNullOrWhiteSpace($SharedRoot)) {
         try {
-            $full = Assert-KbLocalPath -Path $SharedRoot -MustExist $true
+            $full = Assert-KbLocalPath -Path $SharedRoot -MustExist:$true
             if (-not [IO.Directory]::Exists($full)) { throw 'KB_SHARED_REQUIRED_UNAVAILABLE' }
             $null = Resolve-KbRelFile -Root $full -RelativePath 'knowledge/catalog.json'
             return $full
@@ -655,7 +655,7 @@ function Search-KbFederated {
         [string]$IndexPath
     )
 
-    $fullLocalRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $fullLocalRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
     $localArgs = @{
         ProjectRoot    = $fullLocalRoot
         Query          = $Query
@@ -710,7 +710,7 @@ function Search-KbFederated {
     if ($wantShared) {
         if (-not [string]::IsNullOrWhiteSpace($SharedRoot)) {
             try {
-                $resolvedShared = Assert-KbLocalPath -Path $SharedRoot -MustExist $true
+                $resolvedShared = Assert-KbLocalPath -Path $SharedRoot -MustExist:$true
                 if (-not [IO.Directory]::Exists($resolvedShared)) { throw 'KB_SHARED_UNAVAILABLE' }
                 $null = Resolve-KbRelFile -Root $resolvedShared -RelativePath 'knowledge/catalog.json'
             } catch {
@@ -726,7 +726,7 @@ function Search-KbFederated {
         if (-not $resolvedShared.Equals($fullLocalRoot, [StringComparison]::OrdinalIgnoreCase)) {
             $sharedCorpus = Read-KbCatalogNormalized -Root $resolvedShared
             $sharedProjectId = $sharedCorpus.projectId
-            $sharedIndexDir = if ($IndexPath) { Split-Path -Parent (Assert-KbLocalPath -Path $IndexPath -MustExist $false) } else { Join-Path $fullLocalRoot '.index' }
+            $sharedIndexDir = if ($IndexPath) { Split-Path -Parent (Assert-KbLocalPath -Path $IndexPath -MustExist:$false) } else { Join-Path $fullLocalRoot '.index' }
             $sharedIndexPath = Join-Path $sharedIndexDir ("shared-{0}.sqlite" -f $sharedCorpus.projectId)
 
             $effectiveCallerProject = if ($sharedCorpus.schemaVersion -eq 1 -or -not $sharedCorpus.hasExplicitRecordAcl) {
@@ -959,9 +959,9 @@ function Invoke-KbPromoteProposal {
         [string]$CallerProjectId = ''
     )
 
-    if (Test-KbCronContext -RetainCron ([bool]$RetainCron) -CallerRole $CallerRole) { throw 'KB_RETAIN_CRON_FORBIDDEN' }
+    if (Test-KbCronContext -RetainCron:([bool]$RetainCron) -CallerRole $CallerRole) { throw 'KB_RETAIN_CRON_FORBIDDEN' }
 
-    $fullLocalRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $fullLocalRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
     $localCorpus = Read-KbCatalogNormalized -Root $fullLocalRoot
     $record = @($localCorpus.records | Where-Object { $_.id -ceq $RecordId }) | Select-Object -First 1
     if ($null -eq $record -or $record.status -cne 'accepted') {
@@ -1003,7 +1003,7 @@ function Invoke-KbPromoteProposal {
     $resolvedShared = $null
     if (-not [string]::IsNullOrWhiteSpace($SharedRoot)) {
         try {
-            $resolvedShared = Assert-KbLocalPath -Path $SharedRoot -MustExist $true
+            $resolvedShared = Assert-KbLocalPath -Path $SharedRoot -MustExist:$true
             if (-not [IO.Directory]::Exists($resolvedShared)) { throw 'KB_SHARED_UNAVAILABLE' }
             $null = Resolve-KbRelFile -Root $resolvedShared -RelativePath 'knowledge/catalog.json'
         } catch {
@@ -1018,7 +1018,7 @@ function Invoke-KbPromoteProposal {
         }
     }
 
-    $inboxDir = Assert-KbLocalPath -Path (Join-Path $resolvedShared 'data/knowledge/inbox') -MustExist $false
+    $inboxDir = Assert-KbLocalPath -Path (Join-Path $resolvedShared 'data/knowledge/inbox') -MustExist:$false
     $stamp = [DateTimeOffset]::UtcNow.ToString('yyyyMMddTHHmmssZ', [Globalization.CultureInfo]::InvariantCulture)
     $nonce = ([guid]::NewGuid().ToString('N')).Substring(0, 8)
     $rawRecSlug = ($record.id -replace '[^a-zA-Z0-9_-]', '-')
@@ -1031,7 +1031,7 @@ function Invoke-KbPromoteProposal {
     }
     $proposalId = "promote-$rawRecSlug$suffix"
     $relFile = "data/knowledge/inbox/$proposalId.json"
-    $ready = Assert-KbLocalPath -Path (Join-Path $inboxDir "$proposalId.json") -MustExist $false
+    $ready = Assert-KbLocalPath -Path (Join-Path $inboxDir "$proposalId.json") -MustExist:$false
 
     $proposal = [ordered]@{
         schemaVersion       = 2
@@ -1056,7 +1056,7 @@ function Invoke-KbPromoteProposal {
 
     if (-not $DryRun) {
         [void][IO.Directory]::CreateDirectory($inboxDir)
-        $null = Assert-KbLocalPath -Path $inboxDir -MustExist $true
+        $null = Assert-KbLocalPath -Path $inboxDir -MustExist:$true
         $stage = "$ready.part"
         $json = (($proposal | ConvertTo-Json -Depth 10) -replace "`r`n", "`n") + "`n"
         $bytes = $script:Kb2Utf8.GetBytes($json)

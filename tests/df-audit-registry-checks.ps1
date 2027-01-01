@@ -6,6 +6,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $verifier = Join-Path $repoRoot 'scripts/verify-audit-registry.ps1'
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
+Import-Module (Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1') -Force
 
 function Assert-That([bool]$Condition, [string]$Name) {
     if (-not $Condition) { throw "FAIL: $Name" }
@@ -22,6 +23,16 @@ Assert-That (
     [int]$liveObj.defectsCount -ge 30 -and
     [int]$liveObj.errorCount -eq 0
 ) "Live audit-registry.json passes ($($liveObj.taxonomyCount) classes, $($liveObj.defectsCount) defects)"
+
+$originalGitDir = [Environment]::GetEnvironmentVariable('GIT_DIR', 'Process')
+try {
+    [Environment]::SetEnvironmentVariable('GIT_DIR', $repoRoot, 'Process')
+    $isolatedRaw = @(& $verifier -RepoRoot $repoRoot -Json)
+    $isolatedObj = ($isolatedRaw -join "`n") | ConvertFrom-Json -Depth 10
+    Assert-That ($isolatedObj.status -ceq 'pass' -and [int]$isolatedObj.errorCount -eq 0) 'Standalone verifier ignores inherited GIT_DIR redirection'
+} finally {
+    [Environment]::SetEnvironmentVariable('GIT_DIR', $originalGitDir, 'Process')
+}
 
 # 2. CODEOWNERS protects critical guard/CI/registry/auth files
 $codeowners = [IO.File]::ReadAllText((Join-Path $repoRoot '.github/CODEOWNERS'), $utf8)
@@ -59,7 +70,20 @@ try {
     Test-Mutated 'glob-tier1-bypass' { param($r) $r.riskMap.tier1Allowlist = @($r.riskMap.tier1Allowlist) + '**/*.ps1' } 'UNSAFE_TIER1_PATTERN'
     Test-Mutated 'proof-without-test' { param($r) $r.defects[0].regressionProof = 'fixture'; $r.defects[0].regressionTestId = $null } 'MISSING_REQUIRED_TEST_FOR_PROOF'
     Test-Mutated 'fake-test-readme' { param($r) $r.defects[0].regressionProof = 'fixture'; $r.defects[0].regressionTestId = 'README.md' } 'INVALID_TEST_PATH'
+    Test-Mutated 'preflight-missing' { param($r) $r.PSObject.Properties.Remove('preflight') } 'PREFLIGHT_MISSING_OR_INVALID'
     Test-Mutated 'merge-group-drift' { param($r) $r.preflight.mergeGroupTriggerPresentInMain = $false } 'PREFLIGHT_MERGE_GROUP_DRIFT'
+    Test-Mutated 'repo-commits-missing' { param($r) $r.preflight.PSObject.Properties.Remove('repoCommits') } 'PREFLIGHT_REPO_COMMITS_REQUIRED'
+    Test-Mutated 'repo-commits-null' { param($r) $r.preflight.repoCommits = $null } 'PREFLIGHT_REPO_COMMITS_REQUIRED'
+    Test-Mutated 'repo-commits-string' { param($r) $r.preflight.repoCommits = '490' } 'PREFLIGHT_REPO_COMMITS_INVALID_TYPE'
+    Test-Mutated 'repo-commits-negative' { param($r) $r.preflight.repoCommits = -1 } 'PREFLIGHT_REPO_COMMITS_INVALID_VALUE'
+    $shallowResult = Invoke-CleanGit -RepositoryRoot $repoRoot -Arguments @('rev-parse', '--is-shallow-repository')
+    $isShallow = ([string]$shallowResult.StdOut).Trim()
+    if ($shallowResult.ExitCode -ne 0) { throw 'Could not determine whether the audit-registry test checkout is shallow' }
+    if ($isShallow -ceq 'true') {
+        Write-Host 'SKIP: repo-commits drift is intentionally not evaluated in a shallow checkout'
+    } else {
+        Test-Mutated 'repo-commits-drift' { param($r) $r.preflight.repoCommits = 10 } 'PREFLIGHT_REPO_COMMITS_DRIFT'
+    }
     Test-Mutated 'ratchet-exceeded' {
         param($r)
         $r.exceptionsRatchetCap = 0

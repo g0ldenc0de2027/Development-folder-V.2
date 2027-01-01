@@ -60,7 +60,7 @@ $script:WorkflowHelperNames = [System.Collections.Generic.HashSet[string]]::new(
 function Assert-WorkflowLocalPath {
     param(
         [Parameter(Mandatory)][string]$Path,
-        [bool]$MustExist = $false
+        [switch]$MustExist
     )
 
     if ([string]::IsNullOrWhiteSpace($Path) -or $Path -match '^[\\/]{2}' -or $Path -match '^\\\\\?\\') {
@@ -108,7 +108,7 @@ function Resolve-WorkflowScopedPath {
         throw 'WORKFLOW_PATH_OUTSIDE_ROOT'
     }
 
-    $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist $true
+    $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist:$true
     $combined = [IO.Path]::GetFullPath($cleanRel, $rootFull)
     $rootNorm = $rootFull.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
     $candDirCheck = $combined.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
@@ -116,7 +116,7 @@ function Resolve-WorkflowScopedPath {
         throw 'WORKFLOW_PATH_OUTSIDE_ROOT'
     }
 
-    $null = Assert-WorkflowLocalPath -Path $combined -MustExist $false
+    $null = Assert-WorkflowLocalPath -Path $combined -MustExist:$false
     $relOut = [IO.Path]::GetRelativePath($rootFull, $combined).Replace('\', '/')
     return [pscustomobject]@{
         RootFull = $rootFull
@@ -157,7 +157,7 @@ function Get-DfProcessCatalog {
         [Parameter(Mandatory)][string]$ProjectRoot
     )
 
-    $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist $true
+    $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist:$true
     $localCfg = Join-Path $rootFull 'config/process-workflows.json'
     $fallbackCfg = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'config/process-workflows.json'
     $cfgPath = if ([IO.File]::Exists($localCfg)) { $localCfg } elseif ([IO.File]::Exists($fallbackCfg)) { $fallbackCfg } else { throw 'WORKFLOW_CATALOG_MISSING' }
@@ -205,7 +205,7 @@ function Get-DfReviewIndependenceScore {
         [AllowEmptyString()][string]$ReviewerPrincipal = '',
         [AllowEmptyString()][string]$AuthorBinary = '',
         [AllowEmptyString()][string]$ReviewerBinary = '',
-        [bool]$ContextIsolated = $true,
+        [switch]$ContextIsolated = $true,
         [AllowEmptyString()][string]$AuthorLineage = '',
         [AllowEmptyString()][string]$ReviewerLineage = '',
         [ValidateSet('Lite', 'Standard', 'Full')][string]$RiskProfile = 'Standard'
@@ -348,7 +348,7 @@ function Get-DfTaskPacket {
         throw 'WORKFLOW_INVALID_TASK_ID'
     }
 
-    $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist $true
+    $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist:$true
     $tasksDir = Join-Path $rootFull 'tasks'
     if (-not [IO.Directory]::Exists($tasksDir)) {
         throw 'WORKFLOW_TASK_CARD_MISSING'
@@ -570,7 +570,7 @@ function Get-DfTaskPacket {
     $hasReviewerMetadata = (-not [string]::IsNullOrWhiteSpace($authorVendor) -or -not [string]::IsNullOrWhiteSpace($reviewerVendor) -or -not [string]::IsNullOrWhiteSpace($authorPrincipal) -or -not [string]::IsNullOrWhiteSpace($reviewerPrincipal))
     $defaultIndThreshold = switch ($RiskProfile) { 'Full' { 0.85 } 'Lite' { 0.50 } default { 0.65 } }
     if ($hasReviewerMetadata) {
-        $reviewIndependence = Get-DfReviewIndependenceScore -AuthorVendor $authorVendor -ReviewerVendor $reviewerVendor -AuthorPrincipal $authorPrincipal -ReviewerPrincipal $reviewerPrincipal -AuthorBinary $authorBinary -ReviewerBinary $reviewerBinary -ContextIsolated $reviewerContextIsolated -AuthorLineage $authorLineage -ReviewerLineage $reviewerLineage -RiskProfile $RiskProfile
+        $reviewIndependence = Get-DfReviewIndependenceScore -AuthorVendor $authorVendor -ReviewerVendor $reviewerVendor -AuthorPrincipal $authorPrincipal -ReviewerPrincipal $reviewerPrincipal -AuthorBinary $authorBinary -ReviewerBinary $reviewerBinary -ContextIsolated:$reviewerContextIsolated -AuthorLineage $authorLineage -ReviewerLineage $reviewerLineage -RiskProfile $RiskProfile
         if (-not $reviewIndependence.passed -and $RiskProfile -in @('Standard', 'Full')) {
             $findings.Add((New-WorkflowFinding -Severity 'ERROR' -Code 'PACKET_REVIEW_INDEPENDENCE_LOW' -ControlId 'CTRL-05' -Target $cardRel -Message "Reviewer independence score $($reviewIndependence.score) is below threshold $($reviewIndependence.threshold) (selfReview=$($reviewIndependence.selfReview))"))
         }
@@ -658,7 +658,7 @@ function Invoke-DfTestOracleAudit {
         [switch]$Strict
     )
 
-    $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist $true
+    $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist:$true
     $testExtensions = @('.ps1', '.py', '.ts', '.js', '.mjs', '.cjs', '.tsx', '.jsx', '.cs', '.go', '.rs', '.dart')
     $testNamePattern = '(?i)(?:^test[_-]|[._-]tests?\.|tests?\.cs$|test\.dart$|_checks\.ps1$)'
     $filesToScan = [Collections.Generic.List[object]]::new()
@@ -802,7 +802,7 @@ function Get-DfAgenticSbom {
         [Parameter(Mandatory)][string]$ProjectRoot
     )
 
-    $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist $true
+    $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist:$true
     $warnings = [Collections.Generic.List[string]]::new()
 
     $agentsPath = Join-Path $rootFull 'AGENTS.md'
@@ -992,9 +992,9 @@ function Get-DfCapabilityRegistry {
         [AllowEmptyString()][string]$RegistryPath = ''
     )
 
-    $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist $true
+    $rootFull = Assert-WorkflowLocalPath -Path $ProjectRoot -MustExist:$true
     if (-not [string]::IsNullOrWhiteSpace($RegistryPath)) {
-        $cfgPath = Assert-WorkflowLocalPath -Path $RegistryPath -MustExist $true
+        $cfgPath = Assert-WorkflowLocalPath -Path $RegistryPath -MustExist:$true
     } else {
         $localCfg = Join-Path $rootFull 'config/agent-capabilities.json'
         $fallbackCfg = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'config/agent-capabilities.json'
@@ -1036,7 +1036,7 @@ function Resolve-DfAdapterRoute {
         [ValidateSet('PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'RESTRICTED')][string]$DataClass = 'INTERNAL',
         [string[]]$RequiredCapabilities = @(),
         [AllowEmptyString()][string]$ExcludeVendor = '',
-        [bool]$BudgetAvailable = $true,
+        [switch]$BudgetAvailable = $true,
         [switch]$RequireIndependentReviewer,
         [AllowEmptyString()][string]$RegistryPath = ''
     )
@@ -1150,7 +1150,7 @@ function Test-DfHighTrustChange {
 
     $pathsToCheck = @($ChangedPaths | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     if ($pathsToCheck.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($RepositoryRoot)) {
-        $rootFull = Assert-WorkflowLocalPath -Path $RepositoryRoot -MustExist $true
+        $rootFull = Assert-WorkflowLocalPath -Path $RepositoryRoot -MustExist:$true
         $gitOut = @(& git --no-replace-objects -C $rootFull -c core.quotepath=false diff --name-only "$BaseRef...HEAD" 2>$null)
         if ($LASTEXITCODE -eq 0) {
             $pathsToCheck = @($gitOut | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
@@ -1297,7 +1297,7 @@ function Test-DfAntiThrash {
     param(
         [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$History,
         [ValidateRange(2, 20)][int]$MaxSameError = 3,
-        [bool]$DetectOscillation = $true
+        [switch]$DetectOscillation = $true
     )
 
     $findings = [Collections.Generic.List[object]]::new()

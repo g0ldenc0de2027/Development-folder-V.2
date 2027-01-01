@@ -12,7 +12,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib/ProjectDecisionJournal.psm1')
 
-function Assert-PlainPath([string]$Path, [bool]$Directory) {
+function Assert-PlainPath([string]$Path, [switch]$Directory) {
     $cursor = Get-Item -LiteralPath $Path -Force
     if ($cursor.PSIsContainer -ne $Directory) { throw 'WRONG_PATH_TYPE' }
     while ($null -ne $cursor) {
@@ -22,7 +22,7 @@ function Assert-PlainPath([string]$Path, [bool]$Directory) {
     }
 }
 
-Assert-PlainPath $JournalPath $false
+Assert-PlainPath $JournalPath
 $file = Get-Item -LiteralPath $JournalPath -Force
 $fields = 'projectId', 'eventId', 'itemId', 'scopeVersion', 'criteriaVersion', 'type', 'at', 'evidenceId'
 if (!$PSBoundParameters.ContainsKey('Decision') -and !$ConfirmedCoverage.Count) {

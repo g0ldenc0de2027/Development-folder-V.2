@@ -95,7 +95,7 @@ function Get-DfBackupStudioInventory {
         if ([IO.Directory]::Exists($inboxDir)) {
             $inboxAttr = [IO.File]::GetAttributes($inboxDir)
             if (($inboxAttr -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
-                $safeInbox = Assert-KbLocalPath -Path $inboxDir -MustExist $true
+                $safeInbox = Assert-KbLocalPath -Path $inboxDir -MustExist:$true
                 foreach ($f in @(Get-ChildItem -LiteralPath $safeInbox -Recurse -File -Force)) {
                     if (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
                     if ($f.Extension -ieq '.part') {
@@ -184,7 +184,7 @@ function Test-BackupPublishedTree {
     $foreignFiles = [Collections.Generic.List[string]]::new()
     $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
-    $targetChecked = Assert-KbLocalPath -Path $TargetDir -MustExist $true
+    $targetChecked = Assert-KbLocalPath -Path $TargetDir -MustExist:$true
     $pending = [Collections.Generic.Stack[string]]::new()
     $pending.Push($targetChecked)
     while ($pending.Count -gt 0) {
@@ -241,7 +241,7 @@ function Remove-BackupOwnedFilesOnly {
     )
 
     if (-not [IO.Directory]::Exists($TargetDir)) { return }
-    $targetChecked = Assert-KbLocalPath -Path $TargetDir -MustExist $true
+    $targetChecked = Assert-KbLocalPath -Path $TargetDir -MustExist:$true
     $targetNorm = $targetChecked.TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
 
     $ownedRels = [Collections.Generic.List[string]]::new()
@@ -259,7 +259,7 @@ function Remove-BackupOwnedFilesOnly {
                 $expected = [string]$ExpectedHashes[$rel]
             } else { continue }
             try {
-                $null = Assert-KbLocalPath -Path $cand -MustExist $true
+                $null = Assert-KbLocalPath -Path $cand -MustExist:$true
                 if ((Get-BackupFileSha256Hex -FilePath $cand) -ceq $expected) {
                     [IO.File]::Delete($cand)
                 }

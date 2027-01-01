@@ -44,7 +44,7 @@ switch ($commandKey) {
                 [ordered]@{ name = 'approve'; summary = 'Record an idempotent operator gate decision (DISPATCH, G4_SPEC, G7_MERGE, G9_RELEASE, G10_UAT, POLICY_ADMIN, KILL_SWITCH)' }
             )
         }
-        Write-OutputResult -Data $catalog -AsJson ([bool]$parsed.Switches['Json']) -HumanFormatter {
+        Write-OutputResult -Data $catalog -AsJson:([bool]$parsed.Switches['Json']) -HumanFormatter {
             param($d)
             Write-Output "df ($($d.cliVersion)) — Personal Software Studio CLI"
             foreach ($c in $d.commands) {
@@ -70,7 +70,7 @@ switch ($commandKey) {
             headSha    = if ($headRes.ExitCode -eq 0) { $headRes.StdOut.Trim() } else { $null }
             branch     = if ($branchRes.ExitCode -eq 0) { $branchRes.StdOut.Trim() } else { $null }
         }
-        Write-OutputResult -Data $payload -AsJson ([bool]$parsed.Switches['Json'])
+        Write-OutputResult -Data $payload -AsJson:([bool]$parsed.Switches['Json'])
         break
     }
 
@@ -128,7 +128,7 @@ switch ($commandKey) {
                 completedChecks = @($checks.Keys)
                 checks          = $checks
             }
-            Write-DoctorReport -Report $timeoutReport -AsJson ([bool]$parsed.Switches['Json'])
+            Write-DoctorReport -Report $timeoutReport -AsJson:([bool]$parsed.Switches['Json'])
             throw
         }
 
@@ -528,7 +528,7 @@ switch ($commandKey) {
             projectRoot = $ctx.ProjectRoot
             checks      = $checks
         }
-        Write-DoctorReport -Report $report -AsJson ([bool]$parsed.Switches['Json'])
+        Write-DoctorReport -Report $report -AsJson:([bool]$parsed.Switches['Json'])
         if (-not $allOk) { Fail 'DF_DOCTOR_FAILED' }
         break
     }
@@ -665,7 +665,7 @@ switch ($commandKey) {
                         }
                     }
                 }
-                Write-OutputResult -Data $manifest -AsJson $true
+                Write-OutputResult -Data $manifest -AsJson:$true
                 break
             }
             'smoke' {
@@ -748,7 +748,7 @@ switch ($commandKey) {
                 } finally {
                     Remove-DfOwnedTempDirectory -Directory $smoke -PrimaryError $operationError
                 }
-                Write-OutputResult -Data $smokePayload -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $smokePayload -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             default { Fail "DF_UNKNOWN_MCP_SUBCOMMAND:$sub" }
@@ -770,7 +770,7 @@ switch ($commandKey) {
         if ($parsed.Switches['DryRun']) { $syncArgs['DryRun'] = $true }
         if ($parsed.Switches['IncludeHeadless']) { $syncArgs['IncludeHeadless'] = $true }
         $res = Invoke-DfAgentsSync @syncArgs
-        Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+        Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
         break
     }
 
@@ -785,14 +785,14 @@ switch ($commandKey) {
                 usage   = 'df new -Name <name> -Destination <dir> -Profiles <csv> [-Tier L1|L2|L3] [-RiskProfile ...] [-ClientContour] [-DryRun] [-Json] | df new -ListProfiles [-Json]'
                 flags   = @($newValueFlags + ($newSwitchFlags | Where-Object { $_ -notin @('Help', 'h') }))
             }
-            Write-OutputResult -Data $newHelp -AsJson ([bool]$parsed.Switches['Json']) -HumanFormatter { param($h) "$($h.usage)`nFlags: $($h.flags -join ', ')" }
+            Write-OutputResult -Data $newHelp -AsJson:([bool]$parsed.Switches['Json']) -HumanFormatter { param($h) "$($h.usage)`nFlags: $($h.flags -join ', ')" }
             break
         }
         if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
         $ctx = Resolve-ProjectContext $parsed.Values['ProjectRoot']
         if ($parsed.Switches['ListProfiles']) {
             $listRes = Get-DfProjectProfiles -ControlPlaneRoot $ctx.ProjectRoot
-            Write-OutputResult -Data $listRes -AsJson ([bool]$parsed.Switches['Json'])
+            Write-OutputResult -Data $listRes -AsJson:([bool]$parsed.Switches['Json'])
             break
         }
         foreach ($req in @('Name', 'Destination', 'Profiles')) {
@@ -830,7 +830,7 @@ switch ($commandKey) {
         if ($parsed.Switches['ClientContour']) { $newArgs['ClientContour'] = $true }
         if ($parsed.Switches['DryRun']) { $newArgs['DryRun'] = $true }
         $newRes = New-DfProject @newArgs
-        Write-OutputResult -Data $newRes -AsJson ([bool]$parsed.Switches['Json'])
+        Write-OutputResult -Data $newRes -AsJson:([bool]$parsed.Switches['Json'])
         break
     }
 
@@ -853,7 +853,7 @@ switch ($commandKey) {
                     $res | Add-Member -MemberType NoteProperty -Name 'sarifOutPath' -Value $sarifRes.outPath -Force
                     $res | Add-Member -MemberType NoteProperty -Name 'sarifSha256' -Value $sarifRes.sarifSha256 -Force
                 }
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 if ($res.status -ceq 'fail') { Fail 'DF_DEPS_AUDIT_FAILED' }
                 break
             }
@@ -864,7 +864,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('OutPath')) { $sbomArgs['OutPath'] = [string]$parsed.Values['OutPath'] }
                 if ($parsed.Values.Contains('ControlPlanePolicyPath')) { $sbomArgs['ControlPlanePolicyPath'] = [string]$parsed.Values['ControlPlanePolicyPath'] }
                 $res = New-DfSbom @sbomArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             default { Fail "DF_UNKNOWN_DEPS_SUBCOMMAND:$sub" }
@@ -883,7 +883,7 @@ switch ($commandKey) {
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 if (-not $parsed.Values.Contains('VaultPath')) { Fail 'DF_PROFILE_MISSING:VaultPath' }
                 $res = Get-DfStudioProfiles -VaultPath ([string]$parsed.Values['VaultPath'])
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'show' {
@@ -895,7 +895,7 @@ switch ($commandKey) {
                 $all = Get-DfStudioProfiles -VaultPath ([string]$parsed.Values['VaultPath'])
                 $hit = @($all.profiles | Where-Object { [string]$_['id'] -ceq [string]$parsed.Values['Id'] } | Select-Object -First 1)
                 if ($hit.Count -eq 0) { Fail ("PROFILE_NOT_FOUND:" + [string]$parsed.Values['Id']) }
-                Write-OutputResult -Data $hit[0] -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $hit[0] -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'add' {
@@ -916,7 +916,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('NdaLevel')) { $addArgs['NdaLevel'] = [string]$parsed.Values['NdaLevel'] }
                 if ($parsed.Values.Contains('DefaultTier')) { $addArgs['DefaultTier'] = [string]$parsed.Values['DefaultTier'] }
                 $res = Add-DfStudioProfile @addArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'apply' {
@@ -932,7 +932,7 @@ switch ($commandKey) {
                 }
                 if ($parsed.Switches['DryRun']) { $appArgs['DryRun'] = $true }
                 $res = Invoke-DfProfileApply @appArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'remove' {
@@ -942,7 +942,7 @@ switch ($commandKey) {
                     if (-not $parsed.Values.Contains($req)) { Fail "DF_PROFILE_MISSING:$req" }
                 }
                 $res = Remove-DfStudioProfile -VaultPath ([string]$parsed.Values['VaultPath']) -Id ([string]$parsed.Values['Id'])
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             default { Fail "DF_UNKNOWN_PROFILE_SUBCOMMAND:$sub" }
@@ -971,7 +971,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('Target')) { $tokArgs['Target'] = [string]$parsed.Values['Target'] }
                 if ($parsed.Values.Contains('OutDir')) { $tokArgs['OutDir'] = [string]$parsed.Values['OutDir'] }
                 $res = Invoke-DfDesignTokens @tokArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 if ($res.status -ceq 'fail') { Fail 'DF_DESIGN_TOKENS_FAILED' }
                 break
             }
@@ -983,14 +983,14 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('Domain')) { $synArgs['Domain'] = [string]$parsed.Values['Domain'] }
                 if ($parsed.Values.Contains('IdentityMode')) { $synArgs['IdentityMode'] = [string]$parsed.Values['IdentityMode'] }
                 $res = Invoke-DfDesignSynthesize @synArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'themes' {
                 $parsed = Parse-CliTokens -Tokens $subRest -SwitchFlags @('Json') -ValueFlags @('ProjectRoot')
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 $res = Get-DfDesignThemes -ControlPlaneRoot $cpRoot
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'catalog' {
@@ -998,7 +998,7 @@ switch ($commandKey) {
                 if ($parsed.Positionals.Count -gt 0) { Fail "DF_UNEXPECTED_ARGS:$($parsed.Positionals -join ',')" }
                 if (-not $parsed.Values.Contains('Query')) { Fail 'DF_DESIGN_MISSING:Query' }
                 $res = Search-DfDesignCatalog -ControlPlaneRoot $cpRoot -Query ([string]$parsed.Values['Query'])
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'audit' {
@@ -1009,7 +1009,7 @@ switch ($commandKey) {
                 if ($parsed.Switches['Strict']) { $audArgs['Strict'] = $true }
                 if ($parsed.Values.Contains('SarifOutPath')) { $audArgs['SarifOutPath'] = [string]$parsed.Values['SarifOutPath'] }
                 $res = Invoke-DfDesignAudit @audArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 if ($res.status -ceq 'fail') { Fail 'DF_DESIGN_AUDIT_FAILED' }
                 break
             }
@@ -1031,7 +1031,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('OutDir')) { $cmpArgs['OutDir'] = [string]$parsed.Values['OutDir'] }
                 if ($parsed.Switches['IncludeFileContents']) { $cmpArgs['IncludeFileContents'] = $true }
                 $res = Invoke-DfDesignCompileDna @cmpArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'registry' {
@@ -1041,7 +1041,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('Category')) { $regArgs['Category'] = [string]$parsed.Values['Category'] }
                 if ($parsed.Values.Contains('Maturity')) { $regArgs['Maturity'] = [string]$parsed.Values['Maturity'] }
                 $res = Get-DfDesignRegistry @regArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'component' {
@@ -1054,7 +1054,7 @@ switch ($commandKey) {
                 }
                 if ($parsed.Values.Contains('Platform')) { $cmpArgs['Platform'] = [string]$parsed.Values['Platform'] }
                 $res = Get-DfDesignComponent @cmpArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'add' {
@@ -1071,7 +1071,7 @@ switch ($commandKey) {
                 if ($parsed.Switches['DryRun']) { $addArgs['DryRun'] = $true }
                 if ($parsed.Switches['Force']) { $addArgs['Force'] = $true }
                 $res = Install-DfDesignComponent @addArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'fix' {
@@ -1082,7 +1082,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('TargetPath')) { $fixArgs['TargetPath'] = [string]$parsed.Values['TargetPath'] }
                 if ($parsed.Switches['DryRun']) { $fixArgs['DryRun'] = $true }
                 $res = Invoke-DfDesignFix @fixArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             'visual-gate' {
@@ -1098,7 +1098,7 @@ switch ($commandKey) {
                 if ($parsed.Values.Contains('BriefRev')) { $vgArgs['BriefRev'] = [string]$parsed.Values['BriefRev'] }
                 if ($parsed.Switches['RequireBrowser']) { $vgArgs['RequireBrowser'] = $true }
                 $res = Invoke-DfDesignVisualGate @vgArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 if ($res.exitCode -ne 0) { Fail "DF_DESIGN_VISUAL_GATE_EXIT:$($res.exitCode)" }
                 break
             }
@@ -1113,9 +1113,9 @@ switch ($commandKey) {
                 if ($parsed.Switches['PreviewChanges']) { $impArgs['PreviewChanges'] = $true }
                 $res = Invoke-DfDesignImportVariables @impArgs
                 if ($parsed.Switches['PreviewChanges']) {
-                    Write-OutputResult -Data $res -AsJson $true -JsonDepth 100
+                    Write-OutputResult -Data $res -AsJson:$true -JsonDepth 100
                 } else {
-                    Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                    Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 }
                 if (-not $res.ok) {
                     if ($res.errors -match '^VARIABLES_IMPORT_') { Fail 'DF_DESIGN_IMPORT_VARIABLES_INVALID_INPUT' }
@@ -1130,7 +1130,7 @@ switch ($commandKey) {
                 $stArgs = @{ ControlPlaneRoot = $cpRoot; TargetPath = [string]$parsed.Values['TargetPath'] }
                 if ($parsed.Values.Contains('ProjectId')) { $stArgs['ProjectId'] = [string]$parsed.Values['ProjectId'] }
                 $res = Invoke-DfDesignStudy @stArgs
-                Write-OutputResult -Data $res -AsJson ([bool]$parsed.Switches['Json'])
+                Write-OutputResult -Data $res -AsJson:([bool]$parsed.Switches['Json'])
                 break
             }
             default { Fail "DF_UNKNOWN_DESIGN_SUBCOMMAND:$sub" }

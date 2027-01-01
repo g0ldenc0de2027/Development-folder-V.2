@@ -5,10 +5,12 @@ param(
     [string]$RepoRoot,
     [string]$AsOfUtc,
     [switch]$AllowTestClock,
+    [switch]$SkipGitCommitDriftCheck,
     [switch]$Json
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot 'lib/GitIdentity.psm1') -Force
 
 if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
     $RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -172,18 +174,60 @@ foreach ($e in $exceptions) {
 
 # 4b. Preflight drift guard: verify mergeGroupTriggerPresentInMain matches actual workflow (fail-closed)
 $qgWfPath = Join-Path $RepoRoot '.github/workflows/quality-gate.yml'
-if ($null -ne $reg.preflight) {
+$preflightProp = $reg.PSObject.Properties['preflight']
+if ($null -eq $preflightProp -or $preflightProp.Value -isnot [pscustomobject]) {
+    $errors.Add('PREFLIGHT_MISSING_OR_INVALID')
+} else {
+    $preflight = $preflightProp.Value
     if (-not (Test-Path -LiteralPath $qgWfPath -PathType Leaf)) {
         $errors.Add('PREFLIGHT_WORKFLOW_MISSING: .github/workflows/quality-gate.yml')
     } else {
         $qgText = [IO.File]::ReadAllText($qgWfPath, $utf8Strict)
         $actualMergeGroup = [bool]($qgText -match '(?m)^  merge_group:\s*$|^on:\s*\[[^\]]*\bmerge_group\b')
-        $claimedProp = $reg.preflight.PSObject.Properties['mergeGroupTriggerPresentInMain']
+        $claimedProp = $preflight.PSObject.Properties['mergeGroupTriggerPresentInMain']
         if ($null -ne $claimedProp) {
-            if ($claimedProp.Value -isnot [bool]) {
+            if ($null -eq $claimedProp.Value) {
+                $errors.Add('PREFLIGHT_MERGE_GROUP_INVALID_TYPE: expected JSON boolean, got null')
+            } elseif ($claimedProp.Value -isnot [bool]) {
                 $errors.Add("PREFLIGHT_MERGE_GROUP_INVALID_TYPE: expected JSON boolean, got $($claimedProp.Value.GetType().Name)")
             } elseif ([bool]$claimedProp.Value -ne $actualMergeGroup) {
                 $errors.Add("PREFLIGHT_MERGE_GROUP_DRIFT: registry=$($claimedProp.Value) actual=$actualMergeGroup")
+            }
+        }
+    }
+    $recordedCommitsProp = $preflight.PSObject.Properties['repoCommits']
+    if ($null -eq $recordedCommitsProp -or $null -eq $recordedCommitsProp.Value) {
+        $errors.Add('PREFLIGHT_REPO_COMMITS_REQUIRED')
+    } elseif ($recordedCommitsProp.Value -isnot [int] -and $recordedCommitsProp.Value -isnot [long]) {
+        $errors.Add("PREFLIGHT_REPO_COMMITS_INVALID_TYPE: expected JSON integer, got $($recordedCommitsProp.Value.GetType().Name)")
+    } elseif ([long]$recordedCommitsProp.Value -lt 0) {
+        $errors.Add('PREFLIGHT_REPO_COMMITS_INVALID_VALUE: expected a non-negative JSON integer')
+    } elseif (-not $SkipGitCommitDriftCheck) {
+        $gitExe = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -eq $gitExe) {
+            $errors.Add('PREFLIGHT_REPO_COMMITS_GIT_UNAVAILABLE')
+        } else {
+            $shallowResult = $null
+            try { $shallowResult = Invoke-CleanGit -RepositoryRoot $RepoRoot -Arguments @('rev-parse', '--is-shallow-repository') }
+            catch { }
+            $shallowOut = if ($null -ne $shallowResult) { ([string]$shallowResult.StdOut).Trim() } else { '' }
+            if ($null -eq $shallowResult -or $shallowResult.ExitCode -ne 0 -or $shallowOut -notin @('true', 'false')) {
+                $errors.Add('PREFLIGHT_REPO_COMMITS_SHALLOW_CHECK_FAILED')
+            } elseif ($shallowOut -ceq 'false') {
+                $countResult = $null
+                try { $countResult = Invoke-CleanGit -RepositoryRoot $RepoRoot -Arguments @('rev-list', '--count', 'HEAD') }
+                catch { }
+                $actualCommitsRaw = if ($null -ne $countResult) { ([string]$countResult.StdOut).Trim() } else { '' }
+                $actualCommits = 0L
+                if ($null -eq $countResult -or $countResult.ExitCode -ne 0 -or -not [long]::TryParse($actualCommitsRaw, [ref]$actualCommits) -or $actualCommits -lt 0) {
+                    $errors.Add('PREFLIGHT_REPO_COMMITS_COUNT_FAILED')
+                } else {
+                    $recordedCommits = [long]$recordedCommitsProp.Value
+                    $commitDrift = [Math]::Abs($actualCommits - $recordedCommits)
+                    if ($commitDrift -gt 40) {
+                        $errors.Add("PREFLIGHT_REPO_COMMITS_DRIFT: registry=$recordedCommits actual=$actualCommits drift=$commitDrift (>40)")
+                    }
+                }
             }
         }
     }

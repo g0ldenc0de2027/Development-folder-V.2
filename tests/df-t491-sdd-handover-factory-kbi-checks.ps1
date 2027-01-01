@@ -621,7 +621,7 @@ print('C08_PYTHON_OK')
         $global:T491LinkPath = $linkPath
         $rejected = $false
         try {
-            & $handoverMod { Assert-HandoverLocalPath -Path $global:T491LinkPath -MustExist $false }
+            & $handoverMod { Assert-HandoverLocalPath -Path $global:T491LinkPath -MustExist:$false }
         } catch {
             $rejected = ($_.Exception.Message -ceq 'KB2_INVALID_PATH')
         }

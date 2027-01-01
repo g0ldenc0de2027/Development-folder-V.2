@@ -1,6 +1,6 @@
 # T-595 — MCP readOnlyHint Annotations, PowerShell P1 Fixes & CI Hardening
 
-Статус: in_progress
+Статус: done
 
 ## Цель
 Устранить P1-дефекты PowerShell/CLI/CI, выявленные аудитом A3 (2026-12-30), и добавить обязательные MCP `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) во все 41 инструмент `df-studio` и во все инструменты `control-center` MCP.

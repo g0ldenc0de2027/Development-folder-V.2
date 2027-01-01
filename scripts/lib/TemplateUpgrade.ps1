@@ -20,7 +20,7 @@ function Get-TfUpdatePlan {
         [string]$TemplateRoot
     )
 
-    $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist $true
+    $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist:$true
     $origin = Read-TfOriginManifest -ProjectRoot $projFull
     if ($null -eq $origin) {
         throw 'TEMPLATE_ORIGIN_MISSING'
@@ -197,9 +197,9 @@ function Restore-TfPendingUpgradeJournal {
     }
 
     $operation = [string]$journal['operation']
-    $backupDir = Assert-TfLocalPath -Path ([string]$journal['backupDir']) -MustExist $true
-    $manifestPath = Assert-TfLocalPath -Path (Join-Path $backupDir 'backup-manifest.json') -MustExist $true
-    $prevOriginPath = Assert-TfLocalPath -Path (Join-Path $backupDir 'origin.prev.json') -MustExist $true
+    $backupDir = Assert-TfLocalPath -Path ([string]$journal['backupDir']) -MustExist:$true
+    $manifestPath = Assert-TfLocalPath -Path (Join-Path $backupDir 'backup-manifest.json') -MustExist:$true
+    $prevOriginPath = Assert-TfLocalPath -Path (Join-Path $backupDir 'origin.prev.json') -MustExist:$true
     $originPath = Join-Path $ProjectRoot '.df-template-origin.json'
     $manifest = ([IO.File]::ReadAllText($manifestPath, $script:TfUtf8NoBom)) | ConvertFrom-Json -AsHashtable
     $postHashes = if ($manifest.Contains('expectedPostHashes') -and $manifest['expectedPostHashes'] -is [Collections.IDictionary]) { $manifest['expectedPostHashes'] } else { @{} }
@@ -208,13 +208,13 @@ function Restore-TfPendingUpgradeJournal {
         if ($operation -ceq 'upgrade') {
             foreach ($relObj in @($manifest['overwrittenFiles'])) {
                 $rel = [string]$relObj
-                $bakSrc = Assert-TfLocalPath -Path (Join-Path $backupDir ('files\' + $rel.Replace('/', '\'))) -MustExist $true
-                $dstFile = Assert-TfLocalPath -Path (Join-Path $ProjectRoot ($rel.Replace('/', '\'))) -MustExist $false
+                $bakSrc = Assert-TfLocalPath -Path (Join-Path $backupDir ('files\' + $rel.Replace('/', '\'))) -MustExist:$true
+                $dstFile = Assert-TfLocalPath -Path (Join-Path $ProjectRoot ($rel.Replace('/', '\'))) -MustExist:$false
                 Copy-TfFileAtomic -SourcePath $bakSrc -DestinationPath $dstFile
             }
             foreach ($relObj in @($manifest['addedFiles'])) {
                 $rel = [string]$relObj
-                $dstFile = Assert-TfLocalPath -Path (Join-Path $ProjectRoot ($rel.Replace('/', '\'))) -MustExist $false
+                $dstFile = Assert-TfLocalPath -Path (Join-Path $ProjectRoot ($rel.Replace('/', '\'))) -MustExist:$false
                 if ([IO.File]::Exists($dstFile)) {
                     $curHash = Get-TfFileSha256OrNull -FilePath $dstFile
                     $expectedHash = if ($postHashes.Contains($rel)) { [string]$postHashes[$rel] } else { $null }
@@ -236,8 +236,8 @@ function Restore-TfPendingUpgradeJournal {
             }
             foreach ($relObj in @($manifest['overwrittenFiles'])) {
                 $rel = [string]$relObj
-                $bakSrc = Assert-TfLocalPath -Path (Join-Path $backupDir ('files\' + $rel.Replace('/', '\'))) -MustExist $true
-                $dstFile = Assert-TfLocalPath -Path (Join-Path $ProjectRoot ($rel.Replace('/', '\'))) -MustExist $false
+                $bakSrc = Assert-TfLocalPath -Path (Join-Path $backupDir ('files\' + $rel.Replace('/', '\'))) -MustExist:$true
+                $dstFile = Assert-TfLocalPath -Path (Join-Path $ProjectRoot ($rel.Replace('/', '\'))) -MustExist:$false
                 Copy-TfFileAtomic -SourcePath $bakSrc -DestinationPath $dstFile
             }
             $expectedPostHashes = if ($manifest.Contains('expectedPostHashes') -and $manifest['expectedPostHashes'] -is [Collections.IDictionary]) { $manifest['expectedPostHashes'] } else { @{} }
@@ -245,7 +245,7 @@ function Restore-TfPendingUpgradeJournal {
             $preservedUserFiles = [Collections.Generic.List[string]]::new()
             foreach ($relObj in @($manifest['addedFiles'])) {
                 $rel = [string]$relObj
-                $dstFile = Assert-TfLocalPath -Path (Join-Path $ProjectRoot ($rel.Replace('/', '\'))) -MustExist $false
+                $dstFile = Assert-TfLocalPath -Path (Join-Path $ProjectRoot ($rel.Replace('/', '\'))) -MustExist:$false
                 if ([IO.File]::Exists($dstFile)) {
                     $curHash = Get-TfFileSha256OrNull -FilePath $dstFile
                     if ($isForce -or ($expectedPostHashes.Contains($rel) -and $curHash -ceq [string]$expectedPostHashes[$rel])) {
@@ -257,7 +257,7 @@ function Restore-TfPendingUpgradeJournal {
             }
             $checkedStage = $null
             if ($stageDir -and [IO.Directory]::Exists($stageDir)) {
-                $checkedStage = Assert-TfLocalPath -Path $stageDir -MustExist $true
+                $checkedStage = Assert-TfLocalPath -Path $stageDir -MustExist:$true
                 $stageParentExpected = [IO.Path]::GetFullPath((Join-Path $ProjectRoot 'data/template-feedback')).TrimEnd('\')
                 $stageLeaf = [IO.Path]::GetFileName($checkedStage)
                 if (([IO.Path]::GetDirectoryName($checkedStage).TrimEnd('\') -ine $stageParentExpected) -or ($stageLeaf -cnotmatch '^\.rb-stage-[a-f0-9]{32}$')) {
@@ -302,7 +302,7 @@ function Invoke-DfTemplateUpgrade {
         [switch]$DryRun
     )
 
-    $projFullPre = Assert-TfLocalPath -Path $ProjectRoot -MustExist $true
+    $projFullPre = Assert-TfLocalPath -Path $ProjectRoot -MustExist:$true
     Restore-TfPendingUpgradeJournal -ProjectRoot $projFullPre -DryRun:$DryRun
 
     $plan = Get-TfUpdatePlan -ProjectRoot $projFullPre -TemplateRoot $TemplateRoot
@@ -456,7 +456,7 @@ function Install-TfUpdatePlan {
 
         try {
             foreach ($rel in (@($check.fastForward) + @($check.newInTemplate))) {
-                $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist $false
+                $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist:$false
                 $dstParent = Split-Path -Parent $dstFile
                 if (-not [IO.Directory]::Exists($dstParent)) { [void][IO.Directory]::CreateDirectory($dstParent) }
                 [IO.File]::Move($staged[$rel], $dstFile, $true)
@@ -503,12 +503,12 @@ function Install-TfUpdatePlan {
                 foreach ($rel in ($appliedOverwrites + $appliedPrunes)) {
                     $bakSrc = Join-Path $backupDir ('files\' + $rel.Replace('/', '\'))
                     if ([IO.File]::Exists($bakSrc)) {
-                        $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist $false
+                        $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist:$false
                         Copy-TfFileAtomic -SourcePath $bakSrc -DestinationPath $dstFile
                     }
                 }
                 foreach ($rel in $appliedAdds) {
-                    $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist $false
+                    $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist:$false
                     if ([IO.File]::Exists($dstFile)) { [IO.File]::Delete($dstFile) }
                 }
                 if ($originWritten) {
@@ -554,7 +554,7 @@ function Restore-DfTemplateRollback {
     if ($BackupId -cnotmatch '^UPG-[0-9]{8}-[0-9]{6}-[a-f0-9]{4}$') {
         throw "TEMPLATE_ROLLBACK_INVALID_ID:$BackupId"
     }
-    $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist $true
+    $projFull = Assert-TfLocalPath -Path $ProjectRoot -MustExist:$true
     $journalPath = Get-TfUpgradeJournalPath -ProjectRoot $projFull
     if (-not $DryRun -and [IO.File]::Exists($journalPath)) {
         $pendingJournal = ([IO.File]::ReadAllText($journalPath, $script:TfUtf8NoBom)) | ConvertFrom-Json -AsHashtable
@@ -563,9 +563,9 @@ function Restore-DfTemplateRollback {
         }
         Restore-TfPendingUpgradeJournal -ProjectRoot $projFull
     }
-    $backupDir = Assert-TfLocalPath -Path (Join-Path $projFull ("data/template-feedback/upgrade-backups/$BackupId")) -MustExist $true
-    $manifestPath = Assert-TfLocalPath -Path (Join-Path $backupDir 'backup-manifest.json') -MustExist $true
-    $prevOriginPath = Assert-TfLocalPath -Path (Join-Path $backupDir 'origin.prev.json') -MustExist $true
+    $backupDir = Assert-TfLocalPath -Path (Join-Path $projFull ("data/template-feedback/upgrade-backups/$BackupId")) -MustExist:$true
+    $manifestPath = Assert-TfLocalPath -Path (Join-Path $backupDir 'backup-manifest.json') -MustExist:$true
+    $prevOriginPath = Assert-TfLocalPath -Path (Join-Path $backupDir 'origin.prev.json') -MustExist:$true
 
     $manifest = ([IO.File]::ReadAllText($manifestPath, $script:TfUtf8NoBom)) | ConvertFrom-Json -AsHashtable
     if ($manifest.Contains('state') -and [string]$manifest['state'] -in @('in_progress', 'rolled_back_on_error', 'compensated', 'rolled_back')) {
@@ -609,7 +609,7 @@ function Restore-DfTemplateRollback {
     $restoreSources = [ordered]@{}
     foreach ($relObj in @($manifest['overwrittenFiles'])) {
         $rel = [string]$relObj
-        $bakSrc = Assert-TfLocalPath -Path (Join-Path $backupDir ('files\' + $rel.Replace('/', '\'))) -MustExist $true
+        $bakSrc = Assert-TfLocalPath -Path (Join-Path $backupDir ('files\' + $rel.Replace('/', '\'))) -MustExist:$true
         $bakHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($bakSrc))).ToLowerInvariant()
         if ($preHashes.Contains($rel) -and $preHashes[$rel] -is [string] -and $bakHash -cne [string]$preHashes[$rel]) {
             throw "TEMPLATE_ROLLBACK_BACKUP_CORRUPTED:$rel"
@@ -617,7 +617,7 @@ function Restore-DfTemplateRollback {
         $restoreSources[$rel] = $bakSrc
         if (-not $Force) {
             $expectedPost = if ($postHashes.Contains($rel)) { $postHashes[$rel] } elseif ($currentManagedHashes.Contains($rel)) { $currentManagedHashes[$rel] } else { $null }
-            $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist $false
+            $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist:$false
             if ([IO.File]::Exists($dstFile)) {
                 $curHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($dstFile))).ToLowerInvariant()
                 $isExpectedRemoved = ($null -eq $expectedPost)
@@ -636,7 +636,7 @@ function Restore-DfTemplateRollback {
         $rel = [string]$relObj
         if (-not $Force) {
             $expectedPost = if ($postHashes.Contains($rel)) { [string]$postHashes[$rel] } elseif ($currentManagedHashes.Contains($rel)) { [string]$currentManagedHashes[$rel] } else { $null }
-            $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist $false
+            $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist:$false
             if ([IO.File]::Exists($dstFile)) {
                 $curHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([IO.File]::ReadAllBytes($dstFile))).ToLowerInvariant()
                 if (-not [string]::IsNullOrWhiteSpace($expectedPost) -and $curHash -cne $expectedPost) {
@@ -651,7 +651,7 @@ function Restore-DfTemplateRollback {
     foreach ($relObj in @($manifest['removedFiles'])) {
         $rel = [string]$relObj
         if (-not $Force) {
-            $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist $false
+            $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist:$false
             if ([IO.File]::Exists($dstFile)) {
                 $bakHash = $null
                 if ($restoreSources.Contains($rel)) {
@@ -708,7 +708,7 @@ function Restore-DfTemplateRollback {
             foreach ($relObj in (@($restoreSources.Keys) + @($manifest['addedFiles']))) {
                 $rel = [string]$relObj
                 if ($rbExistedBefore.ContainsKey($rel)) { continue }
-                $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist $false
+                $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist:$false
                 if ([IO.File]::Exists($dstFile)) {
                     $stageCopy = Join-Path $rbStageDir ('files\' + $rel.Replace('/', '\'))
                     $stageParent = Split-Path -Parent $stageCopy
@@ -726,7 +726,7 @@ function Restore-DfTemplateRollback {
 
             foreach ($rel in $restoreSources.Keys) {
                 $bakSrc = $restoreSources[$rel]
-                $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist $false
+                $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist:$false
                 $dstParent = Split-Path -Parent $dstFile
                 if (-not [IO.Directory]::Exists($dstParent)) { [void][IO.Directory]::CreateDirectory($dstParent) }
                 $tmp = Join-Path $dstParent ('.tf-rb-' + [guid]::NewGuid().ToString('N'))
@@ -742,7 +742,7 @@ function Restore-DfTemplateRollback {
             }
             foreach ($relObj in @($manifest['addedFiles'])) {
                 $rel = [string]$relObj
-                $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist $false
+                $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist:$false
                 if ([IO.File]::Exists($dstFile)) {
                     [IO.File]::Delete($dstFile)
                     $rbTouchedDeletes.Add($rel)
@@ -763,7 +763,7 @@ function Restore-DfTemplateRollback {
             $compOk = $true
             try {
                 foreach ($rel in ($rbTouchedRestores + $rbTouchedDeletes)) {
-                    $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist $false
+                    $dstFile = Assert-TfLocalPath -Path (Join-Path $projFull ($rel.Replace('/', '\'))) -MustExist:$false
                     $prevCopy = $rbExistedBefore[$rel]
                     if ($prevCopy -and [IO.File]::Exists($prevCopy)) {
                         Copy-TfFileAtomic -SourcePath $prevCopy -DestinationPath $dstFile

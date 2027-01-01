@@ -47,9 +47,42 @@ try {
     $ctrlIds = @($catalog.safetyControls | ForEach-Object { [string]$_['id'] })
     Assert-WorkflowThat ($catalog.workflowCount -eq 12 -and ($wfIds -join ',') -ceq 'P1,P2,P3,P4,P5,P6,P7,P8,P9,P10,P11,P12' -and $catalog.safetyControlCount -eq 8 -and $ctrlIds[0] -ceq 'CTRL-01') 'Get-DfProcessCatalog returns 12 P1-P12 workflows and 8 ASI controls'
 
-    # 2. Clean TaskPacket on real T-223 card + fixture card
-    $realPkt = Get-DfTaskPacket -ProjectRoot $V2Root -TaskId 'T-223' -RiskProfile 'Standard'
-    Assert-WorkflowThat ($realPkt.status -ceq 'pass' -and $realPkt.packet.allowedPaths.Count -eq 9 -and $realPkt.packet.maxRetries -eq 2 -and $realPkt.packet.skipStyle -eq $true) 'Get-DfTaskPacket validates real T-223 card cleanly'
+    # 2. Clean TaskPacket on a synthetic card (historical T-223 is now in the task rollup)
+    $packetProj = Join-Path $fixtureRoot 'packet-proj'
+    [void][IO.Directory]::CreateDirectory((Join-Path $packetProj 'tasks'))
+    $packetCard = @(
+        '# T-223 — Multi-AI TaskPacket Fixture',
+        '',
+        'Статус: done',
+        '',
+        '## Зона файлов',
+        '',
+        '- `tasks/T-223-multi-ai-workflow.md`',
+        '- `config/process-workflows.json`',
+        '- `scripts/lib/StudioWorkflow.psm1`',
+        '- `scripts/lib/DfMcp.psm1`',
+        '- `scripts/df.ps1`',
+        '- `tests/df-workflow-checks.ps1`',
+        '- `tests/df-cli-regressions.ps1`',
+        '- `tests/df-mcp-regressions.ps1`',
+        '- `tests/project-viewer-regressions.ps1`',
+        '',
+        '## TaskPacket',
+        '',
+        '- **req_id:** FR-223',
+        '- **mode:** pair',
+        '- **denied_paths:** `rules/RULES.md`, `rules/COVERAGE.md`, `rules/policy-lock.json`, `scripts/quality-gate.ps1`, `specification-system/tz_state.md`',
+        '- **max_steps:** 60',
+        '- **max_retries:** 2',
+        '- **budget_usd:** 5.0',
+        '- **generator_model:** planner-gen-v1',
+        '- **evaluator_model:** independent-eval-v1',
+        '- **skip_style:** true',
+        '- **stop_conditions:** stop_on_retry_cap, stop_on_locked_file, stop_on_oracle_fail'
+    ) -join "`n"
+    [IO.File]::WriteAllText((Join-Path $packetProj 'tasks/T-223-multi-ai-workflow.md'), "$packetCard`n", $utf8)
+    $realPkt = Get-DfTaskPacket -ProjectRoot $packetProj -TaskId 'T-223' -RiskProfile 'Standard'
+    Assert-WorkflowThat ($realPkt.status -ceq 'pass' -and $realPkt.packet.allowedPaths.Count -eq 9 -and $realPkt.packet.maxRetries -eq 2 -and $realPkt.packet.skipStyle -eq $true) 'Get-DfTaskPacket validates the synthetic T-223 card cleanly'
 
     # 3. TaskPacket safety violations (locked file, path conflict, retry cap, same cross-AI model, NDA egress, prompt injection)
     $badProj = Join-Path $fixtureRoot 'bad-proj'
@@ -136,7 +169,7 @@ try {
     ) 'Get-DfAgenticSbom inventories AGENTS.md budget, 4 adapters, 12 workflows, and 41 MCP tools without host paths'
 
     # 6. CLI end-to-end tests
-    $cliPktOk = Invoke-WorkflowDf -Arguments @('task', 'packet', '-TaskId', 'T-223', '-ProjectRoot', $V2Root, '-Json')
+    $cliPktOk = Invoke-WorkflowDf -Arguments @('task', 'packet', '-TaskId', 'T-223', '-ProjectRoot', $packetProj, '-Json')
     $cliPktFail = Invoke-WorkflowDf -Arguments @('task', 'packet', '-TaskId', 'T-901', '-ProviderClass', 'public-cloud', '-ProjectRoot', $badProj, '-Json')
     $cliOrOk = Invoke-WorkflowDf -Arguments @('gate', '-Oracle', '-ProjectRoot', $V2Root, '-Json')
     $cliSbomOk = Invoke-WorkflowDf -Arguments @('gate', '-AgenticSbom', '-ProjectRoot', $V2Root, '-Json')
@@ -201,12 +234,12 @@ try {
     ) 'Get-DfTaskPacket blocks trust-handoff paths, nested instructions, max_rework>2, A4, and low review independence'
 
     # 9. T-232: Get-DfReviewIndependenceScore & ManualRelay templates + CLI flag
-    $indPass = Get-DfReviewIndependenceScore -AuthorVendor 'openai' -ReviewerVendor 'anthropic' -AuthorPrincipal 'codex-1' -ReviewerPrincipal 'claude-2' -AuthorBinary 'codex' -ReviewerBinary 'claude' -ContextIsolated $true -AuthorLineage 'gpt' -ReviewerLineage 'claude' -RiskProfile 'Full'
-    $indFail = Get-DfReviewIndependenceScore -AuthorVendor 'openai' -ReviewerVendor 'openai' -AuthorPrincipal 'codex-1' -ReviewerPrincipal 'codex-1' -AuthorBinary 'codex' -ReviewerBinary 'codex' -ContextIsolated $false -RiskProfile 'Standard'
+    $indPass = Get-DfReviewIndependenceScore -AuthorVendor 'openai' -ReviewerVendor 'anthropic' -AuthorPrincipal 'codex-1' -ReviewerPrincipal 'claude-2' -AuthorBinary 'codex' -ReviewerBinary 'claude' -ContextIsolated:$true -AuthorLineage 'gpt' -ReviewerLineage 'claude' -RiskProfile 'Full'
+    $indFail = Get-DfReviewIndependenceScore -AuthorVendor 'openai' -ReviewerVendor 'openai' -AuthorPrincipal 'codex-1' -ReviewerPrincipal 'codex-1' -AuthorBinary 'codex' -ReviewerBinary 'codex' -ContextIsolated:$false -RiskProfile 'Standard'
     Assert-WorkflowThat ($indPass.passed -and $indPass.score -ge 0.85 -and -not $indFail.passed -and $indFail.selfReview -and $indFail.status -ceq 'REVIEW_REQUIRED') 'Get-DfReviewIndependenceScore scores isolated cross-vendor pairs >= 0.85 and rejects self-review'
 
-    $relayPkt = Get-DfTaskPacket -ProjectRoot $V2Root -TaskId 'T-223' -RiskProfile 'Standard' -IncludeManualRelay
-    $cliRelay = Invoke-WorkflowDf -Arguments @('task', 'packet', '-TaskId', 'T-223', '-ProjectRoot', $V2Root, '-IncludeManualRelay', '-Json')
+    $relayPkt = Get-DfTaskPacket -ProjectRoot $packetProj -TaskId 'T-223' -RiskProfile 'Standard' -IncludeManualRelay
+    $cliRelay = Invoke-WorkflowDf -Arguments @('task', 'packet', '-TaskId', 'T-223', '-ProjectRoot', $packetProj, '-IncludeManualRelay', '-Json')
     $cliRelayObj = $cliRelay.StdOut | ConvertFrom-Json
     Assert-WorkflowThat (
         $relayPkt.manualRelay.dispatch.Contains('ACK:') -and

@@ -45,10 +45,10 @@ try {
 }
 
 # 3. Four-way split forbids timer auto-acceptance, empty SignerIdentity, and unsigned irreversible actions
-$timerBlocked = Test-DfFourWayAcceptanceSplit -Stage 'CUSTOMER_ACCEPTED' -OwnerSigned $false -AutoTimerExpired $true
-$noSignerBlocked = Test-DfFourWayAcceptanceSplit -Stage 'CUSTOMER_ACCEPTED' -OwnerSigned $true -SignerIdentity '' -ArtifactSha256 ('a' * 64)
-$pushBlocked = Test-DfFourWayAcceptanceSplit -Stage 'MERGED' -OwnerSigned $false -IrreversibleAction 'push_main'
-$signedOk = Test-DfFourWayAcceptanceSplit -Stage 'CUSTOMER_ACCEPTED' -OwnerSigned $true -SignerIdentity 'owner@local' -ArtifactSha256 ('a' * 64)
+$timerBlocked = Test-DfFourWayAcceptanceSplit -Stage 'CUSTOMER_ACCEPTED' -OwnerSigned:$false -AutoTimerExpired:$true
+$noSignerBlocked = Test-DfFourWayAcceptanceSplit -Stage 'CUSTOMER_ACCEPTED' -OwnerSigned:$true -SignerIdentity '' -ArtifactSha256 ('a' * 64)
+$pushBlocked = Test-DfFourWayAcceptanceSplit -Stage 'MERGED' -OwnerSigned:$false -IrreversibleAction 'push_main'
+$signedOk = Test-DfFourWayAcceptanceSplit -Stage 'CUSTOMER_ACCEPTED' -OwnerSigned:$true -SignerIdentity 'owner@local' -ArtifactSha256 ('a' * 64)
 Assert-That (-not $timerBlocked.allowed -and $timerBlocked.reason -ceq 'TIMER_AUTO_ACCEPTANCE_FORBIDDEN') 'Four-way split forbids timer auto-acceptance'
 Assert-That (-not $noSignerBlocked.allowed -and $noSignerBlocked.reason -ceq 'OWNER_SIGNATURE_REQUIRED') 'Four-way split requires signer identity and artifact SHA'
 Assert-That (-not $pushBlocked.allowed -and $pushBlocked.reason -ceq 'OWNER_SIGNATURE_REQUIRED') 'Four-way split blocks unsigned irreversible push_main'

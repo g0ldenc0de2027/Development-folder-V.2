@@ -148,26 +148,26 @@ function Assert-McpAllowedPath {
         [Parameter(Mandatory)][string]$Path,
         [Parameter(Mandatory)][string]$ProjectRoot,
         [Parameter(Mandatory)][hashtable]$Context,
-        [bool]$MustExist = $true,
-        [bool]$AllowProjectRoot = $true,
+        [switch]$MustExist = $true,
+        [switch]$AllowProjectRoot = $true,
         [string[]]$ExtraAllowedRoots = @()
     )
 
-    $full = Assert-KbLocalPath -Path $Path -MustExist $MustExist
+    $full = Assert-KbLocalPath -Path $Path -MustExist:$MustExist
     $allowedRoots = [Collections.Generic.List[string]]::new()
     if ($AllowProjectRoot) {
-        $allowedRoots.Add((Assert-KbLocalPath -Path $ProjectRoot -MustExist $false))
+        $allowedRoots.Add((Assert-KbLocalPath -Path $ProjectRoot -MustExist:$false))
     }
     if ($Context.ContainsKey('AllowedExternalRoots') -and $null -ne $Context['AllowedExternalRoots']) {
         foreach ($r in @($Context['AllowedExternalRoots'])) {
             if (-not [string]::IsNullOrWhiteSpace([string]$r)) {
-                $allowedRoots.Add((Assert-KbLocalPath -Path ([string]$r) -MustExist $false))
+                $allowedRoots.Add((Assert-KbLocalPath -Path ([string]$r) -MustExist:$false))
             }
         }
     }
     foreach ($r in @($ExtraAllowedRoots)) {
         if (-not [string]::IsNullOrWhiteSpace([string]$r)) {
-            $allowedRoots.Add((Assert-KbLocalPath -Path ([string]$r) -MustExist $false))
+            $allowedRoots.Add((Assert-KbLocalPath -Path ([string]$r) -MustExist:$false))
         }
     }
 
@@ -186,11 +186,11 @@ function Assert-McpProjectContainedPath {
     param(
         [Parameter(Mandatory)][string]$Path,
         [Parameter(Mandatory)][string]$ProjectRoot,
-        [bool]$MustExist = $true
+        [switch]$MustExist = $true
     )
 
-    $full = Assert-KbLocalPath -Path $Path -MustExist $MustExist
-    $rootFull = Assert-KbLocalPath -Path $ProjectRoot -MustExist $false
+    $full = Assert-KbLocalPath -Path $Path -MustExist:$MustExist
+    $rootFull = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$false
     $normRoot = $rootFull.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
     $prefix = $normRoot + [IO.Path]::DirectorySeparatorChar
     if (-not ($full.Equals($normRoot, [StringComparison]::OrdinalIgnoreCase) -or
@@ -253,7 +253,7 @@ function Write-McpAuditEntry {
     if ([string]::IsNullOrWhiteSpace($AuditLogPath)) {
         $AuditLogPath = Join-Path $ProjectRoot '.index/mcp-audit.jsonl'
     }
-    $resolved = Assert-KbLocalPath -Path $AuditLogPath -MustExist $false
+    $resolved = Assert-KbLocalPath -Path $AuditLogPath -MustExist:$false
     $dir = Split-Path -Parent $resolved
     if (-not [IO.Directory]::Exists($dir)) {
         [void][IO.Directory]::CreateDirectory($dir)
@@ -793,7 +793,7 @@ function Invoke-McpArbiterReadQuery {
     )
 
     $Limit = ConvertTo-McpStrictLimit -Value $Limit
-    $safeRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
+    $safeRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
     $dbPath = Join-Path $safeRoot '.work/arbiter/runtime.sqlite'
     if (-not (Test-Path -LiteralPath $dbPath -PathType Leaf)) {
         return [ordered]@{
@@ -917,7 +917,7 @@ function Read-ProjectPassport {
     }
     if (Test-Path -LiteralPath $etalonPath -PathType Leaf) {
         try {
-            $safePassportPath = Assert-KbLocalPath -Path $etalonPath -MustExist $true
+            $safePassportPath = Assert-KbLocalPath -Path $etalonPath -MustExist:$true
             $et = [IO.File]::ReadAllText($safePassportPath, $script:McpUtf8) | ConvertFrom-Json -AsHashtable -NoEnumerate
             if ($et -is [Collections.IDictionary]) {
                 if ($et.Contains('projectId')) { $projectId = [string]$et['projectId'] }
@@ -1130,8 +1130,8 @@ function Invoke-DfAgentsSync {
         [switch]$IncludeHeadless
     )
 
-    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist $true
-    $targetRoot = if ([string]::IsNullOrWhiteSpace($OutDir)) { $fullRoot } else { Assert-KbLocalPath -Path $OutDir -MustExist $false }
+    $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
+    $targetRoot = if ([string]::IsNullOrWhiteSpace($OutDir)) { $fullRoot } else { Assert-KbLocalPath -Path $OutDir -MustExist:$false }
     $lockPath = Join-Path $fullRoot 'rules/policy-lock.json'
     $agentsPath = Join-Path $fullRoot 'AGENTS.md'
     if (-not (Test-Path -LiteralPath $agentsPath -PathType Leaf)) { throw 'AGENTS_SYNC_SOURCE_MISSING' }
@@ -1159,7 +1159,7 @@ function Invoke-DfAgentsSync {
         $ndaVal = 'strict-local-only'
         if (Test-Path -LiteralPath $etalonPath -PathType Leaf) {
             try {
-                $safePassportPath = Assert-KbLocalPath -Path $etalonPath -MustExist $true
+                $safePassportPath = Assert-KbLocalPath -Path $etalonPath -MustExist:$true
             $et = [IO.File]::ReadAllText($safePassportPath, $script:McpUtf8) | ConvertFrom-Json -AsHashtable -NoEnumerate
                 if ($et -is [Collections.IDictionary]) {
                     if ($et.Contains('tier')) { $tierVal = [string]$et['tier'] }
@@ -1221,7 +1221,7 @@ function Invoke-DfAgentsSync {
 
     $written = [Collections.Generic.List[object]]::new()
     foreach ($rel in $targets.Keys) {
-        $dest = Assert-KbLocalPath -Path (Join-Path $targetRoot $rel) -MustExist $false
+        $dest = Assert-KbLocalPath -Path (Join-Path $targetRoot $rel) -MustExist:$false
         $content = ($targets[$rel] -replace "`r`n", "`n")
         $bytes = $script:McpUtf8.GetBytes($content)
         $sha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
