@@ -21,6 +21,7 @@ import {
   RATCHET_CONFIG_PATHS,
   compareCoverageMatrixSnapshot,
   compareRatchetConfigSnapshot,
+  runBaseVerifier,
 } from './lib/base-verifier.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -268,7 +269,7 @@ function runSelfTest() {
     throw new Error('SELFTEST_FAIL:coverage_lt_2_not_caught');
   }
 
-  // 3. Base-verifier catches raised numeric cap across ALL 5 ratchet configs
+  // 3. Base-verifier catches raised AND removed numeric caps across ALL 5 ratchet configs + invalid baseRef
   for (const cfg of RATCHET_CONFIG_PATHS) {
     const baseCfg = { schemaVersion: 1, maxSample: 5, entries: [], requiredAntiFakeGreenRules: ['G05-OR-TRUE'] };
     const headCfg = { schemaVersion: 1, maxSample: 6, entries: [], requiredAntiFakeGreenRules: ['G05-OR-TRUE'] };
@@ -276,6 +277,15 @@ function runSelfTest() {
     if (!res.some((v) => v.code === 'RATCHET_CAP_RAISED')) {
       throw new Error(`SELFTEST_FAIL:ratchet_raise_not_caught:${cfg}`);
     }
+    const delCfg = { schemaVersion: 1, entries: [], requiredAntiFakeGreenRules: ['G05-OR-TRUE'] };
+    const delRes = compareRatchetConfigSnapshot(cfg, baseCfg, delCfg);
+    if (!delRes.some((v) => v.code === 'RATCHET_CAP_REMOVED')) {
+      throw new Error(`SELFTEST_FAIL:ratchet_remove_not_caught:${cfg}`);
+    }
+  }
+  const badBase = runBaseVerifier({ repoRoot: DEFAULT_REPO_ROOT, baseRef: 'nonexistent-ref-000000' });
+  if (badBase.status !== 'FAIL' || !String(badBase.reason || '').startsWith('BASE_REF_INVALID:')) {
+    throw new Error('SELFTEST_FAIL:invalid_base_ref_fail_open');
   }
 
   // 4. Visibility sink check passes on real repo

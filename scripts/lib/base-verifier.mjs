@@ -22,6 +22,15 @@ export const RATCHET_CONFIG_PATHS = Object.freeze([
 
 const LOWER_IS_STRICTER_SKIP_KEYS = new Set(['schemaVersion']);
 
+function verifyBaseRef(repoRoot, ref) {
+  const res = spawnSync('git', ['--no-pager', '-C', repoRoot, 'rev-parse', '--verify', `${ref}^{commit}`], {
+    encoding: 'utf8',
+    timeout: 8000,
+    windowsHide: true,
+  });
+  return res.status === 0;
+}
+
 function readGitShow(repoRoot, ref, relPath) {
   const res = spawnSync('git', ['--no-pager', '-C', repoRoot, 'show', `${ref}:${relPath}`], {
     encoding: 'utf8',
@@ -29,7 +38,13 @@ function readGitShow(repoRoot, ref, relPath) {
     windowsHide: true,
     maxBuffer: 8 * 1024 * 1024,
   });
-  if (res.status !== 0) return { exists: false, data: null };
+  if (res.status !== 0) {
+    const stderr = String(res.stderr || '');
+    const absent = /exists on disk, but not in|does not exist in/i.test(stderr);
+    return absent
+      ? { exists: false, data: null }
+      : { exists: false, data: null, gitError: stderr.trim() || `git show exit ${res.status}` };
+  }
   try {
     return { exists: true, data: JSON.parse(res.stdout) };
   } catch (err) {
@@ -73,6 +88,16 @@ export function compareRatchetConfigSnapshot(relPath, baseData, headData) {
 
   const baseNums = collectNumericCaps(baseData);
   const headNums = collectNumericCaps(headData);
+  for (const [keyPath, baseVal] of baseNums.entries()) {
+    if (!headNums.has(keyPath)) {
+      violations.push({
+        code: 'RATCHET_CAP_REMOVED',
+        file: relPath,
+        key: keyPath,
+        detail: `Ratchet cap removed: ${keyPath} (was ${baseVal})`,
+      });
+    }
+  }
   for (const [keyPath, headVal] of headNums.entries()) {
     if (baseNums.has(keyPath)) {
       const baseVal = baseNums.get(keyPath);
@@ -173,8 +198,24 @@ export function runBaseVerifier({ repoRoot, baseRef = 'HEAD' } = {}) {
   const root = path.resolve(repoRoot || process.cwd());
   const violations = [];
 
+  if (!verifyBaseRef(root, baseRef)) {
+    return decide('FAIL', {
+      reason: `BASE_REF_INVALID:${baseRef}`,
+      subject: baseRef,
+      details: { violations: [{ code: 'BASE_REF_INVALID', file: '', detail: `Cannot resolve base commit: ${baseRef}` }], checkedConfigs: 0 },
+    });
+  }
+
   for (const relPath of RATCHET_CONFIG_PATHS) {
     const base = readGitShow(root, baseRef, relPath);
+    if (base.gitError) {
+      violations.push({ code: 'BASE_GIT_ERROR', file: relPath, detail: base.gitError });
+      continue;
+    }
+    if (base.error) {
+      violations.push({ code: 'BASE_PARSE_ERROR', file: relPath, detail: base.error });
+      continue;
+    }
     const head = readDiskJson(root, relPath);
     if (head.error) {
       violations.push({ code: 'RATCHET_PARSE_ERROR', file: relPath, detail: head.error });
@@ -190,11 +231,16 @@ export function runBaseVerifier({ repoRoot, baseRef = 'HEAD' } = {}) {
   }
 
   const baseMatrix = readGitShow(root, baseRef, 'config/coverage-matrix.json');
+  if (baseMatrix.gitError) {
+    violations.push({ code: 'BASE_GIT_ERROR', file: 'config/coverage-matrix.json', detail: baseMatrix.gitError });
+  } else if (baseMatrix.error) {
+    violations.push({ code: 'BASE_PARSE_ERROR', file: 'config/coverage-matrix.json', detail: baseMatrix.error });
+  }
   const headMatrix = readDiskJson(root, 'config/coverage-matrix.json');
   if (headMatrix.exists) {
     if (headMatrix.error) {
       violations.push({ code: 'COVERAGE_MATRIX_PARSE_ERROR', file: 'config/coverage-matrix.json', detail: headMatrix.error });
-    } else {
+    } else if (!baseMatrix.gitError && !baseMatrix.error) {
       violations.push(...compareCoverageMatrixSnapshot(baseMatrix.data, headMatrix.data));
     }
   } else if (baseMatrix.exists) {
@@ -202,7 +248,9 @@ export function runBaseVerifier({ repoRoot, baseRef = 'HEAD' } = {}) {
   }
 
   const baseVerifyScripts = listVerifyScriptsAtRef(root, baseRef);
-  if (baseVerifyScripts) {
+  if (!baseVerifyScripts) {
+    violations.push({ code: 'BASE_GIT_ERROR', file: 'scripts/', detail: `git ls-tree failed for ${baseRef}:scripts/` });
+  } else {
     const headVerifyScripts = listVerifyScriptsOnDisk(root);
     for (const scriptRel of headVerifyScripts) {
       if (!baseVerifyScripts.has(scriptRel)) {

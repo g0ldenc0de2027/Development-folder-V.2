@@ -26,30 +26,34 @@ function assertNoReplaceSql(sql) {
  * - PRAGMA foreign_keys = OFF/0/false/no
  * - INSERT/UPDATE OR REPLACE and REPLACE INTO
  * @param {DatabaseSync} db
- * @param {{ allowTempMigrationPragmas?: boolean }} [options]
  * @returns {DatabaseSync}
  */
-export function attachSqliteAuthorizer(db, { allowTempMigrationPragmas = false } = {}) {
-  if (typeof db?.setAuthorizer === 'function') {
-    db.setAuthorizer((actionCode, arg1, arg2) => {
-      if (actionCode === SQLITE_CONSTANTS.SQLITE_ATTACH || actionCode === SQLITE_CONSTANTS.SQLITE_DETACH) {
+export function attachSqliteAuthorizer(db) {
+  if (typeof db?.setAuthorizer !== 'function') {
+    throw new ArbiterError(
+      'ERR_SQLITE_AUTHORIZER_UNAVAILABLE',
+      500,
+      'Node.js node:sqlite DatabaseSync.setAuthorizer is required for fail-closed ledger security.',
+    );
+  }
+  db.setAuthorizer((actionCode, arg1, arg2) => {
+    if (actionCode === SQLITE_CONSTANTS.SQLITE_ATTACH || actionCode === SQLITE_CONSTANTS.SQLITE_DETACH) {
+      return SQLITE_CONSTANTS.SQLITE_DENY;
+    }
+    if (actionCode === SQLITE_CONSTANTS.SQLITE_PRAGMA) {
+      const pragmaName = String(arg1 || '').trim().toLowerCase();
+      if (ALWAYS_DENIED_PRAGMAS.has(pragmaName)) {
         return SQLITE_CONSTANTS.SQLITE_DENY;
       }
-      if (actionCode === SQLITE_CONSTANTS.SQLITE_PRAGMA) {
-        const pragmaName = String(arg1 || '').trim().toLowerCase();
-        if (ALWAYS_DENIED_PRAGMAS.has(pragmaName)) {
+      if (pragmaName === 'foreign_keys' && arg2 !== null && arg2 !== undefined) {
+        const val = String(arg2).trim().toLowerCase();
+        if (FORBIDDEN_OFF_VALUES.has(val)) {
           return SQLITE_CONSTANTS.SQLITE_DENY;
         }
-        if (pragmaName === 'foreign_keys' && !allowTempMigrationPragmas && arg2 !== null && arg2 !== undefined) {
-          const val = String(arg2).trim().toLowerCase();
-          if (FORBIDDEN_OFF_VALUES.has(val)) {
-            return SQLITE_CONSTANTS.SQLITE_DENY;
-          }
-        }
       }
-      return SQLITE_CONSTANTS.SQLITE_OK;
-    });
-  }
+    }
+    return SQLITE_CONSTANTS.SQLITE_OK;
+  });
 
   if (!db.__dfSqlGuardAttached) {
     const origExec = db.exec.bind(db);

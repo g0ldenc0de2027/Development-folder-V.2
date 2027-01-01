@@ -33,6 +33,27 @@ function schemaPattern(toolName, schema) {
 
 const UNSUPPORTED_TOOL_SCHEMA_KEYWORDS = Object.freeze(['oneOf', 'anyOf', 'allOf', '$ref']);
 
+function schemaDeepEqual(a, b) {
+  if (a === b) return true;
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    if (Array.isArray(a)) {
+      if (a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) {
+        if (!schemaDeepEqual(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    const keysA = Object.keys(a);
+    if (keysA.length !== Object.keys(b).length) return false;
+    for (const k of keysA) {
+      if (!Object.hasOwn(b, k) || !schemaDeepEqual(a[k], b[k])) return false;
+    }
+    return true;
+  }
+  return Number.isNaN(a) && Number.isNaN(b);
+}
+
 function checkSchemaPatterns(toolName, schema, seen = new WeakSet()) {
   if (!schema || typeof schema !== 'object' || seen.has(schema)) return;
   seen.add(schema);
@@ -129,13 +150,12 @@ function validateSchemaValue(toolName, schema, value, propPath = '') {
       throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} exceeds maxItems`);
     }
     if (schema.uniqueItems === true) {
-      const seenItems = new Set();
       for (let i = 0; i < value.length; i++) {
-        const key = JSON.stringify(value[i]);
-        if (seenItems.has(key)) {
-          throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} must contain unique items`);
+        for (let j = i + 1; j < value.length; j++) {
+          if (schemaDeepEqual(value[i], value[j])) {
+            throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} must contain unique items`);
+          }
         }
-        seenItems.add(key);
       }
     }
     if (schema.items) {
