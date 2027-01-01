@@ -12,6 +12,12 @@ import {
   quotaRoundRobinByBlockType,
 } from './kb-hybrid-search.mjs';
 import { redactSecrets } from './redaction.mjs';
+import {
+  createAttemptIdentity,
+  createTaskCapsule,
+  evaluateProviderUsageReceiptGate,
+  validateTaskCapsule,
+} from './continuity-contracts.mjs';
 
 const MAX_REPLY_CHARS = 12000;
 const MAX_KB_CATALOG_BYTES = 25 * 1024 * 1024;
@@ -276,6 +282,14 @@ export async function runFleetPrompt({
   timeoutMs = DEFAULT_PROMPT_TIMEOUT_MS,
   hopCount = 0,
   maxHops = DEFAULT_MAX_A2A_HOPS,
+  taskId = '',
+  accountId = 'primary',
+  previousAttempt = null,
+  usageReceipt = null,
+  enforceUsageReceipt = false,
+  budgetGate = null,
+  taskCapsule = null,
+  captureFacts = null,
   cliExecutor = null,
   circuitBreaker = null,
   bypassCircuitBreaker = false,
@@ -315,6 +329,91 @@ export async function runFleetPrompt({
       error: 'Провайдер работает в окне хоста и не имеет headless CLI.',
       providerId: runnerId,
       modelId: model,
+      latencyMs: 0,
+    };
+  }
+  let activeCapsule = taskCapsule;
+  try {
+    if (!activeCapsule && Array.isArray(captureFacts)) {
+      activeCapsule = createTaskCapsule({
+        taskId: taskId || runnerId,
+        phase: 'CAPTURE',
+        facts: captureFacts,
+      });
+    }
+    if (activeCapsule) {
+      const capCheck = validateTaskCapsule(activeCapsule, { expectedTaskId: taskId || '' });
+      if (!capCheck.ok) {
+        return {
+          ok: false,
+          errorCode: 'CAPSULE_INVALID',
+          capsuleErrorCode: capCheck.errorCode,
+          error: `TaskCapsule не прошла проверку целостности (${capCheck.errorCode}).`,
+          providerId: runnerId,
+          modelId: model,
+          latencyMs: 0,
+        };
+      }
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      errorCode: 'CAPSULE_INVALID',
+      capsuleErrorCode: String(err?.message || 'CAPSULE_CREATE_FAILED').slice(0, 64),
+      error: `Ошибка TaskCapsule: ${redactSecrets(String(err?.message || 'invalid')).slice(0, 180)}`,
+      providerId: runnerId,
+      modelId: model,
+      latencyMs: 0,
+    };
+  }
+  const cleanAccountId = String(accountId || '').trim() || 'primary';
+  const capsuleId = activeCapsule?.capsuleId || '';
+  if (enforceUsageReceipt || usageReceipt !== null) {
+    const receiptGate = evaluateProviderUsageReceiptGate({
+      receipt: usageReceipt,
+      expectedProviderId: runnerId,
+      expectedAccountId: cleanAccountId,
+    });
+    if (!receiptGate.allowed) {
+      return {
+        ok: false,
+        errorCode: receiptGate.code,
+        error: receiptGate.reason,
+        providerId: runnerId,
+        modelId: model,
+        capsuleId,
+        latencyMs: 0,
+      };
+    }
+  }
+  if (budgetGate && typeof budgetGate === 'object' && budgetGate.allowed === false) {
+    return {
+      ok: false,
+      errorCode: 'FINOPS_BUDGET_BLOCKED',
+      error: `Запуск заблокирован FinOps budget gate (${budgetGate.tier || 'BLOCK_100'}).`,
+      providerId: runnerId,
+      modelId: model,
+      capsuleId,
+      latencyMs: 0,
+    };
+  }
+  let attemptIdentity;
+  try {
+    attemptIdentity = createAttemptIdentity({
+      taskId,
+      providerId: runnerId,
+      modelId: model,
+      accountId: cleanAccountId,
+      previousAttempt,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      errorCode: 'ATTEMPT_IDENTITY_INVALID',
+      error: `Некорректная AttemptIdentity: ${redactSecrets(String(err?.message || 'invalid')).slice(0, 180)}`,
+      providerId: runnerId,
+      modelId: model,
+      capsuleId,
       latencyMs: 0,
     };
   }
@@ -391,6 +490,9 @@ export async function runFleetPrompt({
     hopCount: hopCheck.hopCount,
     nextHopCount: hopCheck.nextHopCount,
     maxHops: hopCheck.maxHops,
+    attemptIdentity,
+    closedPreviousAttempt: attemptIdentity.closedPrevious,
+    capsuleId,
   };
 }
 

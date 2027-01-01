@@ -15,6 +15,8 @@ import { collectAllTelemetry, resolvePricingRate } from '../core/telemetry-colle
 import { readAutoCalibrateSummary } from '../core/auto-calibrate-telemetry.mjs';
 import { readTokenCraftGuardConfig, readTokenCraftSummary, writeTokenCraftGuardConfig } from '../core/token-craft-telemetry.mjs';
 import { readUsageReceiptsDir } from '../core/usage-receipts.mjs';
+import { buildFinOpsGovernanceSummary, estimatePreRunCostAndQuota } from '../core/finops-governance.mjs';
+import { buildProviderUsageReceipt } from '../core/continuity-contracts.mjs';
 import {
   computeSecretSafeTaskFingerprint,
   deriveLengthFramedCacheKey,
@@ -463,8 +465,25 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
     let fleetContextXray = null;
     try { contextXray = collectLiveContextXray(); } catch { /* fail-soft */ }
     try { fleetContextXray = collectFleetContextXray(); } catch { /* fail-soft */ }
+    const usageReceiptsSnap = readUsageReceiptsDir(ctx?.roots?.dataDir || '');
+    const providerUsageReceipts = {};
+    for (const [pid, provUsage] of Object.entries(baseSnap.byProvider || {})) {
+      providerUsageReceipts[pid] = buildProviderUsageReceipt({ providerId: pid, usageProvider: provUsage });
+    }
+    const finopsGovernance = buildFinOpsGovernanceSummary({
+      snap: baseSnap,
+      fleetAnalytics,
+      arbiterLedger,
+      controlConfig,
+      pricingCatalog,
+      usageReceipts: usageReceiptsSnap,
+      evaluatedAtUtc: new Date().toISOString(),
+    });
     const nextSnapshot = {
       ...baseSnap,
+      usageReceipts: usageReceiptsSnap,
+      providerUsageReceipts,
+      finopsGovernance,
       multiAccountPool,
       waveTelemetry,
       contextXray,
@@ -517,11 +536,64 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
             mandatoryRequirements: { type: 'integer', minimum: 1, maximum: 500 },
             optionalRequirements: { type: 'integer', minimum: 0, maximum: 500 },
             historicalProjects: { type: 'array', items: { type: 'object' } },
+            providerId: { type: 'string' },
+            modelId: { type: 'string' },
+            estimatedInputTokens: { type: 'integer', minimum: 0 },
+            estimatedCachedInputTokens: { type: 'integer', minimum: 0 },
+            estimatedOutputTokens: { type: 'integer', minimum: 0 },
+            agentCount: { type: 'integer', minimum: 1, maximum: 32 },
+            budgetLimitUsd: { type: 'number', minimum: 0 },
+            spentUsd: { type: 'number', minimum: 0 },
           },
         },
         visibility: ['app', 'model'],
-        async handler(args) {
-          return { ok: true, estimate: estimateProjectEffort(args || {}) };
+        async handler(args, ctx) {
+          const estimate = estimateProjectEffort(args || {});
+          if (args?.providerId) {
+            const [pricingCatalog, controlConfig] = ctx?.store
+              ? await Promise.all([ctx.store.readPricingCatalog(), ctx.store.readControlConfig()])
+              : [null, null];
+            const configuredLimit = controlConfig?.finopsBudget?.monthlyLimitUsd;
+            const effectiveBudgetLimit = configuredLimit !== undefined && configuredLimit !== null && args.budgetLimitUsd !== undefined && args.budgetLimitUsd !== null
+              ? Math.min(Number(configuredLimit), Number(args.budgetLimitUsd))
+              : (configuredLimit ?? args.budgetLimitUsd ?? null);
+            const rawLiveMonth = cachedSnapshot?.totals?.month?.estimatedApiCostUsd;
+            const hasLiveMonth = typeof rawLiveMonth === 'number' && Number.isFinite(rawLiveMonth) && rawLiveMonth >= 0;
+            const hasCallerSpent = args.spentUsd !== undefined && args.spentUsd !== null;
+            const callerSpent = hasCallerSpent ? Number(args.spentUsd) : 0;
+            const hasBudgetLimit = effectiveBudgetLimit !== null && effectiveBudgetLimit !== undefined && effectiveBudgetLimit !== '';
+            let effectiveSpentUsd;
+            let spentSource = 'live_cache';
+            if (hasLiveMonth) {
+              effectiveSpentUsd = Number.isFinite(callerSpent) && callerSpent >= 0
+                ? Math.max(callerSpent, rawLiveMonth)
+                : callerSpent;
+            } else if (hasBudgetLimit) {
+              effectiveSpentUsd = NaN;
+              spentSource = 'missing_live_spend';
+            } else {
+              effectiveSpentUsd = hasCallerSpent ? callerSpent : 0;
+              spentSource = hasCallerSpent ? 'caller_unverified' : 'unbounded';
+            }
+            const preRunCostEstimate = {
+              ...estimatePreRunCostAndQuota({
+                providerId: args.providerId,
+                modelId: args.modelId || 'default',
+                estimatedInputTokens: args.estimatedInputTokens || 0,
+                estimatedCachedInputTokens: args.estimatedCachedInputTokens || 0,
+                estimatedOutputTokens: args.estimatedOutputTokens || 0,
+                agentCount: args.agentCount || 1,
+                pricingCatalog,
+                customPricing: controlConfig?.customPricing || {},
+                budgetLimitUsd: effectiveBudgetLimit,
+                spentUsd: effectiveSpentUsd,
+                atUtc: new Date().toISOString(),
+              }),
+              spentSource,
+            };
+            return { ok: true, estimate, preRunCostEstimate };
+          }
+          return { ok: true, estimate };
         },
       },
       {
@@ -1135,7 +1207,29 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
         });
       }
 
-      snap.usageReceipts = readUsageReceiptsDir(ctx?.roots?.dataDir || '');
+      if (snap.finopsGovernance?.reconciliation?.alert) {
+        const rec = snap.finopsGovernance.reconciliation;
+        alerts.push({
+          severity: 'warn',
+          code: 'FINOPS_RECONCILIATION_DRIFT',
+          title: `FinOps сверка: расхождение ${rec.driftPct}% (> ${rec.thresholdPct}%)`,
+          message: `Внутренняя оценка $${rec.internalCostUsd} vs отчёт провайдера $${rec.providerReportedCostUsd} (Δ $${rec.deltaUsd}).`,
+        });
+      }
+      const bgTier = snap.finopsGovernance?.budgetGate?.tier;
+      if (bgTier === 'WARN_80' || bgTier === 'BLOCK_100') {
+        const bg = snap.finopsGovernance.budgetGate;
+        alerts.push({
+          severity: bgTier === 'BLOCK_100' ? 'danger' : 'warn',
+          code: 'FINOPS_BUDGET_GATE',
+          title: bgTier === 'BLOCK_100'
+            ? `Бюджет FinOps исчерпан (${bg.utilizationPct}%)`
+            : `Бюджет FinOps близок к лимиту (${bg.utilizationPct}%)`,
+          message: `Израсходовано $${bg.spentUsd} из лимита $${bg.budgetLimitUsd}.`,
+        });
+      }
+
+      snap.usageReceipts = snap.usageReceipts || readUsageReceiptsDir(ctx?.roots?.dataDir || '');
       snap.circuitBreakerSnapshot = getPersistentLlmCircuitBreaker().getSnapshot(Date.now());
       snap.waveAEconomy = buildWaveAEconomyDiagnostics({
         projectId: ctx?.projectId || 'v2:main',
