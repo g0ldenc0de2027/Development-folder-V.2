@@ -32,3 +32,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-611 | done | T-611 — Wave S7: Windows DPAPI/Named-Pipe Broker & Transactional Execution-Intent | [T-611-wave-s7-dpapi-broker-execution-intent.md](T-611-wave-s7-dpapi-broker-execution-intent.md) |
 | T-612 | done | T-612 — Wave S8: Telemetry Provenance, Accessible Board, Offline Catalog/RoE & Sidecar Security | [T-612-wave-s8-provenance-board-roe-sidecar.md](T-612-wave-s8-provenance-board-roe-sidecar.md) |
 | T-613 | done | T-613 — Zero-Recurrence DF v4 Phase 1: Immunity v2 (IMM-08..13), Debt Register, Live Canaries & Parallel Quality Gate | [T-613-zero-recurrence-phase1-barriers.md](T-613-zero-recurrence-phase1-barriers.md) |
+| T-614 | done | T-614 — Wave R0a: MCP Registry, DAG/FSM, Broker SSRF, Win-Safe-IO & Targeted Mutation >=75% | [T-614-wave-r0a-core-state-registry-security.md](T-614-wave-r0a-core-state-registry-security.md) |

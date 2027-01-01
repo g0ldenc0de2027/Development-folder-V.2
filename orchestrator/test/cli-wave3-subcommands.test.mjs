@@ -6,6 +6,11 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runCli } from '../src/cli.mjs';
 import {
+  runAdaptersCommandAsync,
+  runMergeTrainCommandAsync,
+  runTelemetryAuditCommandAsync,
+} from '../src/runtime/cli-subcommands-extra.mjs';
+import {
   SEVEN_CORRELATION_FIELDS,
   buildSanitizedGenAiSpan,
   exportOtelSpan,
@@ -42,7 +47,26 @@ test('T-546: Wave 3 read-only CLI commands (adapters, context-map, merge-train, 
   assert.equal(ta.data.command, 'telemetry-audit');
   assert.equal(ta.data.ok, true);
   assert.equal(ta.data.correlationFieldsCount, 7);
-  assert.equal(ta.data.otelHttpExporterReady, true);
+  assert.equal(ta.data.otelHttpExporterReady, false);
+  assert.equal(ta.data.otelProbeMode, 'requires_async');
+});
+
+test('T-614: async CLI probes genuinely await conformance, merge-train, and OTel skip path', async () => {
+  const ad = await runAdaptersCommandAsync();
+  assert.equal(ad.ok, true);
+  assert.equal(ad.conformanceProbeMode, 'live_awaited');
+  assert.equal(ad.conformanceFailClosedOk, true);
+  assert.equal(ad.conformanceRunnerReady, true);
+
+  const mt = await runMergeTrainCommandAsync();
+  assert.equal(mt.ok, true);
+  assert.equal(mt.bisectProbeMode, 'live_awaited');
+  assert.equal(mt.bisectTrainReady, true);
+
+  const ta = await runTelemetryAuditCommandAsync();
+  assert.equal(ta.ok, true);
+  assert.equal(ta.otelProbeMode, 'live_awaited');
+  assert.equal(ta.otelHttpExporterReady, true);
 });
 
 test('T-555: exportOtelSpan skips unconfigured, posts sanitized OTLP JSON to loopback HTTP server, and reports HTTP 500 honestly', async (t) => {

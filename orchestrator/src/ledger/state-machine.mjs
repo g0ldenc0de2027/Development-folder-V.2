@@ -28,6 +28,7 @@ import {
   settleReservationInTx
 } from './budget-tx.mjs';
 import { recordPilotSubmission } from './pilot-parser.mjs';
+import { assertActiveRunFencing, assertIdempotentEvent } from './state-machine-guards.mjs';
 
 const LEASE_EXTEND_DRIFT_MS = 30_000;
 
@@ -807,23 +808,11 @@ export class ArbiterLedger {
     nowUtc = new Date().toISOString()
   }) {
     return withImmediateTx(this.db, () => {
-      const existingEvent = this.db.prepare('SELECT seq FROM events WHERE event_id = ?').get(eventId);
-      if (existingEvent) {
+      if (assertIdempotentEvent(this.db, { eventId, expectedEventType: 'RUN_PAUSED', expectedRunId: runId, matchFields: { activeToolCallId: activeToolCallId ?? null, observation: observation ?? null } })) {
         const currentRun = this.getRun(runId);
         return { duplicate: true, paused: true, run: currentRun, task: currentRun ? this.getTask(currentRun.task_id) : null };
       }
-
-      const run = this.getRun(runId);
-      if (!run) {
-        throw new ArbiterError('ERR_RUN_NOT_FOUND', 404, `Run "${runId}" not found.`);
-      }
-      if (!['STARTING', 'RUNNING'].includes(run.state)) {
-        throw new ArbiterError('ERR_INVALID_TRANSITION', 409, `Cannot pause run "${runId}" in state "${run.state}".`);
-      }
-      const assignment = this.getAssignment(run.assignment_id);
-      if (!assignment || assignment.status !== 'ACTIVE' || assignment.fencing_token !== fencingToken) {
-        throw new ArbiterError('ERR_STALE_FENCING_TOKEN', 409, 'Stale fencing token on pauseRun.');
-      }
+      const { run } = assertActiveRunFencing(this, runId, fencingToken, 'pauseRun', ['STARTING', 'RUNNING']);
 
       const task = this.getTask(run.task_id);
       const pausePayload = observation ? { activeToolCallId, observation } : null;
@@ -885,23 +874,11 @@ export class ArbiterLedger {
     }
 
     return withImmediateTx(this.db, () => {
-      const existingEvent = this.db.prepare('SELECT seq FROM events WHERE event_id = ?').get(eventId);
-      if (existingEvent) {
+      if (assertIdempotentEvent(this.db, { eventId, expectedEventType: 'RUN_INTERRUPTED', expectedRunId: runId, matchFields: { toolCallId, reason } })) {
         const currentRun = this.getRun(runId);
         return { duplicate: true, interrupted: true, run: currentRun, task: currentRun ? this.getTask(currentRun.task_id) : null };
       }
-
-      const run = this.getRun(runId);
-      if (!run) {
-        throw new ArbiterError('ERR_RUN_NOT_FOUND', 404, `Run "${runId}" not found.`);
-      }
-      if (!['STARTING', 'RUNNING', 'PAUSED'].includes(run.state)) {
-        throw new ArbiterError('ERR_INVALID_TRANSITION', 409, `Cannot interrupt run "${runId}" in state "${run.state}".`);
-      }
-      const assignment = this.getAssignment(run.assignment_id);
-      if (!assignment || assignment.status !== 'ACTIVE' || assignment.fencing_token !== fencingToken) {
-        throw new ArbiterError('ERR_STALE_FENCING_TOKEN', 409, 'Stale fencing token on interruptRun.');
-      }
+      const { run, assignment } = assertActiveRunFencing(this, runId, fencingToken, 'interruptRun', ['STARTING', 'RUNNING', 'PAUSED']);
 
       const task = this.getTask(run.task_id);
       const nextCancelEpoch = Number(task.cancel_epoch) + 1;
@@ -1001,23 +978,11 @@ export class ArbiterLedger {
     nowUtc = new Date().toISOString()
   }) {
     return withImmediateTx(this.db, () => {
-      const existingEvent = this.db.prepare('SELECT seq FROM events WHERE event_id = ?').get(eventId);
-      if (existingEvent) {
+      if (assertIdempotentEvent(this.db, { eventId, expectedEventType: 'RUN_TIMEOUT_INDETERMINATE', expectedRunId: runId })) {
         const currentRun = this.getRun(runId);
         return { duplicate: true, run: currentRun, task: currentRun ? this.getTask(currentRun.task_id) : null };
       }
-
-      const run = this.getRun(runId);
-      if (!run) {
-        throw new ArbiterError('ERR_RUN_NOT_FOUND', 404, `Run "${runId}" not found.`);
-      }
-      if (!['STARTING', 'RUNNING'].includes(run.state)) {
-        throw new ArbiterError('ERR_INVALID_TRANSITION', 409, `Cannot timeout run "${runId}" from terminal/non-active state "${run.state}".`);
-      }
-      const assignment = this.getAssignment(run.assignment_id);
-      if (!assignment || assignment.status !== 'ACTIVE' || assignment.fencing_token !== fencingToken) {
-        throw new ArbiterError('ERR_STALE_FENCING_TOKEN', 409, 'Stale fencing token on markExternalEffectTimeout.');
-      }
+      const { run, assignment } = assertActiveRunFencing(this, runId, fencingToken, 'markExternalEffectTimeout', ['STARTING', 'RUNNING']);
       const task = this.getTask(run.task_id);
 
       this.db.prepare(`
@@ -1092,8 +1057,7 @@ export class ArbiterLedger {
     nowUtc = new Date().toISOString()
   }) {
     return withImmediateTx(this.db, () => {
-      const existingEvent = this.db.prepare('SELECT seq FROM events WHERE event_id = ?').get(eventId);
-      if (existingEvent) {
+      if (assertIdempotentEvent(this.db, { eventId, expectedEventType: 'TASK_REVISION_OPENED', expectedTaskId: taskId, matchFields: newSpecEpoch ? { newSpecEpoch } : null })) {
         return this.getTask(taskId);
       }
 
@@ -1417,16 +1381,9 @@ export class ArbiterLedger {
     nowUtc = new Date().toISOString()
   }) {
     return withImmediateTx(this.db, () => {
-      const run = this.getRun(runId);
-      if (!run) {
-        throw new ArbiterError('ERR_RUN_NOT_FOUND', 404, `Run "${runId}" not found.`);
-      }
-      const assignment = this.getAssignment(run.assignment_id);
-      if (!assignment || assignment.status !== 'ACTIVE' || assignment.fencing_token !== fencingToken) {
-        throw new ArbiterError('ERR_STALE_FENCING_TOKEN', 409, 'Stale fencing token on markRunSpawned.');
-      }
+      const { run } = assertActiveRunFencing(this, runId, fencingToken, 'markRunSpawned', ['STARTING']);
 
-      this.db.prepare(`
+      const upd = this.db.prepare(`
         UPDATE runs
         SET state = 'RUNNING',
             os_pid = ?,
@@ -1435,8 +1392,11 @@ export class ArbiterLedger {
             external_session_id = COALESCE(?, external_session_id),
             last_progress_utc = ?,
             last_probe_utc = ?
-        WHERE run_id = ?
+        WHERE run_id = ? AND state = 'STARTING'
       `).run(osPid, osPidStartUtc || nowUtc, bootId || run.boot_id, externalSessionId, nowUtc, nowUtc, runId);
+      if (upd.changes !== 1) {
+        throw new ArbiterError('ERR_INVALID_TRANSITION', 409, `Cannot mark run "${runId}" spawned from non-STARTING state.`);
+      }
 
       appendEvent(this.db, {
         eventId: `run-spawned-${runId}`,
@@ -1456,14 +1416,7 @@ export class ArbiterLedger {
    */
   recordRunProgress({ runId, fencingToken, progressCursor, nowUtc = new Date().toISOString() }) {
     return withImmediateTx(this.db, () => {
-      const run = this.getRun(runId);
-      if (!run) {
-        throw new ArbiterError('ERR_RUN_NOT_FOUND', 404, `Run "${runId}" not found.`);
-      }
-      const assignment = this.getAssignment(run.assignment_id);
-      if (!assignment || assignment.status !== 'ACTIVE' || assignment.fencing_token !== fencingToken) {
-        throw new ArbiterError('ERR_STALE_FENCING_TOKEN', 409, 'Stale fencing token on recordRunProgress.');
-      }
+      assertActiveRunFencing(this, runId, fencingToken, 'recordRunProgress');
 
       this.db.prepare(`
         UPDATE runs

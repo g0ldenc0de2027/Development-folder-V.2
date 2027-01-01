@@ -5,7 +5,7 @@
   "policy": "strictly_decreasing_zero_new_debt",
   "targetFinalCount": 0,
   "targetZeroWave": "R2",
-  "maxEntries": 47,
+  "maxEntries": 35,
   "maxTestOnlyUnreferencedExports": 27,
   "allowedImpIds": [
     "IMP-0339",
@@ -30,52 +30,321 @@
     "IMP-0358"
   ],
   "entries": [
-    { "id": "DEBT-001", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/aud0003-p1-remediation.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91" },
-    { "id": "DEBT-002", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/audit-analytics.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91" },
-    { "id": "DEBT-003", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/audit-combine-wave2.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91" },
-    { "id": "DEBT-004", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/audit-combine-wave3.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91" },
-    { "id": "DEBT-005", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/audit-combine-wave4.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91" },
-    { "id": "DEBT-006", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/crossmem-intelligence.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91" },
-    { "id": "DEBT-007", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/design-studio-v3-wave1.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91" },
-    { "id": "DEBT-008", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/design-studio-v3-wave3.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91" },
-    { "id": "DEBT-009", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/design-studio-v3-wave4.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91" },
-    { "id": "DEBT-010", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/df-studio-mcp-cockpit.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() bypassing registry.invokeTool() on 2ac8e91 (DF-F01)" },
-    { "id": "DEBT-011", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/improvement-journal.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91" },
-    { "id": "DEBT-012", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/t575-legacy-mining-upgrades.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91" },
-    { "id": "DEBT-013", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/t578-hybrid-ci-runner-manager.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91" },
-    { "id": "DEBT-014", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/t587-wave2-second-brain.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91" },
-    { "id": "DEBT-015", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/t588-wave3-security-reliability.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91" },
-    { "id": "DEBT-016", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/t589-wave4-quality-ui.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91" },
-    { "id": "DEBT-017", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/t608-craft-cdp-a2a-guards.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91" },
-    { "id": "DEBT-018", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/t610-wave-s6-finops-continuity-manifests.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91" },
-    { "id": "DEBT-019", "ruleId": "IMM-08", "impId": "IMP-0339", "wave": "R0", "file": "control-center/test/v21-resilience.test.mjs", "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT", "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91" },
-    { "id": "DEBT-020", "ruleId": "IMM-09", "impId": "IMP-0340", "wave": "R2", "file": "control-center/src/modules/spec-gate-security.mjs", "code": "T_PROBE", "reason": "Pre-existing T-PROBE constant readiness check on 2ac8e91 (DF-F02)" },
-    { "id": "DEBT-021", "ruleId": "IMM-09", "impId": "IMP-0340", "wave": "R2", "file": "control-center/src/modules/spec-gate-security.mjs", "code": "NOT_INITIALIZED_OK_TRUE", "reason": "Pre-existing NOT_INITIALIZED -> ok: true fallback on 2ac8e91 (DF-F02)" },
-    { "id": "DEBT-022", "ruleId": "IMM-09", "impId": "IMP-0340", "wave": "R2", "file": "control-center/src/modules/spec-gate-security.mjs", "code": "GUARD_UNWIRED:runExecutionIntentAdmission", "reason": "Pre-existing runExecutionIntentAdmission has 0 production callers on 2ac8e91 (DF-F02)" },
-    { "id": "DEBT-023", "ruleId": "IMM-09", "impId": "IMP-0340", "wave": "R2", "file": "control-center/src/core/execution-intent-store.mjs", "code": "NOT_INITIALIZED_OK_TRUE", "reason": "Pre-existing verifyExecutionIntentArtifactsReadOnly returns ok: true on NOT_INITIALIZED (DF-F02)" },
-    { "id": "DEBT-024", "ruleId": "IMM-09", "impId": "IMP-0341", "wave": "R1", "file": "control-center/src/core/fleet-prompt-runner.mjs", "code": "GUARD_UNWIRED:budgetGate", "reason": "Pre-existing budgetGate defaults to null in fleet-prompt-runner.mjs (DF-F03)" },
-    { "id": "DEBT-025", "ruleId": "IMM-09", "impId": "IMP-0343", "wave": "R0", "file": "orchestrator/src/runtime/cli-subcommands-extra.mjs", "code": "PROBE_KEY", "reason": "Pre-existing probeKey constant self-probe in runAdaptersCommand (DF-F05)" },
-    { "id": "DEBT-026", "ruleId": "IMM-09", "impId": "IMP-0343", "wave": "R0", "file": "orchestrator/src/runtime/cli-subcommands-extra.mjs", "code": "UNAWAITED_ASYNC_BOOLEAN", "reason": "Pre-existing Boolean(confProbe) unawaited Promise always evaluates true (DF-F13)" },
-    { "id": "DEBT-027", "ruleId": "IMM-09", "impId": "IMP-0343", "wave": "R2", "file": "orchestrator/src/runtime/cli-subcommands-extra.mjs", "code": "GUARD_UNWIRED:CredentialBroker", "reason": "Pre-existing CredentialBroker instantiated only in diagnostic runAdaptersCommand (DF-F05)" },
-    { "id": "DEBT-028", "ruleId": "IMM-09", "impId": "IMP-0347", "wave": "R2", "file": "control-center/src/server/engine-factory.mjs", "code": "GUARD_UNWIRED:PolicyKernel", "reason": "Pre-existing createControlCenterContext leaves emergencyState/policySubject/approvalStore uninitialized (DF-POL1)" },
-    { "id": "DEBT-029", "ruleId": "IMM-10", "impId": "IMP-0353", "wave": "R0", "file": "orchestrator/src/runtime/appcontainer-sandbox.mjs", "code": "ADD_TYPE_IN_JS", "reason": "Pre-existing inline Add-Type -TypeDefinition inside JS string on 2ac8e91 (DF-SEC01)" },
-    { "id": "DEBT-030", "ruleId": "IMM-10", "impId": "IMP-0353", "wave": "R0", "file": "orchestrator/src/runtime/appcontainer-sandbox.mjs", "code": "LP_ENV_ZERO", "reason": "Pre-existing CreateProcessW lpEnvironment=IntPtr.Zero leaks host env on 2ac8e91 (DF-SEC01)" },
-    { "id": "DEBT-031", "ruleId": "IMM-10", "impId": "IMP-0342", "wave": "R0", "file": "orchestrator/src/runtime/job-object.mjs", "code": "ADD_TYPE_IN_JS", "reason": "Pre-existing inline Add-Type -TypeDefinition inside JS string on 2ac8e91 (DF-F04)" },
-    { "id": "DEBT-032", "ruleId": "IMM-10", "impId": "IMP-0358", "wave": "R0", "file": "control-center/src/ui/template.html", "code": "CSP_UNSAFE_INLINE_SCRIPT", "reason": "Pre-existing script-src 'unsafe-inline' in template.html on 2ac8e91 (DF-UI04)" },
-    { "id": "DEBT-033", "ruleId": "IMM-10", "impId": "IMP-0358", "wave": "R0", "file": "control-center/src/ui/token-watch-template.html", "code": "CSP_UNSAFE_INLINE_SCRIPT", "reason": "Pre-existing script-src 'unsafe-inline' in token-watch-template.html on 2ac8e91 (DF-UI04)" },
-    { "id": "DEBT-034", "ruleId": "IMM-10", "impId": "IMP-0342", "wave": "R0", "file": "scripts/lib/FactoryCi.ps1", "code": "CMD_SLASH_C", "reason": "Pre-existing cmd /c taskkill invocation on 2ac8e91" },
-    { "id": "DEBT-035", "ruleId": "IMM-10", "impId": "IMP-0342", "wave": "R0", "file": "scripts/local-ci/sandbox.ps1", "code": "CMD_SLASH_C", "reason": "Pre-existing cmd.exe /c LogonCommand invocation on 2ac8e91" },
-    { "id": "DEBT-036", "ruleId": "IMM-11", "impId": "IMP-0358", "wave": "R0", "file": "desktop/src/main.mjs", "code": "DESKTOP_ALLOWLIST_PARITY:canCreateProject", "reason": "Pre-existing Desktop advanced mode advertises canCreateProject without app_factory_action/app_save_project_plan in DESKTOP_ALLOWED_UI_TOOLS (DF-UI03)" },
-    { "id": "DEBT-037", "ruleId": "CANARY-DESKTOP", "impId": "IMP-0339", "wave": "R0", "file": "control-center/src/modules/registry.mjs", "code": "CANARY_MCP_PARAMS_ADDITIONAL_PROPS", "reason": "Pre-existing inverted additionalProperties in registry.mjs rejects params.projectRoot on app_df_studio_mcp_action (DF-F01)" },
-    { "id": "DEBT-038", "ruleId": "CANARY-DESKTOP", "impId": "IMP-0358", "wave": "R0", "file": "desktop/src/main.mjs", "code": "CANARY_DESKTOP_TOOL_NOT_ALLOWED:app_factory_action", "reason": "Pre-existing Desktop server blocks app_factory_action with DESKTOP_TOOL_NOT_ALLOWED despite UI advertising canCreateProject (DF-UI03)" },
-    { "id": "DEBT-039", "ruleId": "IMM-13", "impId": "IMP-0339", "wave": "R0", "file": "control-center/src/modules/registry.mjs", "code": "MUTATION_BELOW_75", "floorKillRatePct": 20, "reason": "Pre-existing targeted mutation kill rate 20.0% (1/5) on 2ac8e91; non-regressing floor ratchet until Phase 2 reaches >=75%" },
-    { "id": "DEBT-040", "ruleId": "IMM-13", "impId": "IMP-0348", "wave": "R0", "file": "orchestrator/src/scheduler/dag-scheduler.mjs", "code": "MUTATION_BELOW_75", "floorKillRatePct": 66.7, "reason": "Pre-existing targeted mutation kill rate 66.7% (4/6) on 2ac8e91; non-regressing floor ratchet until Phase 2 reaches >=75%" },
-    { "id": "DEBT-041", "ruleId": "IMM-13", "impId": "IMP-0350", "wave": "R0", "file": "orchestrator/src/ledger/state-machine.mjs", "code": "MUTATION_BELOW_75", "floorKillRatePct": 16.7, "reason": "Pre-existing targeted mutation kill rate 16.7% (1/6) on 2ac8e91; non-regressing floor ratchet until Phase 2 reaches >=75%" },
-    { "id": "DEBT-042", "ruleId": "IMM-13", "impId": "IMP-0349", "wave": "R2", "file": "control-center/src/core/execution-intent-store.mjs", "code": "MUTATION_BELOW_75", "floorKillRatePct": 25, "reason": "Pre-existing targeted mutation kill rate 25.0% (2/8) on 2ac8e91; non-regressing floor ratchet until Phase 2 reaches >=75%" },
-    { "id": "DEBT-043", "ruleId": "IMM-13", "impId": "IMP-0354", "wave": "R0", "file": "control-center/src/core/win-safe-io.mjs", "code": "MUTATION_BELOW_75", "floorKillRatePct": 12.5, "reason": "Pre-existing targeted mutation kill rate 12.5% (1/8) on 2ac8e91; non-regressing floor ratchet until Phase 2 reaches >=75%" },
-    { "id": "DEBT-044", "ruleId": "IMM-13", "impId": "IMP-0355", "wave": "R0", "file": "orchestrator/src/adapters/credential-broker.mjs", "code": "MUTATION_BELOW_75", "floorKillRatePct": 12.5, "reason": "Pre-existing targeted mutation kill rate 12.5% (1/8) on 2ac8e91; non-regressing floor ratchet until Phase 2 reaches >=75%" },
-    { "id": "DEBT-045", "ruleId": "IMM-10", "impId": "IMP-0357", "wave": "R1", "file": "control-center/src/core/cache-engine.mjs", "code": "BLOCKING_ATOMICS_WAIT", "reason": "Pre-existing Atomics.wait() blocks event loop up to 5000ms on 2ac8e91 (DF-PRF01)" },
-    { "id": "DEBT-046", "ruleId": "IMM-10", "impId": "IMP-0352", "wave": "R1", "file": "control-center/src/core/llm-circuit-breaker-store.mjs", "code": "BLOCKING_ATOMICS_WAIT", "reason": "Pre-existing Atomics.wait() sleep in circuit breaker persistence on 2ac8e91 (DF-SYS08)" },
-    { "id": "DEBT-047", "ruleId": "IMM-10", "impId": "IMP-0354", "wave": "R0", "file": "control-center/src/core/win-safe-io.mjs", "code": "BLOCKING_ATOMICS_WAIT", "reason": "Pre-existing Atomics.wait() sync sleep helper in win-safe-io on 2ac8e91 (DF-SEC04)" }
+    {
+      "id": "DEBT-001",
+      "ruleId": "IMM-08",
+      "impId": "IMP-0339",
+      "wave": "R0",
+      "file": "control-center/test/aud0003-p1-remediation.test.mjs",
+      "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT",
+      "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91"
+    },
+    {
+      "id": "DEBT-002",
+      "ruleId": "IMM-08",
+      "impId": "IMP-0339",
+      "wave": "R0",
+      "file": "control-center/test/audit-analytics.test.mjs",
+      "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT",
+      "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91"
+    },
+    {
+      "id": "DEBT-003",
+      "ruleId": "IMM-08",
+      "impId": "IMP-0339",
+      "wave": "R0",
+      "file": "control-center/test/audit-combine-wave2.test.mjs",
+      "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT",
+      "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91"
+    },
+    {
+      "id": "DEBT-004",
+      "ruleId": "IMM-08",
+      "impId": "IMP-0339",
+      "wave": "R0",
+      "file": "control-center/test/audit-combine-wave3.test.mjs",
+      "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT",
+      "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91"
+    },
+    {
+      "id": "DEBT-005",
+      "ruleId": "IMM-08",
+      "impId": "IMP-0339",
+      "wave": "R0",
+      "file": "control-center/test/audit-combine-wave4.test.mjs",
+      "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT",
+      "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91"
+    },
+    {
+      "id": "DEBT-006",
+      "ruleId": "IMM-08",
+      "impId": "IMP-0339",
+      "wave": "R0",
+      "file": "control-center/test/crossmem-intelligence.test.mjs",
+      "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT",
+      "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91"
+    },
+    {
+      "id": "DEBT-007",
+      "ruleId": "IMM-08",
+      "impId": "IMP-0339",
+      "wave": "R0",
+      "file": "control-center/test/design-studio-v3-wave1.test.mjs",
+      "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT",
+      "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91"
+    },
+    {
+      "id": "DEBT-008",
+      "ruleId": "IMM-08",
+      "impId": "IMP-0339",
+      "wave": "R0",
+      "file": "control-center/test/design-studio-v3-wave3.test.mjs",
+      "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT",
+      "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91"
+    },
+    {
+      "id": "DEBT-009",
+      "ruleId": "IMM-08",
+      "impId": "IMP-0339",
+      "wave": "R0",
+      "file": "control-center/test/design-studio-v3-wave4.test.mjs",
+      "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT",
+      "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91"
+    },
+    {
+      "id": "DEBT-011",
+      "ruleId": "IMM-08",
+      "impId": "IMP-0339",
+      "wave": "R0",
+      "file": "control-center/test/improvement-journal.test.mjs",
+      "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT",
+      "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91"
+    },
+    {
+      "id": "DEBT-012",
+      "ruleId": "IMM-08",
+      "impId": "IMP-0339",
+      "wave": "R0",
+      "file": "control-center/test/t575-legacy-mining-upgrades.test.mjs",
+      "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT",
+      "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91"
+    },
+    {
+      "id": "DEBT-013",
+      "ruleId": "IMM-08",
+      "impId": "IMP-0339",
+      "wave": "R0",
+      "file": "control-center/test/t578-hybrid-ci-runner-manager.test.mjs",
+      "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT",
+      "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91"
+    },
+    {
+      "id": "DEBT-014",
+      "ruleId": "IMM-08",
+      "impId": "IMP-0339",
+      "wave": "R0",
+      "file": "control-center/test/t587-wave2-second-brain.test.mjs",
+      "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT",
+      "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91"
+    },
+    {
+      "id": "DEBT-016",
+      "ruleId": "IMM-08",
+      "impId": "IMP-0339",
+      "wave": "R0",
+      "file": "control-center/test/t589-wave4-quality-ui.test.mjs",
+      "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT",
+      "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91"
+    },
+    {
+      "id": "DEBT-017",
+      "ruleId": "IMM-08",
+      "impId": "IMP-0339",
+      "wave": "R0",
+      "file": "control-center/test/t608-craft-cdp-a2a-guards.test.mjs",
+      "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT",
+      "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91"
+    },
+    {
+      "id": "DEBT-018",
+      "ruleId": "IMM-08",
+      "impId": "IMP-0339",
+      "wave": "R0",
+      "file": "control-center/test/t610-wave-s6-finops-continuity-manifests.test.mjs",
+      "code": "DIRECT_HANDLER_WITHOUT_ENTRYPOINT",
+      "reason": "Pre-existing test calls tool.handler() without paired registry.invokeTool() test on 2ac8e91"
+    },
+    {
+      "id": "DEBT-020",
+      "ruleId": "IMM-09",
+      "impId": "IMP-0340",
+      "wave": "R2",
+      "file": "control-center/src/modules/spec-gate-security.mjs",
+      "code": "T_PROBE",
+      "reason": "Pre-existing T-PROBE constant readiness check on 2ac8e91 (DF-F02)"
+    },
+    {
+      "id": "DEBT-021",
+      "ruleId": "IMM-09",
+      "impId": "IMP-0340",
+      "wave": "R2",
+      "file": "control-center/src/modules/spec-gate-security.mjs",
+      "code": "NOT_INITIALIZED_OK_TRUE",
+      "reason": "Pre-existing NOT_INITIALIZED -> ok: true fallback on 2ac8e91 (DF-F02)"
+    },
+    {
+      "id": "DEBT-022",
+      "ruleId": "IMM-09",
+      "impId": "IMP-0340",
+      "wave": "R2",
+      "file": "control-center/src/modules/spec-gate-security.mjs",
+      "code": "GUARD_UNWIRED:runExecutionIntentAdmission",
+      "reason": "Pre-existing runExecutionIntentAdmission has 0 production callers on 2ac8e91 (DF-F02)"
+    },
+    {
+      "id": "DEBT-023",
+      "ruleId": "IMM-09",
+      "impId": "IMP-0340",
+      "wave": "R2",
+      "file": "control-center/src/core/execution-intent-store.mjs",
+      "code": "NOT_INITIALIZED_OK_TRUE",
+      "reason": "Pre-existing verifyExecutionIntentArtifactsReadOnly returns ok: true on NOT_INITIALIZED (DF-F02)"
+    },
+    {
+      "id": "DEBT-024",
+      "ruleId": "IMM-09",
+      "impId": "IMP-0341",
+      "wave": "R1",
+      "file": "control-center/src/core/fleet-prompt-runner.mjs",
+      "code": "GUARD_UNWIRED:budgetGate",
+      "reason": "Pre-existing budgetGate defaults to null in fleet-prompt-runner.mjs (DF-F03)"
+    },
+    {
+      "id": "DEBT-027",
+      "ruleId": "IMM-09",
+      "impId": "IMP-0343",
+      "wave": "R2",
+      "file": "orchestrator/src/runtime/cli-subcommands-extra.mjs",
+      "code": "GUARD_UNWIRED:CredentialBroker",
+      "reason": "Pre-existing CredentialBroker instantiated only in diagnostic runAdaptersCommand (DF-F05)"
+    },
+    {
+      "id": "DEBT-028",
+      "ruleId": "IMM-09",
+      "impId": "IMP-0347",
+      "wave": "R2",
+      "file": "control-center/src/server/engine-factory.mjs",
+      "code": "GUARD_UNWIRED:PolicyKernel",
+      "reason": "Pre-existing createControlCenterContext leaves emergencyState/policySubject/approvalStore uninitialized (DF-POL1)"
+    },
+    {
+      "id": "DEBT-029",
+      "ruleId": "IMM-10",
+      "impId": "IMP-0353",
+      "wave": "R0",
+      "file": "orchestrator/src/runtime/appcontainer-sandbox.mjs",
+      "code": "ADD_TYPE_IN_JS",
+      "reason": "Pre-existing inline Add-Type -TypeDefinition inside JS string on 2ac8e91 (DF-SEC01)"
+    },
+    {
+      "id": "DEBT-030",
+      "ruleId": "IMM-10",
+      "impId": "IMP-0353",
+      "wave": "R0",
+      "file": "orchestrator/src/runtime/appcontainer-sandbox.mjs",
+      "code": "LP_ENV_ZERO",
+      "reason": "Pre-existing CreateProcessW lpEnvironment=IntPtr.Zero leaks host env on 2ac8e91 (DF-SEC01)"
+    },
+    {
+      "id": "DEBT-031",
+      "ruleId": "IMM-10",
+      "impId": "IMP-0342",
+      "wave": "R0",
+      "file": "orchestrator/src/runtime/job-object.mjs",
+      "code": "ADD_TYPE_IN_JS",
+      "reason": "Pre-existing inline Add-Type -TypeDefinition inside JS string on 2ac8e91 (DF-F04)"
+    },
+    {
+      "id": "DEBT-032",
+      "ruleId": "IMM-10",
+      "impId": "IMP-0358",
+      "wave": "R0",
+      "file": "control-center/src/ui/template.html",
+      "code": "CSP_UNSAFE_INLINE_SCRIPT",
+      "reason": "Pre-existing script-src 'unsafe-inline' in template.html on 2ac8e91 (DF-UI04)"
+    },
+    {
+      "id": "DEBT-033",
+      "ruleId": "IMM-10",
+      "impId": "IMP-0358",
+      "wave": "R0",
+      "file": "control-center/src/ui/token-watch-template.html",
+      "code": "CSP_UNSAFE_INLINE_SCRIPT",
+      "reason": "Pre-existing script-src 'unsafe-inline' in token-watch-template.html on 2ac8e91 (DF-UI04)"
+    },
+    {
+      "id": "DEBT-034",
+      "ruleId": "IMM-10",
+      "impId": "IMP-0342",
+      "wave": "R0",
+      "file": "scripts/lib/FactoryCi.ps1",
+      "code": "CMD_SLASH_C",
+      "reason": "Pre-existing cmd /c taskkill invocation on 2ac8e91"
+    },
+    {
+      "id": "DEBT-035",
+      "ruleId": "IMM-10",
+      "impId": "IMP-0342",
+      "wave": "R0",
+      "file": "scripts/local-ci/sandbox.ps1",
+      "code": "CMD_SLASH_C",
+      "reason": "Pre-existing cmd.exe /c LogonCommand invocation on 2ac8e91"
+    },
+    {
+      "id": "DEBT-036",
+      "ruleId": "IMM-11",
+      "impId": "IMP-0358",
+      "wave": "R0",
+      "file": "desktop/src/main.mjs",
+      "code": "DESKTOP_ALLOWLIST_PARITY:canCreateProject",
+      "reason": "Pre-existing Desktop advanced mode advertises canCreateProject without app_factory_action/app_save_project_plan in DESKTOP_ALLOWED_UI_TOOLS (DF-UI03)"
+    },
+    {
+      "id": "DEBT-038",
+      "ruleId": "CANARY-DESKTOP",
+      "impId": "IMP-0358",
+      "wave": "R0",
+      "file": "desktop/src/main.mjs",
+      "code": "CANARY_DESKTOP_TOOL_NOT_ALLOWED:app_factory_action",
+      "reason": "Pre-existing Desktop server blocks app_factory_action with DESKTOP_TOOL_NOT_ALLOWED despite UI advertising canCreateProject (DF-UI03)"
+    },
+    {
+      "id": "DEBT-042",
+      "ruleId": "IMM-13",
+      "impId": "IMP-0349",
+      "wave": "R2",
+      "file": "control-center/src/core/execution-intent-store.mjs",
+      "code": "MUTATION_BELOW_75",
+      "floorKillRatePct": 25,
+      "reason": "Pre-existing targeted mutation kill rate 25.0% (2/8) on 2ac8e91; non-regressing floor ratchet until Phase 2 reaches >=75%"
+    },
+    {
+      "id": "DEBT-045",
+      "ruleId": "IMM-10",
+      "impId": "IMP-0357",
+      "wave": "R1",
+      "file": "control-center/src/core/cache-engine.mjs",
+      "code": "BLOCKING_ATOMICS_WAIT",
+      "reason": "Pre-existing Atomics.wait() blocks event loop up to 5000ms on 2ac8e91 (DF-PRF01)"
+    },
+    {
+      "id": "DEBT-046",
+      "ruleId": "IMM-10",
+      "impId": "IMP-0352",
+      "wave": "R1",
+      "file": "control-center/src/core/llm-circuit-breaker-store.mjs",
+      "code": "BLOCKING_ATOMICS_WAIT",
+      "reason": "Pre-existing Atomics.wait() sleep in circuit breaker persistence on 2ac8e91 (DF-SYS08)"
+    }
   ]
 }

@@ -285,18 +285,63 @@ test('T-278 #5: Hardened adversarial regressions (IPv6 hex SSRF, lease expiry, D
   // 1. IPv6 hex IPv4-mapped & multicast SSRF + parent env key scrub + b64/URL DLP + unknown dataClass + expired lease
   assert.equal(isRestrictedIpAddress('::ffff:7f00:0001'), true);
   assert.equal(isRestrictedIpAddress('ff02::1'), true);
+  // T-614 IMP-0355 (DF-SEC05): IPv4-compatible ::/96, IPv4-translated, Teredo, site-local, malformed & bracketed IPv6
+  for (const addr of [
+    '::10.0.0.1',
+    '::127.0.0.1',
+    '::169.254.169.254',
+    '::ffff:0:127.0.0.1',
+    '2001:0000:4136:e378:8000:63bf:3fff:fdd2',
+    'fec0::1',
+    '[::1]',
+    '1::2::3',
+    '2001:db8::',
+    '2606:4700:4700:0:0:0:1111',
+    '172.31.255.255',
+  ]) {
+    assert.equal(isRestrictedIpAddress(addr), true, `Expected restricted IP for ${addr}`);
+  }
+  assert.equal(isRestrictedIpAddress('[2606:4700:4700::1111]'), false);
+  assert.equal(isRestrictedIpAddress('[2606:4700:4700::1111'), true);
+  assert.equal(isRestrictedIpAddress('2606:4700:4700::1111'), false);
+  assert.equal(isRestrictedIpAddress('2606:4700:4700:0000:0000:0000:0000:1111'), false);
+  assert.equal(isRestrictedIpAddress('::2606:4700:4700:1'), false);
+  assert.equal(isRestrictedIpAddress('172.32.0.1'), false);
 
   const broker = new CredentialBroker({ allowedDomains: ['api.openai.com'], lookupFn: async () => [{ address: '104.18.12.34' }] });
   const secret = 'sk-canary-supersecret-9876543210abcdef';
   broker.registerSecret({ envName: 'OPENAI_API_KEY', secretValue: secret, targetDomain: 'api.openai.com', zdrCompliant: true });
 
   const scrubbed = broker.issueChildLeaseEnv(
-    { PATH: 'C:/bin', PARENT_API_KEY: 'raw-parent-key', GH_TOKEN: 'raw-gh-tok' },
+    {
+      PATH: 'C:/bin',
+      PARENT_API_KEY: 'raw-parent-key',
+      GH_TOKEN: 'raw-gh-tok',
+      DATABASE_URL: 'postgres://u:p@host/db',
+      DB_PWD: 'raw-pwd',
+      USER_PASSWD: 'raw-passwd',
+      API_BEARER: 'raw-bearer',
+      SQL_CONN_STR: 'Server=x;Pwd=y',
+      X_AUTH_HEADER: 'Bearer z',
+    },
     { runId: 'run-a', ttlMs: 5000 }
   );
   assert.equal(scrubbed.PARENT_API_KEY, undefined);
   assert.equal(scrubbed.GH_TOKEN, undefined);
+  assert.equal(scrubbed.DATABASE_URL, undefined);
+  assert.equal(scrubbed.DB_PWD, undefined);
+  assert.equal(scrubbed.USER_PASSWD, undefined);
+  assert.equal(scrubbed.API_BEARER, undefined);
+  assert.equal(scrubbed.SQL_CONN_STR, undefined);
+  assert.equal(scrubbed.X_AUTH_HEADER, undefined);
   assert.equal(scrubbed.PATH, 'C:/bin');
+
+  // Short high-entropy strings (<24 chars) pass entropy check; >=24 high-entropy chars trigger DLP
+  assert.doesNotThrow(() => broker.scanOutboundDlp('aB3cD4eF5gH6iJ7kL8mN9oP'));
+  assert.throws(
+    () => broker.scanOutboundDlp('val=aB3cD4eF5gH6iJ7kL8mN9oP0qR1sT2uV'),
+    (e) => e.code === 'ERR_DLP_HIGH_ENTROPY_BLOCKED',
+  );
 
   assert.throws(
     () => broker.scanOutboundDlp(`payload=${Buffer.from(secret).toString('base64')}`),

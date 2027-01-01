@@ -20,6 +20,7 @@ import {
   recordFailureTelemetry,
   findUnresolvedEffectsForTask,
 } from './state-machine-helpers.mjs';
+import { assertIdempotentEvent } from './state-machine-guards.mjs';
 
 // Extracted from state-machine.mjs (Wave 12 / T-438): completion, transition, review, reconcile, and derived status.
 export function attachArbiterLifecycleMethods(proto) {
@@ -61,38 +62,32 @@ export function attachArbiterLifecycleMethods(proto) {
 
       return withImmediateTx(this.db, () => {
         const validatedActualUsd = validateOptionalCostUsd(costUsdActual, 'costUsdActual');
-        const existingEvent = this.db
-          .prepare('SELECT seq, task_id, run_id, event_type, payload_json FROM events WHERE event_id = ?')
-          .get(eventId);
-        if (existingEvent) {
-          const currentRun = this.getRun(runId);
-          let prevPayload = {};
-          try {
-            prevPayload = JSON.parse(existingEvent.payload_json || '{}') || {};
-          } catch {
-            prevPayload = {};
-          }
-          const payloadConflict =
-            existingEvent.event_type !== 'RUN_COMPLETED'
-            || existingEvent.run_id !== runId
-            || (currentRun && existingEvent.task_id !== currentRun.task_id)
-            || ('outcome' in prevPayload && prevPayload.outcome !== outcome)
-            || ('costUsdActual' in prevPayload && prevPayload.costUsdActual !== validatedActualUsd)
-            || ('headSha' in prevPayload && (prevPayload.headSha ?? null) !== (headSha ?? null))
-            || ('errorCode' in prevPayload && (prevPayload.errorCode ?? null) !== (errorCode ?? null))
-            || ('acceptedOutcome' in prevPayload && Boolean(prevPayload.requestedAcceptedOutcome ?? prevPayload.acceptedOutcome) !== Boolean(acceptedOutcome));
-          if (payloadConflict) {
+        const currentRunForCheck = this.getRun(runId);
+        const dup = assertIdempotentEvent(this.db, {
+          eventId,
+          expectedEventType: 'RUN_COMPLETED',
+          expectedRunId: runId,
+          expectedTaskId: currentRunForCheck ? currentRunForCheck.task_id : null,
+          matchFields: {
+            outcome,
+            costUsdActual: validatedActualUsd,
+            headSha: headSha ?? null,
+            errorCode: errorCode ?? null,
+          },
+        });
+        if (dup) {
+          const { prevPayload } = dup;
+          if ('acceptedOutcome' in prevPayload && Boolean(prevPayload.requestedAcceptedOutcome ?? prevPayload.acceptedOutcome) !== Boolean(acceptedOutcome)) {
             throw new ArbiterError('ERR_IDEMPOTENCY_CONFLICT', 409, `Event "${eventId}" conflicts with existing record.`);
           }
-          const currentTask = currentRun ? this.getTask(currentRun.task_id) : null;
           return {
             duplicate: true,
             applied: false,
             lateAfterCancel: Boolean(prevPayload.lateAfterCancel),
             taskMutated: prevPayload.lateAfterCancel ? false : undefined,
-            run: currentRun,
-            task: currentTask,
-            eventSeq: existingEvent.seq
+            run: currentRunForCheck,
+            task: currentRunForCheck ? this.getTask(currentRunForCheck.task_id) : null,
+            eventSeq: dup.seq
           };
         }
 
@@ -503,11 +498,14 @@ export function attachArbiterLifecycleMethods(proto) {
       }
 
       return withImmediateTx(this.db, () => {
-        const existingEvent = this.db
-          .prepare('SELECT seq FROM events WHERE event_id = ?')
-          .get(eventId);
-        if (existingEvent) {
-          return { duplicate: true, applied: false, task: this.getTask(taskId), eventSeq: existingEvent.seq };
+        const dup = assertIdempotentEvent(this.db, {
+          eventId,
+          expectedEventType: 'TASK_TRANSITIONED',
+          expectedTaskId: taskId,
+          matchFields: { to: toState, reason },
+        });
+        if (dup) {
+          return { duplicate: true, applied: false, task: this.getTask(taskId), eventSeq: dup.seq };
         }
 
         const task = this.getTask(taskId);

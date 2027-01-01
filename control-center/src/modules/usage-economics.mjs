@@ -535,7 +535,7 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
             interfaceType: { type: 'string', enum: ['none', 'cli', 'web', 'desktop'] },
             mandatoryRequirements: { type: 'integer', minimum: 1, maximum: 500 },
             optionalRequirements: { type: 'integer', minimum: 0, maximum: 500 },
-            historicalProjects: { type: 'array', items: { type: 'object' } },
+            historicalProjects: { type: 'array', items: { type: 'object', additionalProperties: true } },
             providerId: { type: 'string' },
             modelId: { type: 'string' },
             estimatedInputTokens: { type: 'integer', minimum: 0 },

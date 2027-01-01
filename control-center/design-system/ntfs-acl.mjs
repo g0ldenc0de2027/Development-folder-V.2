@@ -27,11 +27,18 @@ function resolveCurrentUserSidSync() {
   return cachedCurrentUserSid;
 }
 
+function resolveValidatedAclPath(targetPath) {
+  if (typeof targetPath !== 'string') throw new Error('NTFS_ACL_EMPTY_PATH');
+  const trimmed = targetPath.trim();
+  if (!trimmed) throw new Error('NTFS_ACL_EMPTY_PATH');
+  return path.resolve(trimmed);
+}
+
 function inspectNtfsDaclSync(targetPath) {
   if (process.platform !== 'win32') {
-    return { ok: true, skipped: true, path: path.resolve(String(targetPath || '')), inheritedCount: 0, entries: [], raw: '' };
+    return { ok: true, skipped: true, path: resolveValidatedAclPath(targetPath), inheritedCount: 0, entries: [], raw: '' };
   }
-  const absPath = path.resolve(String(targetPath || ''));
+  const absPath = resolveValidatedAclPath(targetPath);
   const raw = execFileSync(resolveSystem32Binary('icacls.exe'), [absPath], {
     encoding: 'utf8',
     timeout: 10_000,
@@ -67,14 +74,15 @@ export function hardenNtfsDaclSync(targetPath, { isDir = false, strict = true, f
   if (process.platform !== 'win32') {
     return { ok: true, skipped: true, reason: 'NON_WIN32' };
   }
-  const absPath = path.resolve(String(targetPath || ''));
+  const absPath = resolveValidatedAclPath(targetPath);
   try {
     const lst = fs.lstatSync(absPath);
     if (lst.isSymbolicLink()) {
       throw new Error(`SYMLINK_REFUSED:${absPath}`);
     }
     const sid = resolveCurrentUserSidSync();
-    const inheritFlags = isDir ? '(OI)(CI)F' : 'F';
+    const effectiveIsDir = Boolean(isDir) || lst.isDirectory();
+    const inheritFlags = effectiveIsDir ? '(OI)(CI)F' : 'F';
     if (fresh) {
       execFileSync(
         resolveSystem32Binary('icacls.exe'),
@@ -116,11 +124,11 @@ export function hardenNtfsDaclSync(targetPath, { isDir = false, strict = true, f
         `$me = [Security.Principal.SecurityIdentifier]::new('${sid}')`,
         '$sys = [Security.Principal.SecurityIdentifier]::new("S-1-5-18")',
         '$adm = [Security.Principal.SecurityIdentifier]::new("S-1-5-32-544")',
-        isDir
+        effectiveIsDir
           ? '$acl = [Security.AccessControl.DirectorySecurity]::new()'
           : '$acl = [Security.AccessControl.FileSecurity]::new()',
         '$acl.SetAccessRuleProtection($true, $false)',
-        isDir
+        effectiveIsDir
           ? '$inh = [Security.AccessControl.InheritanceFlags]"ContainerInherit, ObjectInherit"; $prop = [Security.AccessControl.PropagationFlags]"None"; foreach ($s in @($me,$sys,$adm)) { $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($s, "FullControl", $inh, $prop, "Allow")) }; [IO.FileSystemAclExtensions]::SetAccessControl([IO.DirectoryInfo]::new($t), $acl)'
           : 'foreach ($s in @($me,$sys,$adm)) { $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($s, "FullControl", "Allow")) }; [IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($t), $acl)',
       ].join('; ');
