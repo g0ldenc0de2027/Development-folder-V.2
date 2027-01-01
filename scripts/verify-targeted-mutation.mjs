@@ -42,6 +42,7 @@ export const CRITICAL_STATE_OWNERS = Object.freeze([
   }),
   Object.freeze({
     file: 'control-center/src/core/win-safe-io.mjs',
+    testNamePattern: 'NTFS|win-safe-io|System32',
     tests: Object.freeze([
       'control-center/test/t605-wave-s2-ntfs-cdp-a11y.test.mjs',
       'control-center/test/t588-wave3-security-reliability.test.mjs',
@@ -88,31 +89,38 @@ function parseArgs(argv) {
 function runNodeTestAsync(args, { cwd, timeoutMs }) {
   return new Promise((resolve) => {
     let settled = false;
+    let outBuf = '';
+    const appendTail = (chunk) => {
+      outBuf += chunk.toString('utf8');
+      if (outBuf.length > 3000) outBuf = outBuf.slice(-3000);
+    };
+    const getTail = () => outBuf.slice(-1500).trim();
     const child = spawn(process.execPath, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
       try { child.kill('SIGKILL'); } catch { /* ignore */ }
-      resolve({ timedOut: true, status: null, signal: 'SIGKILL', spawnError: false });
+      resolve({ timedOut: true, status: null, signal: 'SIGKILL', spawnError: false, outputTail: getTail() });
     }, timeoutMs);
-    child.stdout?.resume();
-    child.stderr?.resume();
-    child.once('error', () => {
+    child.stdout?.on('data', appendTail);
+    child.stderr?.on('data', appendTail);
+    child.once('error', (err) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ timedOut: false, status: null, signal: null, spawnError: true });
+      const tail = getTail() || String(err?.message || err);
+      resolve({ timedOut: false, status: null, signal: null, spawnError: true, outputTail: tail });
     });
     child.once('close', (code, signal) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ timedOut: false, status: code, signal: signal || null, spawnError: false });
+      resolve({ timedOut: false, status: code, signal: signal || null, spawnError: false, outputTail: getTail() });
     });
   });
 }
 
-async function runMutantAsync(absTargetPath, mutatedCode, absTestPaths, { cwd, timeoutMs }) {
+async function runMutantAsync(absTargetPath, mutatedCode, absTestPaths, { cwd, timeoutMs, testNamePattern }) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'df-tmut-'));
   try {
     const targetUrl = pathToFileURL(path.resolve(absTargetPath)).href;
@@ -139,7 +147,8 @@ async function runMutantAsync(absTargetPath, mutatedCode, absTestPaths, { cwd, t
     ].join('\n');
     fs.writeFileSync(hookPath, hookCode, 'utf8');
     const hookUrl = pathToFileURL(hookPath).href;
-    const runRes = await runNodeTestAsync(['--import', hookUrl, '--test', ...absTestPaths], { cwd, timeoutMs });
+    const patternArgs = testNamePattern ? ['--test-name-pattern', testNamePattern] : [];
+    const runRes = await runNodeTestAsync(['--import', hookUrl, '--test', ...patternArgs, ...absTestPaths], { cwd, timeoutMs });
     return { ...runRes, intercepted: fs.existsSync(flagPath) };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
@@ -209,9 +218,20 @@ export async function runTargetedMutation({
       return { file: owner.file, status: 'MISSING_TEST', missingTests, killRatePct: 0, killed: 0, survived: 0, inconclusive: 0, total: 0, details: [] };
     }
 
-    const baseRun = await runNodeTestAsync(['--test', ...absTests], { cwd, timeoutMs: timeoutMs * 2 });
+    const patternArgs = owner.testNamePattern ? ['--test-name-pattern', owner.testNamePattern] : [];
+    const baseRun = await runNodeTestAsync(['--test', ...patternArgs, ...absTests], { cwd, timeoutMs: timeoutMs * 2 });
     if (baseRun.status !== 0) {
-      return { file: owner.file, status: 'BASELINE_FAILED', killRatePct: 0, killed: 0, survived: 0, inconclusive: 0, total: 0, details: [] };
+      return {
+        file: owner.file,
+        status: 'BASELINE_FAILED',
+        baseError: baseRun.outputTail || '',
+        killRatePct: 0,
+        killed: 0,
+        survived: 0,
+        inconclusive: 0,
+        total: 0,
+        details: [],
+      };
     }
 
     const src = fs.readFileSync(absTarget, 'utf8');
@@ -221,7 +241,7 @@ export async function runTargetedMutation({
     let inconclusive = 0;
     const details = [];
     for (const m of mutants) {
-      const r = await runMutantAsync(absTarget, m.code, absTests, { cwd, timeoutMs });
+      const r = await runMutantAsync(absTarget, m.code, absTests, { cwd, timeoutMs, testNamePattern: owner.testNamePattern });
       if (r.timedOut) {
         inconclusive += 1;
         details.push({ id: m.id, line: m.line, outcome: 'INCONCLUSIVE_TIMEOUT' });
@@ -327,10 +347,34 @@ async function runSelfTest() {
       throw new Error(`TARGETED_MUTATION_SELFTEST_FAIL: missing floor must fail closed, got ${JSON.stringify(badWaiverRes)}`);
     }
 
+    // Regression check: testNamePattern isolates matching tests from unrelated crashing tests
+    const filteredTestRel = 'sample/filtered.test.mjs';
+    fs.writeFileSync(
+      path.join(tmp, filteredTestRel),
+      [
+        "import assert from 'node:assert/strict';",
+        "import test from 'node:test';",
+        "import { gate } from './owner.mjs';",
+        "test('unrelated_crash', () => { throw new Error('ENOENT dist/app.html'); });",
+        "test('target_gate', () => { assert.equal(gate(1), true); assert.equal(gate(7), false); assert.equal(gate(-1), false); });",
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const filteredRes = await runTargetedMutation({
+      repoRoot: tmp,
+      owners: [{ file: srcRel, tests: [filteredTestRel], testNamePattern: 'target_gate' }],
+      minKillRate: 75,
+      maxMutants: 8,
+    });
+    if (filteredRes.status !== 'pass' || filteredRes.targets[0].killRatePct < 75) {
+      throw new Error(`TARGETED_MUTATION_SELFTEST_FAIL: testNamePattern should pass >=75%, got ${JSON.stringify(filteredRes)}`);
+    }
+
     if (fs.readFileSync(path.join(tmp, srcRel), 'utf8') !== src) {
       throw new Error('TARGETED_MUTATION_SELFTEST_FAIL: source mutated on disk');
     }
-    console.log(`TARGETED-MUTATION-SELFTEST=PASS weak=${weakRes.targets[0].killRatePct}% strong=${strongRes.targets[0].killRatePct}% invalidFloor=BLOCKED inMemoryOnly=OK`);
+    console.log(`TARGETED-MUTATION-SELFTEST=PASS weak=${weakRes.targets[0].killRatePct}% strong=${strongRes.targets[0].killRatePct}% filtered=${filteredRes.targets[0].killRatePct}% invalidFloor=BLOCKED inMemoryOnly=OK`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
@@ -356,6 +400,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
     console.log(`TARGETED-MUTATION=${rep.status.toUpperCase()} (mode=${opts.mode}; min=${rep.minKillRatePct}%; passed=${rep.passedTargets}/${rep.targetsChecked}; waived=${rep.waivedTargets}; failed=${rep.failedTargets})`);
     for (const t of rep.targets) {
       console.log(`  [${t.status}] ${t.file}: ${t.killRatePct}% (${t.killed}/${t.killed + t.survived} killed, ${t.inconclusive} inconclusive)`);
+      if (t.baseError) {
+        const excerpt = String(t.baseError).replace(/\s+/g, ' ').trim().slice(0, 240);
+        if (excerpt) console.log(`    baseError: ${excerpt}`);
+      }
     }
   }
   if (opts.mode === 'block' && rep.status !== 'pass') {
