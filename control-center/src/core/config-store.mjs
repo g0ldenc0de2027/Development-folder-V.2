@@ -9,6 +9,7 @@ import { normalizeStoredProjectPlan } from './project-lifecycle.mjs';
 import { normalizeRepoPath } from './redaction.mjs';
 import { normalizeFleetAccountsList, normalizeProviderMetaMap } from './multi-account-telemetry.mjs';
 import { createPricingService } from './pricing-service.mjs';
+import { validateAdapterManifest } from './adapter-manifest.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const PLUGIN_ROOT = path.resolve(THIS_DIR, '..', '..');
@@ -109,6 +110,24 @@ export function normalizeCustomProvider(raw) {
     ? raw.supportedEfforts.map((e) => String(e).trim()).filter(Boolean)
     : [];
 
+  const candidateTransport = typeof raw.transport === 'string' && raw.transport.trim()
+    ? raw.transport.trim().toLowerCase()
+    : (executionMode === 'cli_headless' ? 'cli-json' : 'ide-relay');
+  const manifestCheck = validateAdapterManifest({
+    id,
+    displayName,
+    transport: candidateTransport,
+    tos: raw.tos,
+    secretRef: raw.secretRef,
+    ...(raw.eventMap !== undefined ? { eventMap: raw.eventMap } : {}),
+    deprecated: Boolean(raw.deprecated),
+    replacedBy: raw.replacedBy || '',
+    sunsetUtc: raw.sunsetUtc || '',
+  });
+  if (!manifestCheck.ok) {
+    return null;
+  }
+
   return {
     id,
     group: 'custom',
@@ -116,6 +135,15 @@ export function normalizeCustomProvider(raw) {
     vendor,
     category,
     executionMode,
+    transport: manifestCheck.normalized.transport,
+    ...(raw.tos && typeof raw.tos === 'object' ? { tos: manifestCheck.normalized.tos } : {}),
+    ...(manifestCheck.normalized.secretRef.length ? { secretRef: manifestCheck.normalized.secretRef } : {}),
+    ...(Object.keys(manifestCheck.normalized.eventMap).length ? { eventMap: manifestCheck.normalized.eventMap } : {}),
+    ...(raw.deprecated ? {
+      deprecated: true,
+      replacedBy: manifestCheck.normalized.deprecation.replacedBy,
+      ...(manifestCheck.normalized.deprecation.sunsetUtc ? { sunsetUtc: manifestCheck.normalized.deprecation.sunsetUtc } : {}),
+    } : {}),
     binaryHints: Array.isArray(raw.binaryHints)
       ? raw.binaryHints.map((b) => String(b).trim()).filter((b) => Boolean(b) && b.length <= 256 && !UNSAFE_SHELL_RE.test(b))
       : [defaultCommand],

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { deriveManifestFromProviderSpec } from './adapter-manifest.mjs';
 import {
   appendCustomModels,
   isLoopbackAddress,
@@ -131,12 +132,19 @@ async function probeDeclarativeProvider(spec, options = {}) {
       ? 'RELAY_WORKBENCH'
       : 'NOT_INSTALLED';
 
+  const manifestCheck = deriveManifestFromProviderSpec(spec);
+  const manifestOk = manifestCheck.ok;
+
   return {
     providerId: spec.id,
     group: spec.group || 'extended',
     builtIn: spec.group !== 'custom',
     category: spec.category || 'hybrid',
     executionMode: mode,
+    manifest: manifestCheck.normalized,
+    manifestValid: manifestOk,
+    deprecated: Boolean(manifestCheck.normalized?.deprecation?.deprecated),
+    replacedBy: manifestCheck.normalized?.deprecation?.replacedBy || '',
     supportedChannels,
     defaultChannel,
     leadWriteCapable: Boolean(spec.leadWriteCapable),
@@ -146,9 +154,9 @@ async function probeDeclarativeProvider(spec, options = {}) {
     displayName: spec.displayName || spec.id,
     vendor: spec.vendor || 'custom',
     installed,
-    liveOnline: installed,
-    authReady: installed || mode === 'relay_workbench',
-    authStatus,
+    liveOnline: manifestOk && installed,
+    authReady: manifestOk && (installed || mode === 'relay_workbench'),
+    authStatus: manifestOk ? authStatus : 'INVALID_MANIFEST',
     cliVersion: installed ? `${detectedBin} on PATH` : (mode === 'relay_workbench' ? 'IDE Relay' : 'not_on_path'),
     detectedBinary: detectedPath ? detectedBin : '',
     source: spec.group === 'custom' ? 'user_registered' : 'providers_catalog',

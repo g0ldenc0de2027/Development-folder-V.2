@@ -197,6 +197,31 @@ function renderFleetContextXrayStrip(fleet) {
   return `<div class="sub-box" data-fleet-context-xray="v2" role="region" aria-label="Статус Context X-Ray по флоту"><div class="fc-tb"><strong>Fleet Context X-Ray v2 (${esc(sum.totalTools ?? list.length)} ИИ)</strong><span class="section-sub mono">live: ${esc(sum.liveOk ?? 0)} · needs-export: ${esc(sum.needsExport ?? 0)} · api-only: ${esc(sum.apiOnly ?? 0)}</span></div><div class="u-row-wrap u-gap-2">${pills}</div></div>`;
 }
 
+function renderFinOpsGovernanceStrip(gov) {
+  if (!gov || typeof gov !== 'object') return '';
+  const cpo = gov.costPerOutcome || {};
+  const gate = gov.budgetGate || {};
+  const rec = gov.reconciliation || {};
+  const pre = gov.preRunBaseline || {};
+
+  const cpoVal = cpo.costPerAcceptedOutcomeUsd != null ? fmtUsd(cpo.costPerAcceptedOutcomeUsd) : '—';
+  const gateTier = String(gate.tier || 'UNBOUNDED');
+  const gateCls = (gateTier === 'BLOCK_100' || gateTier === 'INVALID_LIMIT') ? 'pill-danger' : (gateTier === 'WARN_80' ? 'pill-warn' : (gateTier === 'WARN_50' ? 'pill-info' : (gateTier === 'OK' ? 'pill-ok' : '')));
+  const gateLabel = gateTier === 'BLOCK_100' ? `100% БЛОК (${gate.utilizationPct}%)`
+    : (gateTier === 'INVALID_LIMIT' ? 'Некорректный лимит'
+      : (gateTier === 'WARN_80' ? `80% (${gate.utilizationPct}%)`
+        : (gateTier === 'WARN_50' ? `50% (${gate.utilizationPct}%)`
+          : (gateTier === 'OK' ? `OK (${gate.utilizationPct}%)` : 'Без лимита'))));
+
+  const recStatus = String(rec.status || 'NO_PROVIDER_REPORT');
+  const recCls = recStatus === 'DRIFT_ALERT' ? 'pill-danger' : (recStatus === 'RECONCILED' ? 'pill-ok' : '');
+  const recLabel = recStatus === 'DRIFT_ALERT' ? `DRIFT ${rec.driftPct}% (> ${rec.thresholdPct ?? 3}%)`
+    : (recStatus === 'RECONCILED' ? `OK (${rec.driftPct}% <= ${rec.thresholdPct ?? 3}%)` : 'Нет отчёта провайдера');
+
+  const preVal = pre.totalEstimatedCostUsd != null ? fmtUsd(pre.totalEstimatedCostUsd) : '—';
+  return `<div class="sub-box" data-finops-governance="v1" role="region" aria-label="Сводка FinOps Governance"><div class="fc-tb"><strong>FinOps Governance</strong><span class="inline-actions u-gap-2"><span class="pill ${gateCls} mono">Бюджет: ${esc(gateLabel)}</span><span class="pill ${recCls} mono">Сверка: ${esc(recLabel)}</span></span></div><div class="fc-ticker"><span>Cost/Outcome: <b>${esc(cpoVal)}</b></span><span>Принято: <b>${esc(cpo.acceptedOutcomes ?? 0)}/${esc(cpo.totalRuns ?? 0)}</b></span><span>Pre-Run (100K/10K): <b>${esc(preVal)}</b>${pre.peakActive ? ` (×${esc(pre.peakMultiplier)})` : ''}</span></div></div>`;
+}
+
 export function renderFleetHeroCard(usage = {}, state = {}) {
   const hostCaps = state.dashboard?.hostCapabilities;
   if (state.dashboard?.hostMode === 'desktop' && hostCaps && hostCaps.hasUsageEconomics === false) {
@@ -302,7 +327,8 @@ export function renderFleetEconomicsPanel(usage = {}, state = {}) {
   ].map(([l, v, s]) => `<div class="kpi-card"><div class="kpi-label">${esc(l)}</div><div class="kpi-value mono">${esc(v)}</div><div class="kpi-sub">${esc(s)}</div></div>`).join('')}</div>`;
 
   const xrayHtml = (showAll || curTab === 'tokens') ? renderContextXrayBar(usage?.contextXray?.active) + renderFleetContextXrayStrip(usage?.fleetContextXray) : '';
-  return `<div class="panel" id="fleet-economics-panel"><div class="panel-head"><div class="fc-hero u-w-full"><div class="fc-hero-l">${renderPoolDonutSvg(avgRem)}<div><div class="panel-title">⚡ Флот и токены</div><div class="fc-ticker"><span>(${esc(periodLabel)}): <b>${esc(fmtCompact(periodTotal))}</b></span><span>/зад: <b>${esc(fmtCompact(waveSum.avgPerTask || 0))}</b></span><span>Пул: <b>${isNum(avgRem) ? `${esc(avgRem)}%` : 'API'}</b></span><span>Кэш: <b>${esc(periodCacheHit)}%</b></span>${periodSaved > 0 ? `<span><b>${esc(fmtUsd(periodSaved))}</b></span>` : ''}</div></div></div>${renderSegBtns(FLEET_TABS, curTab, 'set-fleet-tab', 'tab', 'Разделы флота')}</div></div><div class="panel-body"><div class="fc-tb"><div class="inline-actions u-wrap u-gap-2">${renderSegBtns(PERIODS, curPeriod, 'set-usage-period', 'period', 'Период')}${renderSegBtns([{ key: 'linear', label: 'Лин.' }, { key: 'log', label: 'Лог' }], scaleMode, 'set-fleet-scale', 'scale', 'Шкала')}${renderSegBtns([{ key: 'provider', label: 'По ИИ' }, { key: 'composition', label: 'Кэш/Выход' }], barMode, 'set-fleet-bar-mode', 'mode', 'Режим шкалы')}</div><div class="inline-actions u-gap-2"><button type="button" class="btn btn-sm btn-primary" data-action="probe-fleet" ${state?.probingFleet ? 'disabled' : ''}>${state?.probingFleet ? 'Обновляю…' : 'Обновить модели и ИИ'}</button><button type="button" class="btn btn-sm" data-action="export-fleet-pool-json">${dfIcon('arrow-right')} Пул JSON</button></div></div>${kpis}${xrayHtml}${donutBlock}${tokensBlock}${midRow}${accBlock}</div></div>`;
+  const finopsHtml = (showAll || curTab === 'tokens') ? renderFinOpsGovernanceStrip(usage?.finopsGovernance) : '';
+  return `<div class="panel" id="fleet-economics-panel"><div class="panel-head"><div class="fc-hero u-w-full"><div class="fc-hero-l">${renderPoolDonutSvg(avgRem)}<div><div class="panel-title">${dfIcon('bar-chart')} Флот и токены</div><div class="fc-ticker"><span>(${esc(periodLabel)}): <b>${esc(fmtCompact(periodTotal))}</b></span><span>/зад: <b>${esc(fmtCompact(waveSum.avgPerTask || 0))}</b></span><span>Пул: <b>${isNum(avgRem) ? `${esc(avgRem)}%` : 'API'}</b></span><span>Кэш: <b>${esc(periodCacheHit)}%</b></span>${periodSaved > 0 ? `<span><b>${esc(fmtUsd(periodSaved))}</b></span>` : ''}</div></div></div>${renderSegBtns(FLEET_TABS, curTab, 'set-fleet-tab', 'tab', 'Разделы флота')}</div></div><div class="panel-body"><div class="fc-tb"><div class="inline-actions u-wrap u-gap-2">${renderSegBtns(PERIODS, curPeriod, 'set-usage-period', 'period', 'Период')}${renderSegBtns([{ key: 'linear', label: 'Лин.' }, { key: 'log', label: 'Лог' }], scaleMode, 'set-fleet-scale', 'scale', 'Шкала')}${renderSegBtns([{ key: 'provider', label: 'По ИИ' }, { key: 'composition', label: 'Кэш/Выход' }], barMode, 'set-fleet-bar-mode', 'mode', 'Режим шкалы')}</div><div class="inline-actions u-gap-2"><button type="button" class="btn btn-sm btn-primary" data-action="probe-fleet" ${state?.probingFleet ? 'disabled' : ''}>${state?.probingFleet ? 'Обновляю…' : 'Обновить модели и ИИ'}</button><button type="button" class="btn btn-sm" data-action="export-fleet-pool-json">${dfIcon('arrow-right')} Пул JSON</button></div></div>${kpis}${finopsHtml}${xrayHtml}${donutBlock}${tokensBlock}${midRow}${accBlock}</div></div>`;
 }
 
 export async function handleFleetEconomicsAction(action, btn, deps = {}) {

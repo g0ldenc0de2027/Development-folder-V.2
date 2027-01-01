@@ -4,6 +4,7 @@ import { readArbiterLedgerSnapshot } from '../core/arbiter-bridge.mjs';
 import { checkAllCliFreshness, readCachedCliFreshness } from '../core/cli-freshness.mjs';
 import { buildFreeModelsSnapshot, readCachedFreeModelsRadar, scanAllFreeModels } from '../core/free-models-radar.mjs';
 import { getPersistentLlmCircuitBreaker } from '../core/llm-circuit-breaker-store.mjs';
+import { auditProviderCatalogManifests } from '../core/adapter-manifest.mjs';
 import { applyFleetMcpInstall, inspectFleetMcpClients } from '../core/mcp-client-installer.mjs';
 import { clampInt, normalizeCustomProvider, PRIMARY_PROVIDER_IDS } from '../core/config-store.mjs';
 import {
@@ -615,8 +616,20 @@ export function createFleetModelsModule() {
         autoCheckDue: cachedFreeRadar.autoCheckDue,
       });
 
+      const manifestAudit = auditProviderCatalogManifests([
+        ...(providersCatalog?.providers || []),
+        ...(cfg?.customProviders || []),
+      ]);
       const circuitBreaker = getPersistentLlmCircuitBreaker().getSnapshot(Date.now());
       const alerts = [];
+      if (manifestAudit.invalidCount > 0) {
+        alerts.push({
+          severity: 'warn',
+          code: 'ADAPTER_MANIFEST_VIOLATION',
+          title: `Нарушения манифестов адаптеров: ${manifestAudit.invalidCount}`,
+          message: manifestAudit.violations.slice(0, 3).map((v) => `${v.id}: ${v.errors.join(', ')}`).join('; '),
+        });
+      }
       for (const p of allProviders) {
         if (p.config.enabled && p.health.light === 'RED') {
           alerts.push({
@@ -677,6 +690,14 @@ export function createFleetModelsModule() {
           },
           freeModelsRadar,
           circuitBreaker,
+          manifestAudit: {
+            ok: manifestAudit.ok,
+            total: manifestAudit.total,
+            validCount: manifestAudit.validCount,
+            invalidCount: manifestAudit.invalidCount,
+            deprecatedCount: manifestAudit.deprecatedCount,
+            violationsCount: manifestAudit.violations.length,
+          },
           policies: {
             queuePaused: cfg.queuePaused,
             crossVendorRequired: cfg.crossVendorRequired,
