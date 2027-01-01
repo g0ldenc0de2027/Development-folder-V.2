@@ -685,16 +685,18 @@ try {
     [IO.File]::WriteAllText((Join-Path $a01Repo 'tasks/T-001-bold.md'), "# T-001 — Bold`n`n**Статус:** done`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $a01Repo 'tasks/T-003-bullet.md'), "# T-003 — Bullet`n`n- **Статус:** merged`n", $utf8)
     [IO.File]::WriteAllText((Join-Path $a01Repo 'tasks/T-004-code.md'), "# T-004 — Backtick`n`n**Статус:** ``in_progress```n", $utf8)
+    [IO.File]::WriteAllText((Join-Path $a01Repo 'tasks/T-005-colon-outside-bold.md'), "# T-005 — Colon outside bold`n`n- **Статус**: done`n", $utf8)
     $idxCli = Invoke-DfProcess -Arguments @('task', 'index', '-DryRun', '-Json', '-ProjectRoot', $a01Repo)
     $idxObj = Read-DfJsonObject $idxCli.StdOut 'task index'
     Assert-That (
         $idxCli.ExitCode -eq 0 -and
-        $idxObj.statusCounts.done -eq 1 -and
+        $idxObj.statusCounts.done -eq 2 -and
         $idxObj.statusCounts.merged -eq 1 -and
         $idxObj.statusCounts.in_progress -eq 1 -and
+        (-not $idxObj.statusCounts.PSObject.Properties['unknown']) -and
         $idxObj.skippedCount -eq 1 -and
         ($idxObj.skippedTaskIds -ccontains 'T-002')
-    ) 'df task index parses bold/bullet/backticked statuses with 0 unknown and reports skipped historical IDs'
+    ) 'df task index parses bold/bullet/backticked/colon-outside-bold statuses with 0 unknown and reports skipped historical IDs'
 
     Assert-That (
         $null -ne $docJson.checks.longPaths -and

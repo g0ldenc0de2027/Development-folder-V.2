@@ -15,7 +15,7 @@ export function readTaskCardStatus(raw) {
       continue;
     }
 
-    const field = /^(?:[-*][ \t]+)?\*{0,2}Статус[ \t]*:\*{0,2}[ \t]*(?:\*\*|`)?([a-z0-9_-]+)/i.exec(line);
+    const field = /^(?:[-*][ \t]+)?\*{0,2}Статус\*{0,2}[ \t]*:\*{0,2}[ \t]*(?:\*\*|`)?([a-z0-9_-]+)/i.exec(line);
     if (field) return field[1];
     if (afterHeading) {
       if (!line.trim()) continue;

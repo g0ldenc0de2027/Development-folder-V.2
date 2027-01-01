@@ -494,7 +494,7 @@
 | T-576 | done | T-576 — Legacy Mining Wave 2 (Git Bundle & Release Policy, SAST Canaries, Security Watch & 10-Locale Starters) | `T-576-legacy-mining-wave2-security-bundle-starters.md` |
 | T-577 | done | T-577 — APX2 Wave 3 Port (Policy Kernel, Local Session Security, Durable Reconciliation, Verified Cache Fabric & Safe Fleet Accounts Export) | `T-577-apx2-policy-kernel-session-cache-accounts.md` |
 | T-578 | done | T-578 — Adaptive CI Strategy Router, Hybrid Factory Templates & On-Demand Private Runner Manager | `T-578-hybrid-ci-factory-and-private-runner-manager.md` |
-| T-579 | unknown | T-579 — Live Side-Pane «Token Watch» Widget in DF Control Center | `T-579-token-watch-side-pane-widget.md` |
+| T-579 | done | T-579 — Live Side-Pane «Token Watch» Widget in DF Control Center | `T-579-token-watch-side-pane-widget.md` |
 | T-580 | done | T-580 — Wave 7B: Close live ECO-1..3 P0 gaps (Auto-Calibrate, Context-Compiler + kb_recall, Zero-Escape v4.0) | `T-580-wave7b-eco1-3-p0-fixes.md` |
 | T-581 | done | T-581 — Wave 7C: Close ECO-4 & ECO-5 gaps (Design Studio i18n/RTL & L0..L3, Spec Studio B01–B12 + RadarScout Bridge, ALP-LUT & Release Passport IMP-0163) | `T-581-wave7c-eco4-5-gaps.md` |
 | T-582 | done | T-582 — Dogfooding Remediation: Spec Studio RadarScout Bridge, B01–B12 Honesty, UI Import & Ported Fleet Hotfixes | `T-582-dogfood-spec-studio-and-fleet-hotfixes.md` |
