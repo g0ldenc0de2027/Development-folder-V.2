@@ -107,12 +107,19 @@ test('T-613 live canaries: df orch canary passes E2E and Desktop+UI canary separ
   const uiBundle = path.join(REPO_ROOT, 'control-center', 'dist', 'app.html');
   if (fs.existsSync(uiBundle)) {
     const debtPath = path.join(REPO_ROOT, 'config', 'remediation-debt-register.json');
+    const debtJson = JSON.parse(fs.readFileSync(debtPath, 'utf8'));
+    const expectedCanaryDebt = (debtJson.entries || []).filter((e) => e.ruleId === 'CANARY-DESKTOP').length;
     const debtRep = await runDesktopUiLiveCanary({ repoRoot: REPO_ROOT, debtRegisterPath: debtPath, strict: false });
     assert.equal(debtRep.status, 'pass', JSON.stringify(debtRep.checks, null, 2));
     assert.equal(debtRep.failedCount, 0);
 
     const strictRep = await runDesktopUiLiveCanary({ repoRoot: REPO_ROOT, strict: true });
-    assert.equal(strictRep.status, 'fail', 'Strict Desktop+UI canary must catch IMP-0339/IMP-0358 until Phase 2 fixes them');
-    assert.ok(strictRep.failedCount >= 2);
+    if (expectedCanaryDebt > 0) {
+      assert.equal(strictRep.status, 'fail', 'Strict Desktop+UI canary must fail for remaining CANARY-DESKTOP debt entries');
+      assert.ok(strictRep.failedCount >= expectedCanaryDebt);
+    } else {
+      assert.equal(strictRep.status, 'pass');
+      assert.equal(strictRep.failedCount, 0);
+    }
   }
 });

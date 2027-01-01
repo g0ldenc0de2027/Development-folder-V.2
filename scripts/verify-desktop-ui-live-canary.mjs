@@ -186,9 +186,10 @@ export async function runDesktopUiLiveCanary({
       hubRoot: '',
       dataDir: dataRoot,
     });
+    let mcpRes = null;
     let mcpErr = '';
     try {
-      await ccCtx.registry.invokeTool(
+      mcpRes = await ccCtx.registry.invokeTool(
         'app_df_studio_mcp_action',
         { action: 'invoke_tool', tool: 'project_brief', params: { projectRoot: wsRoot } },
         ccCtx,
@@ -196,35 +197,39 @@ export async function runDesktopUiLiveCanary({
     } catch (err) {
       mcpErr = String(err?.message || err);
     }
-    const mcpSchemaBug = /UNKNOWN_PROPERTY:params\./.test(mcpErr);
+    const mcpPassed = !mcpErr && Boolean(mcpRes) && mcpRes.ok === true;
+    const mcpExactSchemaDebt = /INVALID_TOOL_ARGS:app_df_studio_mcp_action:UNKNOWN_PROPERTY:params\./.test(mcpErr);
     record(
       'df_studio_mcp_action_with_params',
-      !mcpSchemaBug,
-      mcpSchemaBug ? mcpErr : (mcpErr ? `passed_schema_then:${mcpErr.slice(0, 80)}` : 'ok'),
-      'CANARY_MCP_PARAMS_ADDITIONAL_PROPS',
+      mcpPassed,
+      mcpPassed ? 'ok' : (mcpErr || `unexpected_result:${JSON.stringify(mcpRes).slice(0, 100)}`),
+      mcpExactSchemaDebt ? 'CANARY_MCP_PARAMS_ADDITIONAL_PROPS' : '',
     );
 
-    // 7. desktop_ui_tools_zero_not_allowed (live /api/ui/tool)
+    // 7a. desktop_allowed_dashboard_ok (NO waiver!)
     const dashRes = await fetch(`${base}/api/ui/tool`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${srv.token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: 'app_get_dashboard', arguments: {} }),
     });
-    const dashText = await dashRes.text();
-    const dashOk = dashRes.status === 200 && !/DESKTOP_TOOL_NOT_ALLOWED/.test(dashText);
+    const dashJson = await dashRes.json().catch(() => null);
+    const dashOk = dashRes.status === 200 && dashJson?.ok === true;
+    record('desktop_allowed_dashboard_ok', dashOk, `status=${dashRes.status} ok=${dashJson?.ok}`);
 
+    // 7b. desktop_factory_tool_parity (waives ONLY exact 403 DESKTOP_TOOL_NOT_ALLOWED:app_factory_action)
     const factoryRes = await fetch(`${base}/api/ui/tool`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${srv.token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: 'app_factory_action', arguments: { action: 'list_profiles' } }),
     });
-    const factoryText = await factoryRes.text();
-    const factoryBlocked = /DESKTOP_TOOL_NOT_ALLOWED/.test(factoryText);
+    const factoryJson = await factoryRes.json().catch(() => null);
+    const factoryOk = factoryRes.status === 200 && factoryJson?.ok === true;
+    const factoryExactDebt = factoryRes.status === 403 && /DESKTOP_TOOL_NOT_ALLOWED:app_factory_action/.test(String(factoryJson?.error || ''));
     record(
-      'desktop_ui_tools_zero_not_allowed',
-      dashOk && !factoryBlocked,
-      `dashStatus=${dashRes.status} factoryBlocked=${factoryBlocked}`,
-      'CANARY_DESKTOP_TOOL_NOT_ALLOWED:app_factory_action',
+      'desktop_factory_tool_parity',
+      factoryOk,
+      `status=${factoryRes.status} error=${factoryJson?.error || 'none'}`,
+      factoryExactDebt ? 'CANARY_DESKTOP_TOOL_NOT_ALLOWED:app_factory_action' : '',
     );
 
     const failed = checks.filter((c) => c.status === 'FAIL');

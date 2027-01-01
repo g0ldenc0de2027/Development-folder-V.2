@@ -356,15 +356,21 @@ export function scanDefectImmunity({ repoRoot = DEFAULT_REPO_ROOT, activeTask = 
   const insights = {};
   const debtInfo = useDebtRegister ? loadDebtRegister(repoRoot) : { exists: false, data: null, entryMap: new Map(), error: null };
   const matchedDebtKeys = new Set();
+  const waivedCountByKey = new Map();
 
   const addFinding = (ruleId, file, message, code = '') => {
     const normFile = String(file || '').replace(/\\/g, '/');
     const key = `${ruleId}|${normFile}|${code}`;
     if (code && debtInfo.entryMap.has(key)) {
       const debt = debtInfo.entryMap.get(key);
-      matchedDebtKeys.add(key);
-      waivedFindings.push({ ruleId, severity: 'DEBT', file: normFile, code, debtId: debt.id, impId: debt.impId, wave: debt.wave, message });
-      return;
+      const maxCount = Number.isInteger(debt.maxCount) && debt.maxCount > 0 ? debt.maxCount : 1;
+      const used = waivedCountByKey.get(key) || 0;
+      if (used < maxCount) {
+        waivedCountByKey.set(key, used + 1);
+        matchedDebtKeys.add(key);
+        waivedFindings.push({ ruleId, severity: 'DEBT', file: normFile, code, debtId: debt.id, impId: debt.impId, wave: debt.wave, message });
+        return;
+      }
     }
     findings.push({ ruleId, severity: 'ERROR', file: normFile, ...(code ? { code } : {}), message });
   };

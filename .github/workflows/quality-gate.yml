@@ -424,6 +424,10 @@ jobs:
             if (-not (Test-Path -LiteralPath 'dist/app.html' -PathType Leaf) -or (Get-Item -LiteralPath 'dist/app.html').Length -lt 8192) {
               throw 'Control Center UI bundle dist/app.html missing or too small'
             }
+            & node ../scripts/verify-desktop-ui-live-canary.mjs --self-test
+            if ($LASTEXITCODE -ne 0) { throw "verify-desktop-ui-live-canary.mjs --self-test failed with exit code $LASTEXITCODE" }
+            & node ../scripts/verify-desktop-ui-live-canary.mjs --repo-root .. --debt-register ../config/remediation-debt-register.json
+            if ($LASTEXITCODE -ne 0) { throw "verify-desktop-ui-live-canary.mjs failed with exit code $LASTEXITCODE" }
             & npm test
             if ($LASTEXITCODE -ne 0) { throw "npm test failed with exit code $LASTEXITCODE" }
           } finally {

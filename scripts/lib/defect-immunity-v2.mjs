@@ -208,7 +208,7 @@ function checkImm10CrossLanguageSecurity(repoRoot, addFinding) {
           addFinding('IMM-10', rel, 'Direct cmd /c shell invocation detected (prefer direct executable argv)', 'CMD_SLASH_C');
         }
       }
-      if (ext === '.html' && /script-src[^;\n"']*'unsafe-inline'/i.test(raw)) {
+      if (ext === '.html' && /script-src[^;\n"]*'unsafe-inline'/i.test(raw)) {
         addFinding('IMM-10', rel, "HTML CSP allows script-src 'unsafe-inline'", 'CSP_UNSAFE_INLINE_SCRIPT');
       }
     }
@@ -221,7 +221,7 @@ function checkImm11ZeroExclusionDiscovery(repoRoot, addFinding) {
   if (ccPkg && !ccPkg.__parseError) {
     const dsAudit = String(ccPkg?.scripts?.['ds:audit'] || '');
     const uiDir = path.join(repoRoot, 'control-center', 'src', 'ui');
-    if (fs.existsSync(uiDir) && !/--scan\s+src\/ui\b/.test(dsAudit)) {
+    if (fs.existsSync(uiDir) && !/--scan\s+src\/ui(?:\s|$)/.test(dsAudit)) {
       const uiFiles = listFiles(uiDir, (_p, n) => /\.(?:mjs|css|html)$/i.test(n));
       const missing = uiFiles
         .map((f) => path.relative(path.join(repoRoot, 'control-center'), f).replace(/\\/g, '/'))
@@ -283,8 +283,10 @@ function checkImm11ZeroExclusionDiscovery(repoRoot, addFinding) {
       ...((caps.modules || []).flatMap((m) => (Array.isArray(m?.tools) ? m.tools : []))),
       ...(Array.isArray(caps.modelOnlyTools) ? caps.modelOnlyTools : []),
     ]);
-    if (allowMatch) {
-      const allowedTools = [...allowMatch[1].matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1]);
+    if (!allowMatch) {
+      addFinding('IMM-11', 'desktop/src/main.mjs', 'Unable to parse DESKTOP_ALLOWED_UI_TOOLS allowlist structurally', 'DESKTOP_ALLOWLIST_UNPARSEABLE');
+    } else {
+      const allowedTools = [...allowMatch[1].matchAll(/['"]([a-z0-9_]+)['"]/g)].map((m) => m[1]);
       const unknown = allowedTools.filter((t) => !knownTools.has(t));
       if (unknown.length > 0) {
         addFinding('IMM-11', 'desktop/src/main.mjs', `DESKTOP_ALLOWED_UI_TOOLS references unknown tools: ${unknown.join(', ')}`, 'DESKTOP_UNKNOWN_TOOL');
@@ -327,8 +329,10 @@ function checkImm12RatchetsAndDebtRegister(repoRoot, debtInfo, addFinding) {
   if (debtInfo.exists) {
     if (debtInfo.error || !debtInfo.data) {
       addFinding('IMM-12', 'config/remediation-debt-register.json', `Invalid debt register: ${debtInfo.error || 'parse_error'}`, 'DEBT_REGISTER_INVALID');
+    } else if (!Array.isArray(debtInfo.data.entries)) {
+      addFinding('IMM-12', 'config/remediation-debt-register.json', 'entries must be an array', 'DEBT_REGISTER_INVALID');
     } else {
-      const entries = Array.isArray(debtInfo.data.entries) ? debtInfo.data.entries : [];
+      const entries = debtInfo.data.entries;
       const maxEntries = debtInfo.data.maxEntries;
       if (!Number.isInteger(maxEntries) || maxEntries < 0) {
         addFinding('IMM-12', 'config/remediation-debt-register.json', 'Missing non-negative integer maxEntries', 'DEBT_REGISTER_INVALID');
@@ -336,13 +340,25 @@ function checkImm12RatchetsAndDebtRegister(repoRoot, debtInfo, addFinding) {
         addFinding('IMM-12', 'config/remediation-debt-register.json', `entries.length (${entries.length}) exceeds maxEntries (${maxEntries})`, 'DEBT_REGISTER_CEILING_EXCEEDED');
       }
       const seenIds = new Set();
+      const seenKeys = new Set();
       for (const e of entries) {
-        if (!e?.id || seenIds.has(e.id)) {
-          addFinding('IMM-12', 'config/remediation-debt-register.json', `Duplicate or missing debt id: ${e?.id}`, 'DEBT_REGISTER_DUPLICATE_ID');
+        if (!/^DEBT-\d{3,}$/.test(String(e?.id || '')) || seenIds.has(e.id)) {
+          addFinding('IMM-12', 'config/remediation-debt-register.json', `Duplicate or malformed debt id: ${e?.id}`, 'DEBT_REGISTER_DUPLICATE_ID');
         }
         seenIds.add(e?.id);
+        const wKey = `${e?.ruleId}|${String(e?.file || '').replace(/\\/g, '/')}|${e?.code || ''}`;
+        if (seenKeys.has(wKey)) {
+          addFinding('IMM-12', 'config/remediation-debt-register.json', `Duplicate waiver key in debt register: ${wKey}`, 'DEBT_REGISTER_DUPLICATE_KEY');
+        }
+        seenKeys.add(wKey);
         if (!ALLOWED_IMP_RE.test(String(e?.impId || ''))) {
           addFinding('IMM-12', 'config/remediation-debt-register.json', `Unauthorized impId in debt register: ${e?.impId} (only IMP-0339..IMP-0358 allowed)`, 'DEBT_REGISTER_UNAUTHORIZED_IMP');
+        }
+        if (e?.ruleId === 'IMM-13') {
+          const fl = e?.floorKillRatePct;
+          if (typeof fl !== 'number' || !Number.isFinite(fl) || fl < 0 || fl > 100) {
+            addFinding('IMM-12', 'config/remediation-debt-register.json', `IMM-13 entry ${e?.id} requires numeric floorKillRatePct in [0,100]`, 'DEBT_REGISTER_INVALID_FLOOR');
+          }
         }
       }
     }

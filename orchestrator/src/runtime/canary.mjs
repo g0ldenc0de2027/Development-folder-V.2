@@ -100,9 +100,8 @@ export async function runOrchCanaryCommand({ repoRoot = '' } = {}) {
       expectedVersion: 1,
     });
 
-    // 3. Real transactional ExecutionIntent + atomic evidence verification
-    const effectiveRepoRoot = repoRoot || path.resolve(import.meta.dirname, '..', '..', '..');
-    const intentStorePath = path.join(effectiveRepoRoot, 'control-center', 'src', 'core', 'execution-intent-store.mjs');
+    // 3. Real transactional ExecutionIntent + atomic evidence verification (always from trusted installation, never --project-root)
+    const intentStorePath = path.resolve(import.meta.dirname, '..', '..', '..', 'control-center', 'src', 'core', 'execution-intent-store.mjs');
     const { openExecutionIntentStore, verifyExecutionIntentArtifactsReadOnly } = await import(pathToFileURL(intentStorePath).href);
     const candidateDigest = `sha256:${crypto.createHash('sha256').update(baseSha, 'utf8').digest('hex')}`;
     const imageDigest = `sha256:${crypto.createHash('sha256').update('canary-node-runtime', 'utf8').digest('hex')}`;
@@ -202,6 +201,9 @@ export async function runOrchCanaryCommand({ repoRoot = '' } = {}) {
     fs.writeFileSync(stderrLogPath, String(sandboxRes.stderr || ''), 'utf8');
     if (!sandboxRes.ok || sandboxRes.exitCode !== 0) {
       throw new Error(`CANARY_SANDBOX_FAILED: exit=${sandboxRes.exitCode} stderr=${String(sandboxRes.stderr || '').slice(0, 200)}`);
+    }
+    if (process.platform === 'win32' && sandboxRes.jobObjectUsed !== true) {
+      throw new Error('CANARY_JOB_OBJECT_NOT_BOUND: Win32 JobObject execution was not confirmed');
     }
     const outputFile = path.join(gitRepoDir, 'canary-output.txt');
     if (!fs.existsSync(outputFile) || fs.readFileSync(outputFile, 'utf8').trim() !== 'CANARY_OK') {

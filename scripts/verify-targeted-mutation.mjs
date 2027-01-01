@@ -93,7 +93,7 @@ function runNodeTestAsync(args, { cwd, timeoutMs }) {
       if (settled) return;
       settled = true;
       try { child.kill('SIGKILL'); } catch { /* ignore */ }
-      resolve({ timedOut: true, status: null });
+      resolve({ timedOut: true, status: null, signal: 'SIGKILL', spawnError: false });
     }, timeoutMs);
     child.stdout?.resume();
     child.stderr?.resume();
@@ -101,13 +101,13 @@ function runNodeTestAsync(args, { cwd, timeoutMs }) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ timedOut: false, status: 1 });
+      resolve({ timedOut: false, status: null, signal: null, spawnError: true });
     });
-    child.once('close', (code) => {
+    child.once('close', (code, signal) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ timedOut: false, status: code });
+      resolve({ timedOut: false, status: code, signal: signal || null, spawnError: false });
     });
   });
 }
@@ -117,16 +117,19 @@ async function runMutantAsync(absTargetPath, mutatedCode, absTestPaths, { cwd, t
   try {
     const targetUrl = pathToFileURL(path.resolve(absTargetPath)).href;
     const mutPath = path.join(tmpDir, 'mutated.mjs');
+    const flagPath = path.join(tmpDir, 'intercepted.flag');
     const hookPath = path.join(tmpDir, 'loader.mjs');
     fs.writeFileSync(mutPath, mutatedCode, 'utf8');
     const hookCode = [
       "import fs from 'node:fs';",
       "import { registerHooks } from 'node:module';",
       `const TARGET_URL = ${JSON.stringify(targetUrl)};`,
+      `const FLAG_PATH = ${JSON.stringify(flagPath)};`,
       `const MUTATED_SOURCE = fs.readFileSync(${JSON.stringify(mutPath)}, 'utf8');`,
       'registerHooks({',
       '  load(url, context, nextLoad) {',
       '    if (url === TARGET_URL) {',
+      "      fs.writeFileSync(FLAG_PATH, '1');",
       "      return { format: 'module', shortCircuit: true, source: MUTATED_SOURCE };",
       '    }',
       '    return nextLoad(url, context);',
@@ -136,7 +139,8 @@ async function runMutantAsync(absTargetPath, mutatedCode, absTestPaths, { cwd, t
     ].join('\n');
     fs.writeFileSync(hookPath, hookCode, 'utf8');
     const hookUrl = pathToFileURL(hookPath).href;
-    return await runNodeTestAsync(['--import', hookUrl, '--test', ...absTestPaths], { cwd, timeoutMs });
+    const runRes = await runNodeTestAsync(['--import', hookUrl, '--test', ...absTestPaths], { cwd, timeoutMs });
+    return { ...runRes, intercepted: fs.existsSync(flagPath) };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
@@ -221,6 +225,9 @@ export async function runTargetedMutation({
       if (r.timedOut) {
         inconclusive += 1;
         details.push({ id: m.id, line: m.line, outcome: 'INCONCLUSIVE_TIMEOUT' });
+      } else if (r.spawnError || r.signal || !r.intercepted) {
+        inconclusive += 1;
+        details.push({ id: m.id, line: m.line, outcome: 'INFRA_ERROR' });
       } else if (r.status !== 0) {
         killed += 1;
         details.push({ id: m.id, line: m.line, outcome: 'KILLED' });
@@ -229,19 +236,26 @@ export async function runTargetedMutation({
         details.push({ id: m.id, line: m.line, outcome: 'SURVIVED' });
       }
     }
-    const evaluated = killed + survived;
+    const evaluated = killed + survived + inconclusive;
     const killRatePct = evaluated > 0 ? Math.round((killed / evaluated) * 1000) / 10 : 0;
     const metThreshold = evaluated > 0 && killRatePct >= minKillRate;
     const debt = debtMap.get(owner.file) || null;
-    const floorKillRatePct = debt && Number.isFinite(Number(debt.floorKillRatePct)) ? Number(debt.floorKillRatePct) : null;
-    const meetsFloor = debt !== null && evaluated > 0 && (floorKillRatePct === null || killRatePct >= floorKillRatePct);
+    const hasValidFloor = debt !== null
+      && typeof debt.floorKillRatePct === 'number'
+      && Number.isFinite(debt.floorKillRatePct)
+      && debt.floorKillRatePct >= 0
+      && debt.floorKillRatePct <= 100;
+    const floorKillRatePct = hasValidFloor ? debt.floorKillRatePct : null;
+    const meetsFloor = hasValidFloor && evaluated > 0 && killRatePct >= floorKillRatePct;
     const waived = !metThreshold && meetsFloor;
-    const floorRegressed = !metThreshold && debt !== null && !meetsFloor;
+    const floorInvalid = !metThreshold && debt !== null && !hasValidFloor;
+    const floorRegressed = !metThreshold && hasValidFloor && !meetsFloor;
     return {
       file: owner.file,
       tests: [...owner.tests],
       status: metThreshold ? 'PASS' : (waived ? 'DEBT_WAIVED' : 'FAIL'),
       ...(waived ? { debtId: debt.id, impId: debt.impId, floorKillRatePct } : {}),
+      ...(floorInvalid ? { debtId: debt.id, impId: debt.impId, reason: 'INVALID_FLOOR_RATCHET' } : {}),
       ...(floorRegressed ? { debtId: debt.id, impId: debt.impId, floorKillRatePct, reason: 'BELOW_FLOOR_RATCHET' } : {}),
       killRatePct,
       minKillRate,
@@ -299,10 +313,24 @@ async function runSelfTest() {
       throw new Error(`TARGETED_MUTATION_SELFTEST_FAIL: strong test should pass >=75%, got ${JSON.stringify(strongRes)}`);
     }
 
+    // Negative check: malformed debt entry without numeric floorKillRatePct must NOT grant waiver
+    const badDebtPath = path.join(tmp, 'bad-debt.json');
+    fs.writeFileSync(badDebtPath, JSON.stringify({ entries: [{ id: 'DEBT-999', ruleId: 'IMM-13', file: srcRel, impId: 'IMP-0339' }] }), 'utf8');
+    const badWaiverRes = await runTargetedMutation({
+      repoRoot: tmp,
+      owners: [{ file: srcRel, tests: [weakTestRel] }],
+      minKillRate: 75,
+      maxMutants: 8,
+      debtRegisterPath: badDebtPath,
+    });
+    if (badWaiverRes.status !== 'fail' || badWaiverRes.targets[0].reason !== 'INVALID_FLOOR_RATCHET') {
+      throw new Error(`TARGETED_MUTATION_SELFTEST_FAIL: missing floor must fail closed, got ${JSON.stringify(badWaiverRes)}`);
+    }
+
     if (fs.readFileSync(path.join(tmp, srcRel), 'utf8') !== src) {
       throw new Error('TARGETED_MUTATION_SELFTEST_FAIL: source mutated on disk');
     }
-    console.log(`TARGETED-MUTATION-SELFTEST=PASS weak=${weakRes.targets[0].killRatePct}% strong=${strongRes.targets[0].killRatePct}% inMemoryOnly=OK`);
+    console.log(`TARGETED-MUTATION-SELFTEST=PASS weak=${weakRes.targets[0].killRatePct}% strong=${strongRes.targets[0].killRatePct}% invalidFloor=BLOCKED inMemoryOnly=OK`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }

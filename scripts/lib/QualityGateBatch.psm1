@@ -140,6 +140,9 @@ function Assert-AllPsTestsCovered {
         foreach ($suite in $ParallelSuites) {
             $parseTokens = $null; $parseErrs = $null
             $ast = [Management.Automation.Language.Parser]::ParseFile($suite.Path, [ref]$parseTokens, [ref]$parseErrs)
+            if ($parseErrs -and $parseErrs.Count -gt 0) {
+                throw "QUALITY-GATE: parse error in suite $($suite.Name): $($parseErrs[0].Message)"
+            }
             $varToCheck = @{}
             foreach ($assign in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] }, $true)) {
                 if ($assign.Left -is [Management.Automation.Language.VariableExpressionAst]) {
@@ -177,7 +180,8 @@ function Assert-AllPsTestsCovered {
 
     # Explicit opt-in Docker smoke tests (cannot run headless without Docker Desktop images)
     $optInDockerSmokes = @('local-ci-layout-smoke.ps1', 'local-ci-ubuntu-smoke.ps1')
-    $corpus = (@($allPsFiles) | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join "`n"
+    $fileContents = @{}
+    foreach ($pf in $allPsFiles) { $fileContents[$pf.Name] = [IO.File]::ReadAllText($pf.FullName) }
     foreach ($f in $allPsFiles) {
         if ($f.Name -cne 'quality-gate-regressions.ps1' -and $f.Name -cnotin $registeredNames -and $f.Name -cnotin $discoveredChecks) {
             if ($f.Name -cin $optInDockerSmokes) {
@@ -186,8 +190,18 @@ function Assert-AllPsTestsCovered {
                 if ($e -and $e.Count -gt 0) {
                     throw "QUALITY-GATE: opt-in Docker smoke test parse error in $($f.Name): $($e[0].Message)"
                 }
-            } elseif ($corpus.IndexOf($f.Name, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
-                throw "QUALITY-GATE: orphaned test script not referenced anywhere: tests/$($f.Name)"
+            } else {
+                $referencedByOther = $false
+                foreach ($other in $allPsFiles) {
+                    if ($other.Name -ceq $f.Name) { continue }
+                    if ($fileContents[$other.Name].IndexOf($f.Name, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                        $referencedByOther = $true
+                        break
+                    }
+                }
+                if (-not $referencedByOther) {
+                    throw "QUALITY-GATE: orphaned test script not referenced anywhere: tests/$($f.Name)"
+                }
             }
         }
     }

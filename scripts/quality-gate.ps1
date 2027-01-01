@@ -688,6 +688,8 @@ try {
     if (Test-Path -LiteralPath (Join-Path $repoRoot 'control-center/dist/app.html') -PathType Leaf) {
         $verifyBatch += @{ Name = 'desktop-ui-live-canary-selftest'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify-desktop-ui-live-canary.mjs'), '--self-test') }
         $verifyBatch += @{ Name = 'desktop-ui-live-canary'; Script = 'scripts/verify-desktop-ui-live-canary.mjs'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify-desktop-ui-live-canary.mjs'), '--repo-root', $repoRoot, '--debt-register', $debtRegisterPath) }
+    } else {
+        Write-Output 'NOT_APPLICABLE: desktop-ui-live-canary skipped (control-center/dist/app.html absent in this checkout; enforced in control-center-ci)'
     }
     Invoke-VerifyGateBatch -Gates $verifyBatch -Concurrency $MaxParallel -TimeoutSeconds 240
     $gateChecks.Add(@{ name = 'verify-gate-batch'; status = 'PASS'; required = $true })
