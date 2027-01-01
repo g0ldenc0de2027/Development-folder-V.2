@@ -1261,7 +1261,9 @@ test('T-468 failed registration leaves the existing catalog intact and permits a
 test('T-549: all 30/30 UI views in ds:audit pass DF Design Engine v3.0 at 10.0/10 PREMIUM', async () => {
   const pkg = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'package.json'), 'utf8'));
   const script = String(pkg.scripts?.['ds:audit'] || '');
-  const viewPaths = script.split(/\s+/).filter((tok) => tok.startsWith('src/ui/views/') && tok.endsWith('.mjs'));
+  const viewPaths = /--scan\s+src\/ui\b/.test(script)
+    ? (await fs.readdir(path.join(CC_ROOT, 'src', 'ui', 'views'))).filter((n) => n.endsWith('.mjs')).sort().map((n) => `src/ui/views/${n}`)
+    : script.split(/\s+/).filter((tok) => tok.startsWith('src/ui/views/') && tok.endsWith('.mjs'));
   assert.ok(viewPaths.length >= 30, `Expected >= 30 views in ds:audit, got ${viewPaths.length}`);
   const { lintFiles } = await import('../design-system/validate.mjs');
   const report = lintFiles(viewPaths.map((rel) => path.join(CC_ROOT, rel)));

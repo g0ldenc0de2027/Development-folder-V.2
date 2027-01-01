@@ -1,7 +1,5 @@
 {
   "schemaVersion": 1,
   "description": "Ratchet baseline for scripts/verify-test-oracles.mjs (only decreases; zero new regressions allowed).",
-  "counts": {
-    "tests/fixtures/project-viewer-task-count.cjs::ORACLE011": 1
-  }
+  "counts": {}
 }

@@ -193,7 +193,7 @@ jobs:
             }
           }
 
-          $firstGoArgs = @('-SkipRegressionSuites')
+          $firstGoArgs = @('-SkipRegressionSuites', '-DelegatedToCiShards')
           if ("${{ github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && toJSON(inputs.observe_first_go_test) == 'true' && 'observe' || 'normal' }}" -ceq 'observe') {
             $firstGoArgs += '-ObserveFirstGoTest'
           }
@@ -290,7 +290,9 @@ jobs:
           }
           if (-not (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'control-center/node_modules/esbuild/lib/main.js') -PathType Leaf)) {
             Remove-Item Env:npm_config_python -ErrorAction SilentlyContinue
-            & npm --prefix (Join-Path $env:GITHUB_WORKSPACE 'control-center') ci --ignore-scripts
+            $npmCache = Join-Path $env:RUNNER_TEMP 'df-npm-cache'
+            $env:NPM_CONFIG_CACHE = $npmCache
+            & npm --prefix (Join-Path $env:GITHUB_WORKSPACE 'control-center') ci --ignore-scripts --prefer-offline --no-audit --no-fund --cache $npmCache
             if ($LASTEXITCODE -ne 0) {
               throw "control-center npm ci --ignore-scripts failed with exit code $LASTEXITCODE"
             }
@@ -407,7 +409,9 @@ jobs:
           Write-Output ("Control Center CI runtime: node={0} npm={1}" -f $nodeVer, $npmVer)
           Push-Location (Join-Path $env:GITHUB_WORKSPACE 'control-center')
           try {
-            & npm ci --ignore-scripts
+            $npmCache = Join-Path $env:RUNNER_TEMP 'df-npm-cache'
+            $env:NPM_CONFIG_CACHE = $npmCache
+            & npm ci --ignore-scripts --prefer-offline --no-audit --no-fund --cache $npmCache
             if ($LASTEXITCODE -ne 0) { throw "npm ci --ignore-scripts failed with exit code $LASTEXITCODE" }
             & npm run ds:generate
             if ($LASTEXITCODE -ne 0) { throw "npm run ds:generate failed with exit code $LASTEXITCODE" }

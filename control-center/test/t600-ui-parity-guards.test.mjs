@@ -45,5 +45,6 @@ test('T-601 styles.css: achieves 10.0/10 PREMIUM in validate.mjs and is enforced
   assert.equal(css.includes('prefers-reduced-transparency: reduce'), true, 'reduced-transparency media fallback must exist');
   assert.equal(css.includes('[data-color="#38bdf8"]'), true, 'To-Do color preset selectors must match LIST_COLOR_PRESETS');
   assert.equal(css.includes('[data-color="var(--'), false, 'Attribute selectors must not contain var(--...)');
-  assert.ok(String(pkg.scripts?.['ds:audit'] || '').includes('src/ui/styles.css'), 'ds:audit must include src/ui/styles.css');
+  const dsAuditCmd = String(pkg.scripts?.['ds:audit'] || '');
+  assert.ok(dsAuditCmd.includes('src/ui/styles.css') || /--scan\s+src\/ui\b/.test(dsAuditCmd), 'ds:audit must cover src/ui/styles.css (explicitly or via --scan src/ui)');
 });

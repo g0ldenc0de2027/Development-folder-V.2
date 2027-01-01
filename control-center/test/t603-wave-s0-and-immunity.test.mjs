@@ -83,7 +83,7 @@ test('T-603 Defect Immunity Engine passes on live repo with zero findings', () =
   const report = scanDefectImmunity({ repoRoot: REPO_ROOT, activeTask: 'T-603' });
   assert.equal(report.status, 'pass', JSON.stringify(report.findings, null, 2));
   assert.equal(report.findingCount, 0);
-  assert.equal(report.rulesChecked, 7);
+  assert.equal(report.rulesChecked, 13);
 });
 
 test('T-603 IMM-04: shallow clone skips truncated commit-count drift while full clone enforces drift > 40', () => {

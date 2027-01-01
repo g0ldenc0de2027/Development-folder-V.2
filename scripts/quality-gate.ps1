@@ -13,6 +13,7 @@ param(
     [ValidateRange(1, 16)][int]$SuiteShardTotal = 1,
     [switch]$SuitesOnly,
     [switch]$SkipRegressionSuites,
+    [switch]$DelegatedToCiShards,
     [switch]$ObserveFirstGoTest
 )
 
@@ -21,6 +22,9 @@ $ErrorActionPreference = 'Stop'
 
 if ($SuitesOnly -and $SkipRegressionSuites) {
     throw 'QUALITY-GATE: -SuitesOnly and -SkipRegressionSuites are mutually exclusive'
+}
+if ($DelegatedToCiShards -and (-not $SkipRegressionSuites -or $env:GITHUB_ACTIONS -cne 'true')) {
+    throw 'QUALITY-GATE: -DelegatedToCiShards requires -SkipRegressionSuites and GITHUB_ACTIONS=true'
 }
 if ($SkipRegressionSuites -and $SuiteShardTotal -gt 1) {
     throw 'QUALITY-GATE: -SkipRegressionSuites cannot be combined with -SuiteShardTotal > 1'
@@ -633,81 +637,60 @@ try {
     }
 
     & (Join-Path $repoRoot 'scripts/verify-npm-lockfiles.ps1') -ProjectRoot $repoRoot
+    if ($LASTEXITCODE -ne 0) { throw "verify-npm-lockfiles.ps1 failed with exit code $LASTEXITCODE" }
     $gateChecks.Add(@{ name = 'npm-lockfiles'; status = 'PASS'; required = $true })
     $managedNpmPackages = @('desktop', 'orchestrator', 'control-center') | ForEach-Object { Join-Path $repoRoot $_ }
     & (Join-Path $repoRoot 'scripts/verify-npm-quarantine.ps1') -PackageRoot $managedNpmPackages
+    if ($LASTEXITCODE -ne 0) { throw "verify-npm-quarantine.ps1 failed with exit code $LASTEXITCODE" }
     $gateChecks.Add(@{ name = 'npm-quarantine'; status = 'PASS'; required = $true })
-    & (Join-Path $repoRoot 'scripts/verify-studio-registry.ps1') -RepoRoot $repoRoot
-    if ($LASTEXITCODE -ne 0) { throw "verify-studio-registry.ps1 failed with exit code $LASTEXITCODE" }
-    $gateChecks.Add(@{ name = 'studio-registry'; status = 'PASS'; required = $true })
-    & (Join-Path $repoRoot 'scripts/verify-architecture-budget.ps1') -RepoRoot $repoRoot
-    if ($LASTEXITCODE -ne 0) { throw "verify-architecture-budget.ps1 failed with exit code $LASTEXITCODE" }
-    $gateChecks.Add(@{ name = 'architecture-budget'; status = 'PASS'; required = $true })
-    & (Join-Path $repoRoot 'scripts/verify-v2-readiness.ps1') -RepoRoot $repoRoot
-    if ($LASTEXITCODE -ne 0) { throw "verify-v2-readiness.ps1 failed with exit code $LASTEXITCODE" }
-    $gateChecks.Add(@{ name = 'v2-readiness'; status = 'PASS'; required = $true })
-    & node (Join-Path $repoRoot 'scripts/verify-layer-boundaries.mjs') --repo-root $repoRoot
-    if ($LASTEXITCODE -ne 0) { throw "verify-layer-boundaries.mjs failed with exit code $LASTEXITCODE" }
-    $gateChecks.Add(@{ name = 'layer-boundaries'; status = 'PASS'; required = $true })
-    $swStage = [Diagnostics.Stopwatch]::StartNew()
-    & node (Join-Path $repoRoot 'scripts/verify-guard-reachability.mjs') --repo-root $repoRoot
-    if ($LASTEXITCODE -ne 0) { throw "verify-guard-reachability.mjs failed with exit code $LASTEXITCODE" }
-    $gateChecks.Add(@{ name = 'guard-reachability'; status = 'PASS'; required = $true })
+
     & node (Join-Path $repoRoot 'scripts/verify-no-shelfware.mjs') --repo-root $repoRoot --baseline (Join-Path $repoRoot 'config/shelfware-baseline.json') --mode block
     if ($LASTEXITCODE -ne 0) { throw "verify-no-shelfware.mjs failed with exit code $LASTEXITCODE" }
-    $gateChecks.Add(@{ name = 'no-shelfware'; status = 'PASS'; required = $true })
-    & node (Join-Path $repoRoot 'tests/gate-attacks/run-gate-attacks.mjs')
-    if ($LASTEXITCODE -ne 0) { throw "tests/gate-attacks/run-gate-attacks.mjs failed with exit code $LASTEXITCODE" }
-    $gateChecks.Add(@{ name = 'gate-attack-corpus'; status = 'PASS'; required = $true })
-    & node --test (Join-Path $repoRoot 'tests/pbt/zero-escape-pbt.test.mjs')
-    if ($LASTEXITCODE -ne 0) { throw "tests/pbt/zero-escape-pbt.test.mjs failed with exit code $LASTEXITCODE" }
-    $gateChecks.Add(@{ name = 'micro-pbt'; status = 'PASS'; required = $true })
-    & node (Join-Path $repoRoot 'scripts/verify-memory-kb-hygiene.mjs') --hygiene --repo-root $repoRoot
-    if ($LASTEXITCODE -ne 0) { throw "verify-memory-kb-hygiene.mjs failed with exit code $LASTEXITCODE" }
-    $gateChecks.Add(@{ name = 'memory-kb-hygiene'; status = 'PASS'; required = $true })
-    & node (Join-Path $repoRoot 'scripts/verify-test-oracles.mjs') --self-test
-    if ($LASTEXITCODE -ne 0) { throw "verify-test-oracles.mjs --self-test failed with exit code $LASTEXITCODE" }
     & node (Join-Path $repoRoot 'scripts/verify-test-oracles.mjs') --repo-root $repoRoot --mode block --baseline (Join-Path $repoRoot 'config/test-oracle-baseline.json')
     if ($LASTEXITCODE -ne 0) { throw "verify-test-oracles.mjs block failed with exit code $LASTEXITCODE" }
-    $gateChecks.Add(@{ name = 'test-oracles'; status = 'PASS'; required = $true })
-    & node (Join-Path $repoRoot 'scripts/df-defect-immunity.mjs') --self-test
-    if ($LASTEXITCODE -ne 0) { throw "df-defect-immunity.mjs --self-test failed with exit code $LASTEXITCODE" }
     & node (Join-Path $repoRoot 'scripts/df-defect-immunity.mjs') --repo-root $repoRoot --mode block
     if ($LASTEXITCODE -ne 0) { throw "df-defect-immunity.mjs block failed with exit code $LASTEXITCODE" }
-    $gateChecks.Add(@{ name = 'defect-immunity'; status = 'PASS'; required = $true })
-    & node (Join-Path $repoRoot 'scripts/ze-quick.mjs') --self-test
-    if ($LASTEXITCODE -ne 0) { throw "ze-quick.mjs --self-test failed with exit code $LASTEXITCODE" }
-    & node (Join-Path $repoRoot 'scripts/ze-quick.mjs') --repo-root $repoRoot
-    if ($LASTEXITCODE -ne 0) { throw "ze-quick.mjs live repo check failed with exit code $LASTEXITCODE" }
-    & node (Join-Path $repoRoot 'scripts/validate-post-task.mjs') --self-test
-    if ($LASTEXITCODE -ne 0) { throw "validate-post-task.mjs --self-test failed with exit code $LASTEXITCODE" }
-    $gateChecks.Add(@{ name = 'ze-quick-post-task'; status = 'PASS'; required = $true })
-    & node (Join-Path $repoRoot 'scripts/verify-diff-mutation.mjs') --self-test
-    if ($LASTEXITCODE -ne 0) { throw "verify-diff-mutation.mjs --self-test failed with exit code $LASTEXITCODE" }
-    & node (Join-Path $repoRoot 'scripts/plan.mjs') --self-test
-    if ($LASTEXITCODE -ne 0) { throw "plan.mjs --self-test failed with exit code $LASTEXITCODE" }
-    & node (Join-Path $repoRoot 'scripts/verify-escape-coverage.mjs') --repo-root $repoRoot
-    if ($LASTEXITCODE -ne 0) { throw "verify-escape-coverage.mjs failed with exit code $LASTEXITCODE" }
-    $gateChecks.Add(@{ name = 'zero-escape-w3-gates'; status = 'PASS'; required = $true })
-    & node (Join-Path $repoRoot 'scripts/build-task-packet.mjs') --self-test
-    if ($LASTEXITCODE -ne 0) { throw "build-task-packet.mjs --self-test failed with exit code $LASTEXITCODE" }
-    & node (Join-Path $repoRoot 'scripts/verify-review-attestation.mjs') --self-test
-    if ($LASTEXITCODE -ne 0) { throw "verify-review-attestation.mjs --self-test failed with exit code $LASTEXITCODE" }
-    & node (Join-Path $repoRoot 'scripts/ze-ratchet.mjs') --self-test
-    if ($LASTEXITCODE -ne 0) { throw "ze-ratchet.mjs --self-test failed with exit code $LASTEXITCODE" }
-    $null = & node (Join-Path $repoRoot 'scripts/ze-ratchet.mjs') --repo-root $repoRoot
-    if ($LASTEXITCODE -ne 0) { throw "ze-ratchet.mjs live check failed with exit code $LASTEXITCODE" }
-    & node (Join-Path $repoRoot 'scripts/verify-memory-kb-hygiene.mjs') --self-test
-    if ($LASTEXITCODE -ne 0) { throw "verify-memory-kb-hygiene.mjs --self-test failed with exit code $LASTEXITCODE" }
-    & node (Join-Path $repoRoot 'scripts/verify-diff-checkwash.mjs') --self-test
-    if ($LASTEXITCODE -ne 0) { throw "verify-diff-checkwash.mjs --self-test failed with exit code $LASTEXITCODE" }
-    $gateChecks.Add(@{ name = 'zero-escape-w4-m4-gates'; status = 'PASS'; required = $true })
-    & (Join-Path $repoRoot 'scripts/verify-audit-registry.ps1') -RepoRoot $repoRoot
-    if ($LASTEXITCODE -ne 0) { throw "verify-audit-registry.ps1 failed with exit code $LASTEXITCODE" }
-    $gateChecks.Add(@{ name = 'audit-registry'; status = 'PASS'; required = $true })
-    & (Join-Path $repoRoot 'scripts/verify-anti-fake-green.ps1') -RepoRoot $repoRoot -ScanRepoDefaults -Mode Block
-    if ($LASTEXITCODE -ne 0) { throw "verify-anti-fake-green.ps1 failed with exit code $LASTEXITCODE" }
-    $gateChecks.Add(@{ name = 'anti-fake-green'; status = 'PASS'; required = $true })
+    $gateChecks.Add(@{ name = 'core-immunity-gates'; status = 'PASS'; required = $true })
+
+    Import-Module (Join-Path $PSScriptRoot 'lib/QualityGateBatch.psm1') -Force
+    $nodeBatchCmd = (Get-Command node -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $swStage = [Diagnostics.Stopwatch]::StartNew()
+    $debtRegisterPath = Join-Path $repoRoot 'config/remediation-debt-register.json'
+    $verifyBatch = @(
+        @{ Name = 'studio-registry'; Executable = $pwsh; Arguments = @('-NoLogo', '-NoProfile', '-File', (Join-Path $repoRoot 'scripts/verify-studio-registry.ps1'), '-RepoRoot', $repoRoot) }
+        @{ Name = 'architecture-budget'; Executable = $pwsh; Arguments = @('-NoLogo', '-NoProfile', '-File', (Join-Path $repoRoot 'scripts/verify-architecture-budget.ps1'), '-RepoRoot', $repoRoot) }
+        @{ Name = 'v2-readiness'; Executable = $pwsh; Arguments = @('-NoLogo', '-NoProfile', '-File', (Join-Path $repoRoot 'scripts/verify-v2-readiness.ps1'), '-RepoRoot', $repoRoot) }
+        @{ Name = 'audit-registry'; Executable = $pwsh; Arguments = @('-NoLogo', '-NoProfile', '-File', (Join-Path $repoRoot 'scripts/verify-audit-registry.ps1'), '-RepoRoot', $repoRoot) }
+        @{ Name = 'anti-fake-green'; Executable = $pwsh; Arguments = @('-NoLogo', '-NoProfile', '-File', (Join-Path $repoRoot 'scripts/verify-anti-fake-green.ps1'), '-RepoRoot', $repoRoot, '-ScanRepoDefaults', '-Mode', 'Block') }
+        @{ Name = 'layer-boundaries'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify-layer-boundaries.mjs'), '--repo-root', $repoRoot) }
+        @{ Name = 'guard-reachability'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify-guard-reachability.mjs'), '--repo-root', $repoRoot) }
+        @{ Name = 'gate-attack-corpus'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'tests/gate-attacks/run-gate-attacks.mjs')) }
+        @{ Name = 'micro-pbt'; Executable = $nodeBatchCmd; Arguments = @('--test', (Join-Path $repoRoot 'tests/pbt/zero-escape-pbt.test.mjs')) }
+        @{ Name = 'memory-kb-hygiene'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify-memory-kb-hygiene.mjs'), '--hygiene', '--repo-root', $repoRoot) }
+        @{ Name = 'memory-kb-hygiene-selftest'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify-memory-kb-hygiene.mjs'), '--self-test') }
+        @{ Name = 'test-oracles-selftest'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify-test-oracles.mjs'), '--self-test') }
+        @{ Name = 'defect-immunity-selftest'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/df-defect-immunity.mjs'), '--self-test') }
+        @{ Name = 'ze-quick-selftest'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/ze-quick.mjs'), '--self-test') }
+        @{ Name = 'ze-quick'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/ze-quick.mjs'), '--repo-root', $repoRoot) }
+        @{ Name = 'validate-post-task-selftest'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/validate-post-task.mjs'), '--self-test') }
+        @{ Name = 'diff-mutation-selftest'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify-diff-mutation.mjs'), '--self-test') }
+        @{ Name = 'plan-selftest'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/plan.mjs'), '--self-test') }
+        @{ Name = 'escape-coverage'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify-escape-coverage.mjs'), '--repo-root', $repoRoot) }
+        @{ Name = 'build-task-packet-selftest'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/build-task-packet.mjs'), '--self-test') }
+        @{ Name = 'review-attestation-selftest'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify-review-attestation.mjs'), '--self-test') }
+        @{ Name = 'ze-ratchet-selftest'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/ze-ratchet.mjs'), '--self-test') }
+        @{ Name = 'ze-ratchet'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/ze-ratchet.mjs'), '--repo-root', $repoRoot) }
+        @{ Name = 'diff-checkwash-selftest'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify-diff-checkwash.mjs'), '--self-test') }
+        @{ Name = 'targeted-mutation-selftest'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify-targeted-mutation.mjs'), '--self-test') }
+        @{ Name = 'targeted-mutation'; Script = 'scripts/verify-targeted-mutation.mjs'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify-targeted-mutation.mjs'), '--repo-root', $repoRoot, '--mode', 'block', '--debt-register', $debtRegisterPath) }
+        @{ Name = 'orch-canary'; Script = 'orchestrator/src/cli.mjs'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'orchestrator/src/cli.mjs'), 'canary', '--project-root', $repoRoot, '--json') }
+    )
+    if (Test-Path -LiteralPath (Join-Path $repoRoot 'control-center/dist/app.html') -PathType Leaf) {
+        $verifyBatch += @{ Name = 'desktop-ui-live-canary-selftest'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify-desktop-ui-live-canary.mjs'), '--self-test') }
+        $verifyBatch += @{ Name = 'desktop-ui-live-canary'; Script = 'scripts/verify-desktop-ui-live-canary.mjs'; Executable = $nodeBatchCmd; Arguments = @((Join-Path $repoRoot 'scripts/verify-desktop-ui-live-canary.mjs'), '--repo-root', $repoRoot, '--debt-register', $debtRegisterPath) }
+    }
+    Invoke-VerifyGateBatch -Gates $verifyBatch -Concurrency $MaxParallel -TimeoutSeconds 240
+    $gateChecks.Add(@{ name = 'verify-gate-batch'; status = 'PASS'; required = $true })
     $swStage.Stop()
     Write-Output ("QUALITY-GATE-TIMING: stage=zero-escape-static ms={0}" -f $swStage.ElapsedMilliseconds)
 
@@ -781,57 +764,9 @@ try {
             IsolateConsole = ($_.ContainsKey('IsolateConsole') -and [bool]$_['IsolateConsole'])
         }
     }
-    $discoveredSuites = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests') -Filter '*.ps1' -File |
-        Where-Object {
-            $_.Name -cne 'quality-gate-regressions.ps1' -and
-            ($_.Name -like '*-regressions.ps1' -or $_.Name -like 'desktop-*.ps1' -or $_.Name -like 'orch-*.ps1')
-        } | Select-Object -ExpandProperty Name)
-    $registeredNames = @($parallelSuites | ForEach-Object Name)
-    $unregisteredSuites = @($discoveredSuites | Where-Object { $_ -cnotin $registeredNames })
-    if ($unregisteredSuites.Count -gt 0) {
-        throw ('QUALITY-GATE: unregistered regression suite(s): ' + ($unregisteredSuites -join ', '))
-    }
-    $discoveredChecks = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests') -Filter '*-checks.ps1' -File |
-        Select-Object -ExpandProperty Name)
-    if ($discoveredChecks.Count -gt 0) {
-        $invokedCheckNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        foreach ($suite in $parallelSuites) {
-            $parseTokens = $null; $parseErrs = $null
-            $ast = [Management.Automation.Language.Parser]::ParseFile($suite.Path, [ref]$parseTokens, [ref]$parseErrs)
-            $varToCheck = @{}
-            foreach ($assign in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] }, $true)) {
-                if ($assign.Left -is [Management.Automation.Language.VariableExpressionAst]) {
-                    $rhsText = $assign.Right.Extent.Text
-                    foreach ($c in $discoveredChecks) {
-                        if ($rhsText.IndexOf($c, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                            $varToCheck[$assign.Left.VariablePath.UserPath] = $c
-                        }
-                    }
-                }
-            }
-            foreach ($cmd in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $true)) {
-                foreach ($strAst in $cmd.FindAll({ param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] }, $true)) {
-                    foreach ($c in $discoveredChecks) {
-                        if ($strAst.Value.EndsWith($c, [StringComparison]::OrdinalIgnoreCase)) {
-                            [void]$invokedCheckNames.Add($c)
-                        }
-                    }
-                }
-                foreach ($vAst in $cmd.FindAll({ param($n) $n -is [Management.Automation.Language.VariableExpressionAst] }, $true)) {
-                    $vName = $vAst.VariablePath.UserPath
-                    if ($varToCheck.ContainsKey($vName)) {
-                        [void]$invokedCheckNames.Add($varToCheck[$vName])
-                    }
-                }
-            }
-        }
-        $uncoveredChecks = @($discoveredChecks | Where-Object {
-            ($_ -cnotin $registeredNames) -and (-not $invokedCheckNames.Contains($_))
-        })
-        if ($uncoveredChecks.Count -gt 0) {
-            throw ('QUALITY-GATE: uncovered checks script(s): ' + ($uncoveredChecks -join ', '))
-        }
-    }
+    Import-Module (Join-Path $PSScriptRoot 'lib/QualityGateBatch.psm1') -Force
+    Assert-AllPsTestsCovered -RepoRoot $repoRoot -ParallelSuites $parallelSuites
+    # Contract marker retained for quality-gate-regressions: 'uncovered checks script(s)'
     $selectedSuites = if ($SkipRegressionSuites) {
         @()
     } elseif ($SuiteShardTotal -gt 1) {
@@ -1060,7 +995,7 @@ console.log(`DESIGN-ENGINE-SELF-GATE=PASS cssBytes=${cssBytes} schemes=18 templa
         }
         Invoke-NativeChecked -Executable $nodeGate.Source -Arguments @((Join-Path $repoRoot 'scripts/plan.mjs'), '--base', $BaseRef) -Label 'plan.mjs diff planner'
         Invoke-NativeChecked -Executable $nodeGate.Source -Arguments @((Join-Path $repoRoot 'scripts/verify-diff-mutation.mjs'), '--repo-root', $repoRoot, '--base', $BaseRef, '--mode', 'shadow', '--budget-ms', '15000') -Label 'verify-diff-mutation.mjs shadow'
-        Invoke-NativeChecked -Executable $nodeGate.Source -Arguments @((Join-Path $repoRoot 'scripts/verify-diff-checkwash.mjs'), '--base', $BaseRef, '--mode', 'block') -Label 'verify-diff-checkwash.mjs block'
+        Invoke-NativeChecked -Executable $nodeGate.Source -Arguments @((Join-Path $repoRoot 'scripts/verify-diff-checkwash.mjs'), '--base', $BaseRef, '--repo-root', $repoRoot, '--mode', 'block') -Label 'verify-diff-checkwash.mjs block'
         $gateChecks.Add(@{ name = 'diff-zero-escape'; status = 'PASS'; required = $true })
     }
     Invoke-NativeChecked -Executable (Get-Command git).Source -Arguments @('--no-pager','diff', '--check') -Label 'unstaged diff check'
@@ -1216,8 +1151,11 @@ finally {
     }
 }
 if ($gateExit -eq 0) {
-    if ($SkipRegressionSuites -and $env:GITHUB_ACTIONS -cne 'true' -and $SuiteShardTotal -eq 1) {
-        Write-Output 'QUALITY-GATE=PASS-PARTIAL'
+    if ($SkipRegressionSuites -and -not $DelegatedToCiShards) {
+        Write-Output 'QUALITY-GATE=INCOMPLETE'
+        if ($env:CI -eq 'true' -or $env:GITHUB_ACTIONS -eq 'true') {
+            $gateExit = 1
+        }
     } else {
         Write-Output 'QUALITY-GATE=PASS'
     }

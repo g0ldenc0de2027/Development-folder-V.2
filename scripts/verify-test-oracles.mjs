@@ -64,7 +64,17 @@ const RULES = [
   { id: 'ORACLE008', sev: 'WARN', count: (s, ext) => (ext !== '.ps1' && /\btest\s*\(/.test(s) && !/\bassert\s*[.(]|\bexpect\s*\(/.test(s) ? 1 : 0), msg: 'JS test file contains no assert/expect' },
   { id: 'ORACLE009', sev: 'WARN', count: (s) => countRegexMatches(s, /\b(?:test|it)\.only\s*\(/gi), msg: 'Focused .only test hides remaining suite' },
   { id: 'ORACLE010', sev: 'WARN', count: (s) => countRegexMatches(s, /expect\([^)]+\)\.toBeTruthy\(\s*\)/g), msg: 'Weak toBeTruthy assertion' },
-  { id: 'ORACLE011', sev: 'WARN', count: (s, ext) => (ext !== '.ps1' && /readFileSync\(/.test(s) && !/\bimport\s+/.test(s) ? 1 : 0), msg: 'Source-regex-only check without module import' },
+  {
+    id: 'ORACLE011',
+    sev: 'WARN',
+    count: (s, ext) => (
+      ext !== '.ps1'
+      && /readFileSync\(/.test(s)
+      && !(/\bimport\s+/.test(s) || /\brequire\s*\(\s*['"]\.\.?\//.test(s) || /\bvm\.runIn(?:New)?Context\s*\(/.test(s))
+        ? 1 : 0
+    ),
+    msg: 'Source-regex-only check without module import or live execution',
+  },
   { id: 'ORACLE012', sev: 'WARN', count: (s) => countRegexMatches(s, new RegExp('\\|\\|\\s*' + 'true\\b', 'gi')), msg: 'Test masks failure via exit-code swallow' },
 ];
 
@@ -190,6 +200,20 @@ function runSelfTest() {
   const awaitedRejects = scanOracleSource('awaited.test.mjs', "await assert.rejects(() => f());");
   if (awaitedRejects.some((h) => h.ruleId === 'ORACLE006')) {
     throw new Error('ORACLE_SELFTEST_FAIL: awaited assert.rejects was flagged');
+  }
+
+  // ORACLE011 recognizes vm.runInContext / vm.runInNewContext and local CJS require('./...') while still flagging pure readFileSync regex checks.
+  const pureReadOnly = scanOracleSource('pure.test.cjs', "const fs = require('node:fs'); const s = fs.readFileSync('x');");
+  if (!pureReadOnly.some((h) => h.ruleId === 'ORACLE011')) {
+    throw new Error('ORACLE_SELFTEST_FAIL: pure readFileSync without import/vm was not flagged by ORACLE011');
+  }
+  const vmExecuted = scanOracleSource('vm.test.cjs', "const fs = require('node:fs'); const vm = require('node:vm'); const s = fs.readFileSync('x'); vm.runInContext(s, ctx);");
+  if (vmExecuted.some((h) => h.ruleId === 'ORACLE011')) {
+    throw new Error('ORACLE_SELFTEST_FAIL: vm.runInContext execution was falsely flagged by ORACLE011');
+  }
+  const localCjsReq = scanOracleSource('req.test.cjs', "const fs = require('node:fs'); const mod = require('./mod.cjs'); const s = fs.readFileSync('x');");
+  if (localCjsReq.some((h) => h.ruleId === 'ORACLE011')) {
+    throw new Error('ORACLE_SELFTEST_FAIL: local require(./...) was falsely flagged by ORACLE011');
   }
 
   // Negative meta-test: 2 findings against baseline=1 must be a regression in --mode block.

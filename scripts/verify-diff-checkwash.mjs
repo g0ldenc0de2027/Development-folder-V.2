@@ -17,7 +17,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const TEST_PATH_RE = /^(?:tests|control-center\/test|orchestrator\/test|desktop\/test)\/.+\.(?:mjs|js|cjs|ts|ps1)$/i;
-const RATCHET_CONFIG_RE = /^config\/(?:test-oracle-baseline|gate-policy|architecture-budget)\.json$/i;
+const RATCHET_CONFIG_RE = /^config\/(?:test-oracle-baseline|gate-policy|architecture-budget|remediation-debt-register|shelfware-baseline)\.json$/i;
+const SUBTRACTION_RULE_CODE_RE = /\.(?:mjs|js|cjs|ps1|psm1|html|css)$/i;
+const SUBTRACTION_RULE_EXCLUDED_RE = /^(?:tests|control-center\/test|orchestrator\/test|desktop\/test|docs|tasks|config)\//i;
+const SUBTRACTION_RULE_LOC_THRESHOLD = 1100;
 
 const ASSERT_CALL_RE = /\b(?:assert\s*\.\s*(?:equal|strictEqual|deepEqual|deepStrictEqual|notEqual|notStrictEqual|throws|rejects|match|doesNotMatch|ok|fail)|expect\s*\([^)]*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual|toContain|toMatch|toThrow|toBeTruthy|toBeDefined|toBeNull|toBeGreaterThan|toBeLessThan)|Assert-|Should\s+-)\b/g;
 const STRICT_MATCHER_RE = /\b(?:assert\s*\.\s*(?:strictEqual|deepStrictEqual|deepEqual|equal|rejects|throws|match)|expect\s*\([^)]*\)\s*\.\s*(?:toStrictEqual|toEqual|toBe|toMatch|toThrow))\b/;
@@ -145,11 +148,12 @@ function parseUnifiedDiff(diffText) {
   return files;
 }
 
-export function scanDiffCheckwash(diffText) {
+export function scanDiffCheckwash(diffText, { repoRoot = '', subtractionThreshold = SUBTRACTION_RULE_LOC_THRESHOLD } = {}) {
   const files = parseUnifiedDiff(diffText);
   const findings = [];
   let scannedTestFiles = 0;
   let scannedConfigFiles = 0;
+  let scannedLargeFiles = 0;
 
   for (const f of files) {
     const target = String(f.newPath || f.oldPath || '').replace(/\\/g, '/');
@@ -242,6 +246,77 @@ export function scanDiffCheckwash(diffText) {
           });
         }
       }
+      if (!f.isNewFile && /remediation-debt-register\.json$/i.test(target)) {
+        const addedIds = new Set();
+        const removedIds = new Set();
+        for (const h of f.hunks) {
+          for (const r of h.removed) {
+            const m = r.match(/"id"\s*:\s*"(DEBT-[A-Za-z0-9_-]+)"/);
+            if (m) removedIds.add(m[1]);
+          }
+          for (const a of h.added) {
+            const m = a.match(/"id"\s*:\s*"(DEBT-[A-Za-z0-9_-]+)"/);
+            if (m) addedIds.add(m[1]);
+          }
+        }
+        for (const id of addedIds) {
+          if (!removedIds.has(id)) {
+            findings.push({
+              ruleId: 'CHECKWASH-DEBT-ADDED',
+              severity: 'ERROR',
+              file: target,
+              detail: `New debt entry forbidden in strictly decreasing register: "${id}"`,
+            });
+          }
+        }
+        const remFloors = new Map();
+        const addFloors = new Map();
+        for (const h of f.hunks) {
+          for (const r of h.removed) {
+            const fm = r.match(/"id"\s*:\s*"(DEBT-[A-Za-z0-9_-]+)"[^}]*"floorKillRatePct"\s*:\s*(-?\d+(?:\.\d+)?)/);
+            if (fm) remFloors.set(fm[1], Number(fm[2]));
+          }
+          for (const a of h.added) {
+            const fm = a.match(/"id"\s*:\s*"(DEBT-[A-Za-z0-9_-]+)"[^}]*"floorKillRatePct"\s*:\s*(-?\d+(?:\.\d+)?)/);
+            if (fm) addFloors.set(fm[1], Number(fm[2]));
+          }
+        }
+        for (const [id, nextFloor] of addFloors.entries()) {
+          if (remFloors.has(id) && Number.isFinite(nextFloor) && nextFloor < remFloors.get(id)) {
+            findings.push({
+              ruleId: 'CHECKWASH-BASELINE-RAISE',
+              severity: 'ERROR',
+              file: target,
+              detail: `Mutation floor ratchet lowered for "${id}": ${remFloors.get(id)}% -> ${nextFloor}%`,
+            });
+          }
+        }
+      }
+    } else if (
+      repoRoot
+      && !f.isNewFile
+      && !f.isDeletedFile
+      && SUBTRACTION_RULE_CODE_RE.test(target)
+      && !SUBTRACTION_RULE_EXCLUDED_RE.test(target)
+    ) {
+      const absTarget = path.resolve(repoRoot, target);
+      if (fs.existsSync(absTarget) && fs.statSync(absTarget).isFile()) {
+        const currentLoc = fs.readFileSync(absTarget, 'utf8').split(/\r?\n/).length;
+        const addedLines = f.hunks.reduce((s, h) => s + h.added.length, 0);
+        const removedLines = f.hunks.reduce((s, h) => s + h.removed.length, 0);
+        const baseLoc = currentLoc - addedLines + removedLines;
+        if (Math.max(currentLoc, baseLoc) > subtractionThreshold) {
+          scannedLargeFiles += 1;
+          if (addedLines > removedLines) {
+            findings.push({
+              ruleId: 'CHECKWASH-SUBTRACTION-RULE',
+              severity: 'ERROR',
+              file: target,
+              detail: `Subtraction Rule violated on >${subtractionThreshold} LOC file (base=${baseLoc}, current=${currentLoc}, delta=+${addedLines - removedLines}). Shrink LOC or extract to a clean module.`,
+            });
+          }
+        }
+      }
     }
   }
 
@@ -250,6 +325,7 @@ export function scanDiffCheckwash(diffText) {
     scannedFiles: files.length,
     scannedTestFiles,
     scannedConfigFiles,
+    scannedLargeFiles,
     findingCount: findings.length,
     errorCount: findings.filter((x) => x.severity === 'ERROR').length,
     warnCount: findings.filter((x) => x.severity === 'WARN').length,
@@ -360,7 +436,57 @@ function runSelfTest() {
     throw new Error(`SELFTEST_FAIL:cyrillic_assert_drop=${JSON.stringify(rCyr.findings)}`);
   }
 
-  console.log('DIFF-CHECKWASH-SELFTEST=PASS cases=8');
+  // 9. remediation-debt-register.json forbids adding new DEBT-* entries, raising maxEntries, or lowering floorKillRatePct
+  const debtDiff = [
+    'diff --git a/config/remediation-debt-register.json b/config/remediation-debt-register.json',
+    '@@ -5,3 +5,4 @@',
+    '-  "maxEntries": 36,',
+    '+  "maxEntries": 37,',
+    '-    { "id": "DEBT-039", "ruleId": "IMM-13", "floorKillRatePct": 25 },',
+    '+    { "id": "DEBT-039", "ruleId": "IMM-13", "floorKillRatePct": 10 },',
+    '+    { "id": "DEBT-099", "ruleId": "IMM-10" }',
+  ].join('\n');
+  const rDebt = scanDiffCheckwash(debtDiff);
+  const raiseHits = rDebt.findings.filter((f) => f.ruleId === 'CHECKWASH-BASELINE-RAISE');
+  if (raiseHits.length < 2) {
+    throw new Error(`SELFTEST_FAIL:debt_ratchet_weakening=${JSON.stringify(rDebt.findings)}`);
+  }
+  if (!rDebt.findings.some((f) => f.ruleId === 'CHECKWASH-DEBT-ADDED')) {
+    throw new Error('SELFTEST_FAIL:debt_entry_added');
+  }
+
+  // 10. Subtraction Rule blocks net line growth in >1100 LOC files and allows shrinking edits
+  const tmpSub = fs.mkdtempSync(path.join(process.env.TEMP || process.env.TMPDIR || '.', 'df-cw-sub-'));
+  try {
+    const bigRel = 'scripts/big-sample.mjs';
+    const bigAbs = path.join(tmpSub, bigRel);
+    fs.mkdirSync(path.dirname(bigAbs), { recursive: true });
+    fs.writeFileSync(bigAbs, Array.from({ length: 1120 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n', 'utf8');
+    const growDiff = [
+      `diff --git a/${bigRel} b/${bigRel}`,
+      '@@ -10,1 +10,3 @@',
+      '+const extra1 = 1;',
+      '+const extra2 = 2;',
+    ].join('\n');
+    const rGrow = scanDiffCheckwash(growDiff, { repoRoot: tmpSub });
+    if (!rGrow.findings.some((f) => f.ruleId === 'CHECKWASH-SUBTRACTION-RULE')) {
+      throw new Error('SELFTEST_FAIL:subtraction_rule_grow');
+    }
+    const shrinkDiff = [
+      `diff --git a/${bigRel} b/${bigRel}`,
+      '@@ -10,3 +10,1 @@',
+      '-const old1 = 1;',
+      '-const old2 = 2;',
+    ].join('\n');
+    const rShrink = scanDiffCheckwash(shrinkDiff, { repoRoot: tmpSub });
+    if (rShrink.findings.length !== 0) {
+      throw new Error(`SELFTEST_FAIL:subtraction_rule_shrink=${JSON.stringify(rShrink.findings)}`);
+    }
+  } finally {
+    fs.rmSync(tmpSub, { recursive: true, force: true });
+  }
+
+  console.log('DIFF-CHECKWASH-SELFTEST=PASS cases=10');
 }
 
 function main() {
@@ -376,6 +502,7 @@ function main() {
   const mode = String(getFlag('--mode', 'shadow')).toLowerCase();
   const diffFile = getFlag('--diff-file', '');
   const baseRef = getFlag('--base', 'origin/main');
+  const repoRoot = getFlag('--repo-root', '');
   const asJson = args.includes('--json');
 
   let diffText = '';
@@ -403,7 +530,7 @@ function main() {
     diffText = res.stdout || '';
   }
 
-  const report = scanDiffCheckwash(diffText);
+  const report = scanDiffCheckwash(diffText, { repoRoot: repoRoot ? path.resolve(repoRoot) : '' });
   const blocked = mode === 'block' && report.errorCount > 0;
   if (asJson) {
     console.log(JSON.stringify({ mode, status: blocked ? 'fail' : 'pass', ...report }, null, 2));

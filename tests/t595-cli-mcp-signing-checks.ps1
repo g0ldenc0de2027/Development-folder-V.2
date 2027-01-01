@@ -113,12 +113,15 @@ try {
     $lastExitResetBefore = if ($instIdx -gt 0) { $cfgLocalText.LastIndexOf('$global:LASTEXITCODE = 0', $instIdx) } else { -1 }
     Assert-T595 ($instIdx -gt 0 -and $lastExitResetBefore -gt 0 -and ($instIdx - $lastExitResetBefore) -lt 120) 'configure-local.ps1 resets $global:LASTEXITCODE immediately before install-portable-hooks.ps1'
 
-    # 9. quality-gate.ps1 emits SKIPPED + PASS-PARTIAL for local -SkipRegressionSuites & uses AST checks discovery
+    # 9. quality-gate.ps1 emits SKIPPED + INCOMPLETE (zero PASS-PARTIAL) for unsharded -SkipRegressionSuites & delegates AST checks discovery
     $qgText = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/quality-gate.ps1'), $utf8)
-    Assert-T595 ($qgText.Contains("QUALITY-GATE=PASS-PARTIAL") -and
+    $qgBatchText = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/lib/QualityGateBatch.psm1'), $utf8)
+    Assert-T595 ($qgText.Contains("QUALITY-GATE=INCOMPLETE") -and
+        (-not $qgText.Contains("PASS-PARTIAL")) -and
         $qgText.Contains("status = 'SKIPPED'") -and
-        $qgText.Contains('AssignmentStatementAst') -and
-        $qgText.Contains('CommandAst')) 'quality-gate.ps1 reports PASS-PARTIAL locally on -SkipRegressionSuites and uses AST-based checks discovery'
+        $qgText.Contains('Assert-AllPsTestsCovered') -and
+        $qgBatchText.Contains('AssignmentStatementAst') -and
+        $qgBatchText.Contains('CommandAst')) 'quality-gate.ps1 reports INCOMPLETE (zero PASS-PARTIAL) on unsharded -SkipRegressionSuites and delegates AST-based checks discovery'
 
     Write-Output "T595-REGRESSIONS=PASS ($passed checks)"
 } finally {

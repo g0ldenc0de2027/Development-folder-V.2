@@ -5,7 +5,7 @@ switch ($commandKey) {
     'orch' {
         if ($rest.Count -lt 1) { Fail 'DF_ORCH_SUBCOMMAND_REQUIRED' }
         $sub = $rest[0].ToLowerInvariant()
-        if ($sub -notin @('init', 'status', 'events', 'verify-chain', 'stats', 'reconcile', 'lease-info', 'doctor', 'guards', 'isolation', 'plan-wave', 'verify-vault', 'adapters', 'context-map', 'merge-train', 'telemetry-audit', 'pilot-log', 'adr01-eval')) {
+        if ($sub -notin @('init', 'status', 'events', 'verify-chain', 'stats', 'reconcile', 'lease-info', 'doctor', 'guards', 'isolation', 'plan-wave', 'verify-vault', 'adapters', 'context-map', 'merge-train', 'telemetry-audit', 'pilot-log', 'adr01-eval', 'canary')) {
             Fail "DF_UNKNOWN_ORCH_SUBCOMMAND:$sub"
         }
         $subRest = if ($rest.Count -gt 1) { @($rest[1..($rest.Count - 1)]) } else { @() }

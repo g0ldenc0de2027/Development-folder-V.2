@@ -26,8 +26,10 @@ import {
   runTelemetryAuditCommand,
 } from './runtime/cli-subcommands-extra.mjs';
 
-const KNOWN_COMMANDS = new Set(['init', 'status', 'events', 'verify-chain', 'stats', 'reconcile', 'lease-info', 'doctor', 'guards', 'isolation', 'plan-wave', 'verify-vault', 'adapters', 'context-map', 'merge-train', 'telemetry-audit', 'sandbox-probe']);
-const READ_ONLY_COMMANDS = new Set(['status', 'events', 'verify-chain', 'stats', 'lease-info', 'doctor', 'guards', 'isolation', 'plan-wave', 'verify-vault', 'adapters', 'context-map', 'merge-train', 'telemetry-audit', 'sandbox-probe']);
+import { runOrchCanaryCommand } from './runtime/canary.mjs';
+
+const KNOWN_COMMANDS = new Set(['init', 'status', 'events', 'verify-chain', 'stats', 'reconcile', 'lease-info', 'doctor', 'guards', 'isolation', 'plan-wave', 'verify-vault', 'adapters', 'context-map', 'merge-train', 'telemetry-audit', 'sandbox-probe', 'canary']);
+const READ_ONLY_COMMANDS = new Set(['status', 'events', 'verify-chain', 'stats', 'lease-info', 'doctor', 'guards', 'isolation', 'plan-wave', 'verify-vault', 'adapters', 'context-map', 'merge-train', 'telemetry-audit', 'sandbox-probe', 'canary']);
 
 function uninitializedPayload(command, safeDbPath) {
   switch (command) {
@@ -145,6 +147,17 @@ export function runCli(argv = process.argv.slice(2)) {
         ok: true,
         asyncRequired: true,
         note: 'Invoke via CLI entrypoint or await runSandboxProbeCommand() to execute the live AppContainer self-probe.',
+      },
+    };
+  }
+  if (command === 'canary') {
+    return {
+      exitCode: 0,
+      data: {
+        command: 'canary',
+        ok: true,
+        asyncRequired: true,
+        note: 'Invoke via CLI entrypoint or await runOrchCanaryCommand() to execute the live ARBITER E2E canary.',
       },
     };
   }
@@ -326,7 +339,9 @@ if (isMainModule()) {
       }).then((data) => ({ exitCode: data.ok ? 0 : 2, data }))
       : command === 'sandbox-probe'
         ? await runSandboxProbeCommand({ flags }).then((data) => ({ exitCode: data.ok ? 0 : 2, data }))
-        : runCli(argv);
+        : command === 'canary'
+          ? await runOrchCanaryCommand({ repoRoot: flags['project-root'] ? path.resolve(flags['project-root']) : '' }).then((data) => ({ exitCode: data.ok ? 0 : 2, data }))
+          : runCli(argv);
     process.stdout.write(`${JSON.stringify(res.data, null, 2)}\n`);
     process.exit(res.exitCode);
   } catch (err) {
