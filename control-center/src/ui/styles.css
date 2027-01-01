@@ -1835,6 +1835,10 @@ textarea:focus-visible,
 /* T-559: minimal semantic utilities for zero-inline-style UI modules */
 .df-boot-card { width: 100%; max-width: 460px; }
 .df-boot-body { text-align: center; display: flex; flex-direction: column; gap: 12px; }
+.df-boot-title { margin-block: 0; margin-inline: 0; font-size: var(--df-type-h1-size); line-height: 1.2; font-weight: 700; color: var(--fg-1); letter-spacing: -0.02em; }
+@media (max-width: 480px) {
+  .df-boot-card .btn { min-block-size: 44px; min-inline-size: 44px; }
+}
 .df-cursor-pointer { cursor: pointer; }
 .df-pad-10 { padding: 12px; }
 .df-inline-box { display: inline-flex; align-items: center; justify-content: center; }

@@ -31,7 +31,7 @@ import {
   resolveFocusTarget,
 } from '../src/ui/app-helpers.mjs';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const CC_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 async function makeTempDir(prefix) {
   return fs.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -187,7 +187,7 @@ test('T-605 CDP VG2: honest L0_tokens, missing focus NOT_COVERED, 401 guard, and
       await new Promise((resolve) => server401.close(resolve));
     }
 
-    const distAppPath = path.join(REPO_ROOT, 'control-center', 'dist', 'app.html');
+    const distAppPath = path.join(CC_ROOT, 'dist', 'app.html');
     const distHtml = await fs.readFile(distAppPath, 'utf8');
     const appGate = await runCdpVisualGate({
       html: distHtml,
@@ -311,10 +311,10 @@ test('T-605 A11y: incremental renderToasts, focus target descriptor, modal guard
   assert.equal(hasOpenFormModal({}), false);
 
   // Source assertions for native button cards, stepper ARIA, and app.mjs modal/focus/inert guards
-  const opsSrc = await fs.readFile(path.join(REPO_ROOT, 'control-center', 'src', 'ui', 'views', 'operations-views.mjs'), 'utf8');
-  const delSrc = await fs.readFile(path.join(REPO_ROOT, 'control-center', 'src', 'ui', 'views', 'delivery-views.mjs'), 'utf8');
-  const cpSrc = await fs.readFile(path.join(REPO_ROOT, 'control-center', 'src', 'ui', 'views', 'create-project-view.mjs'), 'utf8');
-  const appSrc = await fs.readFile(path.join(REPO_ROOT, 'control-center', 'src', 'ui', 'app.mjs'), 'utf8');
+  const opsSrc = await fs.readFile(path.join(CC_ROOT, 'src', 'ui', 'views', 'operations-views.mjs'), 'utf8');
+  const delSrc = await fs.readFile(path.join(CC_ROOT, 'src', 'ui', 'views', 'delivery-views.mjs'), 'utf8');
+  const cpSrc = await fs.readFile(path.join(CC_ROOT, 'src', 'ui', 'views', 'create-project-view.mjs'), 'utf8');
+  const appSrc = await fs.readFile(path.join(CC_ROOT, 'src', 'ui', 'app.mjs'), 'utf8');
 
   assert.equal(opsSrc.includes('<div class="kpi-card interactive"'), false, 'operations-views must not use clickable div KPI cards');
   assert.equal(opsSrc.includes('<div class="kpi-card interactive '), false, 'operations-views must not use clickable div period KPI cards');
@@ -336,7 +336,7 @@ test('T-605 regression: System32 whoami/icacls pinning survives MSYS PATH prefix
     'video-shotcraft-runner.mjs',
   ];
   for (const name of dsFiles) {
-    const src = await fs.readFile(path.join(REPO_ROOT, 'control-center', 'design-system', name), 'utf8');
+    const src = await fs.readFile(path.join(CC_ROOT, 'design-system', name), 'utf8');
     assert.equal(src.includes("from './ntfs-acl.mjs'"), true, `${name} must import standalone ./ntfs-acl.mjs`);
     assert.equal(src.includes('../src/core/win-safe-io.mjs'), false, `${name} must not depend on ../src/core/win-safe-io.mjs`);
   }
