@@ -4,6 +4,6 @@
   "maxAllowedUnwired": 0,
   "maxAllowedTrulyDeadExports": 0,
   "maxAllowedUnusedExports": 0,
-  "maxAllowedTestOnlyUnreferencedExports": 27,
+  "maxAllowedTestOnlyUnreferencedExports": 26,
   "allowedUnwired": []
 }

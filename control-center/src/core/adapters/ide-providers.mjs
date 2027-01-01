@@ -15,6 +15,7 @@ import {
   safeText,
 } from './shared.mjs';
 
+const QODER_STATUS_CACHE = new Map(), QODER_STATUS_CACHE_TTL_MS = 60_000;
 export async function discoverQoderCatalog(spec = {}, options = {}) {
   const {
     qoderHomeOverride = '',
@@ -134,20 +135,10 @@ export async function discoverQoderCatalog(spec = {}, options = {}) {
       cliStatusLoggedIn = false;
     }
     if (!cliStatusLoggedIn && detectedBin && allowHostProbes && npmEntryExists) {
-      try {
-        const { stdout } = await execFileAsync(process.execPath, [npmCliEntry, 'status', '--output', 'json'], {
-          timeout: 12000,
-          windowsHide: true,
-        });
-        const parsed = JSON.parse(String(stdout || '{}').trim());
-        cliStatusLoggedIn = Boolean(parsed?.logged_in);
-        if (!cliSemver && parsed?.version) {
-          const vm = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/.exec(String(parsed.version));
-          if (vm) cliSemver = vm[0];
-        }
-      } catch {
-        cliStatusLoggedIn = false;
-      }
+      const qk = `qoder:${npmCliEntry}`, cs = !options?.forceRefresh ? QODER_STATUS_CACHE.get(qk) : null;
+      if (cs && (Date.now() - cs.tsMs) < QODER_STATUS_CACHE_TTL_MS) { cliStatusLoggedIn = cs.loggedIn; if (!cliSemver && cs.cliSemver) cliSemver = cs.cliSemver; } else { let probedSemver = '';
+        try { const { stdout } = await execFileAsync(process.execPath, [npmCliEntry, 'status', '--output', 'json'], { timeout: 3500, windowsHide: true }); const parsed = JSON.parse(String(stdout || '{}').trim()); cliStatusLoggedIn = Boolean(parsed?.logged_in); const vm = parsed?.version ? /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/.exec(String(parsed.version)) : null; if (vm) { probedSemver = vm[0]; if (!cliSemver) cliSemver = probedSemver; } } catch { cliStatusLoggedIn = false; }
+        QODER_STATUS_CACHE.set(qk, { tsMs: Date.now(), loggedIn: cliStatusLoggedIn, cliSemver: probedSemver }); }
     }
   }
 

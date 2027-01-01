@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 param(
     [string]$V2Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 )
@@ -50,6 +50,8 @@ try {
     # 2. Clean TaskPacket on a synthetic card (historical T-223 is now in the task rollup)
     $packetProj = Join-Path $fixtureRoot 'packet-proj'
     [void][IO.Directory]::CreateDirectory((Join-Path $packetProj 'tasks'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $packetProj 'rules'))
+    [IO.File]::WriteAllText((Join-Path $packetProj 'rules/policy-lock.json'), '{"schemaVersion":1,"locked":true}' + "`n", $utf8)
     $packetCard = @(
         '# T-223 — Multi-AI TaskPacket Fixture',
         '',
@@ -66,6 +68,10 @@ try {
         '- `tests/df-cli-regressions.ps1`',
         '- `tests/df-mcp-regressions.ps1`',
         '- `tests/project-viewer-regressions.ps1`',
+        '',
+        '## Приёмка',
+        '',
+        '- Passes deterministic TaskPacket validation',
         '',
         '## TaskPacket',
         '',
@@ -189,6 +195,27 @@ try {
     }
     $revSchema = [IO.File]::ReadAllText((Join-Path $V2Root 'contracts/orch.review.v1.schema.json'), $utf8) | ConvertFrom-Json -AsHashtable
     Assert-WorkflowThat ($revSchema['properties']['self_review']['const'] -eq $false) 'orch.review.v1 enforces self_review const false'
+    $taskSchemaPath = Join-Path $V2Root 'contracts/orch.task.v1.schema.json'
+    $liteValidatorPath = Join-Path $V2Root 'scripts/lib/json-schema-lite.mjs'
+    $realContractJson = $realPkt.contract | ConvertTo-Json -Depth 8 -Compress
+    $evilContractJson = $evilPkt.contract | ConvertTo-Json -Depth 8 -Compress
+    $realContractTmp = Join-Path $fixtureRoot 'real-orch-task.json'
+    $evilContractTmp = Join-Path $fixtureRoot 'evil-orch-task.json'
+    [IO.File]::WriteAllText($realContractTmp, $realContractJson, $utf8)
+    [IO.File]::WriteAllText($evilContractTmp, $evilContractJson, $utf8)
+    $contractCheckOut = & node --input-type=module -e "
+      import fs from 'node:fs';
+      import { pathToFileURL } from 'node:url';
+      const { validateSchemaLite } = await import(pathToFileURL(process.argv[1]).href);
+      const schema = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+      const good = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+      const bad = JSON.parse(fs.readFileSync(process.argv[4], 'utf8'));
+      const rg = validateSchemaLite(schema, good);
+      const rb = validateSchemaLite(schema, bad);
+      console.log(JSON.stringify({ goodOk: rg.ok, goodErrors: rg.errors, badOk: rb.ok, badErrorCount: rb.errors.length }));
+    " $liteValidatorPath $taskSchemaPath $realContractTmp $evilContractTmp
+    $contractCheck = $contractCheckOut | ConvertFrom-Json
+    Assert-WorkflowThat ($contractCheck.goodOk -eq $true -and $contractCheck.badOk -eq $false -and $contractCheck.badErrorCount -ge 1) 'Get-DfTaskPacket emits real orch.task.v1 contract payload passing valid cards and failing invalid cards'
 
     # 8. T-232: deny_set trust-handoff, untrusted instruction scope, A3 envelope & independence scoring
     $t232Proj = Join-Path $fixtureRoot 't232-proj'

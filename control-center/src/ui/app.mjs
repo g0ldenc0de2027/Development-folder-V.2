@@ -316,7 +316,7 @@ async function refreshDashboard(skipPrFetch = true, { background = false, forceF
     try {
       const data = await transport.callTool('app_get_dashboard', {
         skipPrFetch,
-        ...(background && !forceFresh ? { useCache: true } : {}),
+        ...(!forceFresh ? { useCache: true } : {}),
       });
       if (data && seq === refreshSeq) {
         state.dashboard = data;

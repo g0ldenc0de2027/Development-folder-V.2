@@ -83,120 +83,78 @@ export function buildFleetAnalytics({ adapters, controlConfig, scoreboard, snap,
   const domainRows = [];
   const activeArbiters = new Map();
 
+  const modelSnapByKey = new Map((snap?.modelsBreakdown || []).map((m) => [`${m.providerId}::${m.modelId}`, m]));
   for (const [pid, adapter] of Object.entries(adapters?.all || {})) {
-    const agCfg = controlConfig?.agents?.[pid] || {
-      enabled: false,
-      channel: adapter.defaultChannel || 'IDE',
-      model: adapter.models?.[0]?.id || 'default',
-      maxConcurrent: adapter.defaultMaxConcurrent || 1,
-    };
+    const agCfg = controlConfig?.agents?.[pid] || { enabled: false, channel: adapter.defaultChannel || 'IDE', model: adapter.models?.[0]?.id || 'default', maxConcurrent: adapter.defaultMaxConcurrent || 1 };
     const sbEntry = sbById.get(pid) || null;
     const provUsage = snap?.byProvider?.[pid] || null;
     const health = computeProviderHealth({ adapter, agentConfig: agCfg, scoreboardEntry: sbEntry, usageProvider: provUsage });
     const ch = ['IDE', 'API', 'CLI'].includes(health.channel) ? health.channel : 'IDE';
-    byChannel[ch].providers += 1;
-    if (health.light === 'GREEN') {
-      byChannel[ch].greenProviders += 1;
-    }
-
+    byChannel[ch].providers += 1; if (health.light === 'GREEN') byChannel[ch].greenProviders += 1;
     const wAll = provUsage?.windows?.allTime || {};
     byChannel[ch].totalTokens += Number(wAll.totalTokens || 0);
     byChannel[ch].costUsd = Math.round((byChannel[ch].costUsd + Number(wAll.estimatedApiCostUsd || 0)) * 10000) / 10000;
-
-    // Aggregate ARBITER rows for this provider if present
     const provArbRows = (arbiterLedger?.telemetryRows || []).filter((r) => r.providerId === pid);
     const totalArbRuns = provArbRows.reduce((s, r) => s + (Number(r.runsTotal) || 0), 0);
     const totalArbFirstPass = provArbRows.reduce((s, r) => s + (Number(r.firstPassCount) || 0), 0);
+    const totalArbCostUsd = provArbRows.reduce((s, r) => s + (Number(r.costUsdTotal) || 0), 0);
     const maxArbScore = provArbRows.reduce((m, r) => Math.max(m, Number(r.compositeScore) || 0), 0);
-
     const activeModel = agCfg.model || adapter.models?.[0]?.id || 'default';
     const arbExact = arbiterByChMap.get(`${pid}::${activeModel}::${ch}`) || arbiterMap.get(`${pid}::${activeModel}`);
+    const modelSnapAll = modelSnapByKey.get(`${pid}::${activeModel}`)?.windows?.allTime || null;
+    const hasOtherModelRows = provArbRows.some((r) => r.modelId !== activeModel) || (snap?.modelsBreakdown || []).some((m) => m.providerId === pid && m.modelId !== activeModel);
+    const scopedUsage = modelSnapAll || (!hasOtherModelRows ? wAll : {});
     const compositeScore = arbExact?.compositeScore ?? (maxArbScore || (sbEntry?.compositeScore ? Math.round(Number(sbEntry.compositeScore) * 100) : 0));
     const fresh = pickFreshnessForProvider(pid, adapter, arbExact, provArbRows, cachedFreshness);
-
+    const effectiveTotalTokens = Math.max(Number(scopedUsage.totalTokens) || 0, Number(arbExact?.totalTokens) || 0);
+    const effectiveCostUsd = Math.max(Number(scopedUsage.estimatedApiCostUsd) || 0, Number(arbExact?.costUsdTotal) || 0);
+    const effectiveCacheSavingsUsd = Math.max(Number(scopedUsage.cacheSavingsUsd) || 0, Number(arbExact?.cacheSavingsTotal) || 0);
+    let runsTotal = totalArbRuns || Number(sbEntry?.stats?.runs || 0);
+    let firstPassRate = totalArbRuns > 0 ? Math.round((totalArbFirstPass / totalArbRuns) * 100) : (sbEntry?.stats?.firstPassRate ? Math.round(Number(sbEntry.stats.firstPassRate) * 100) : 0);
+    let costPerFirstPassSuccessUsd = null;
+    if (arbExact && Number(arbExact.runsTotal) > 0) {
+      runsTotal = Number(arbExact.runsTotal); const exactFirstPass = Number(arbExact.firstPassCount) || 0;
+      firstPassRate = Math.round((exactFirstPass / runsTotal) * 100);
+      if (exactFirstPass > 0) costPerFirstPassSuccessUsd = Math.round((((Number(arbExact.costUsdTotal) || 0) > 0 ? Number(arbExact.costUsdTotal) : (Number(modelSnapAll?.estimatedApiCostUsd) || 0)) / exactFirstPass) * 10000) / 10000;
+    } else if (totalArbFirstPass > 0) costPerFirstPassSuccessUsd = Math.round((totalArbCostUsd / totalArbFirstPass) * 10000) / 10000;
     activeArbiters.set(`${pid}::${activeModel}`, arbExact);
     leaderboardMap.set(`${pid}::${activeModel}`, {
-      providerId: pid,
-      displayName: adapter.displayName,
-      modelId: activeModel,
-      effortLevel: agCfg.reasoningEffort || arbExact?.effortLevel || 'default',
-      channel: ch,
-      enabled: Boolean(agCfg.enabled),
-      healthLight: health.light,
-      healthReason: health.reason,
-      cliVersion: fresh.cliVersion,
-      cliLatestVersion: fresh.cliLatestVersion,
-      cliFreshnessStatus: fresh.cliFreshnessStatus,
-      cliLastCheckedUtc: fresh.cliLastCheckedUtc,
-      totalTokens: (Number(wAll.totalTokens) || 0) + (Number(arbExact?.totalTokens) || 0),
-      costUsd: Math.round(((Number(wAll.estimatedApiCostUsd) || 0) + (Number(arbExact?.costUsdTotal) || 0)) * 10000) / 10000,
-      cacheSavingsUsd: Math.round(((Number(wAll.cacheSavingsUsd) || 0) + (Number(arbExact?.cacheSavingsTotal) || 0)) * 10000) / 10000,
-      cacheHitPercent: Number(wAll.cacheHitPercent || 0),
-      runsTotal: totalArbRuns || Number(sbEntry?.stats?.runs || 0),
-      firstPassRate: totalArbRuns > 0
-        ? Math.round((totalArbFirstPass / totalArbRuns) * 100)
-        : (sbEntry?.stats?.firstPassRate ? Math.round(Number(sbEntry.stats.firstPassRate) * 100) : 0),
-      costPerFirstPassSuccessUsd: totalArbFirstPass > 0
-        ? Math.round((((Number(wAll.estimatedApiCostUsd) || 0) + (Number(arbExact?.costUsdTotal) || 0)) / totalArbFirstPass) * 10000) / 10000
-        : null,
-      compositeScore: Number(compositeScore) || 0,
+      providerId: pid, displayName: adapter.displayName, modelId: activeModel, effortLevel: agCfg.reasoningEffort || arbExact?.effortLevel || 'default',
+      channel: ch, enabled: Boolean(agCfg.enabled), healthLight: health.light, healthReason: health.reason,
+      cliVersion: fresh.cliVersion, cliLatestVersion: fresh.cliLatestVersion, cliFreshnessStatus: fresh.cliFreshnessStatus, cliLastCheckedUtc: fresh.cliLastCheckedUtc,
+      totalTokens: effectiveTotalTokens, costUsd: Math.round(effectiveCostUsd * 10000) / 10000, cacheSavingsUsd: Math.round(effectiveCacheSavingsUsd * 10000) / 10000,
+      cacheHitPercent: Number(scopedUsage.cacheHitPercent || 0), runsTotal, firstPassRate, costPerFirstPassSuccessUsd, compositeScore: Number(compositeScore) || 0,
     });
-
     const scoresByDomain = {};
     for (const dom of STANDARD_DOMAINS) {
-      const arbDom = arbExact?.domainScores?.[dom];
-      const sbDom = sbEntry?.domains?.[dom];
-      const val = arbDom !== undefined ? Number(arbDom) : (sbDom !== undefined ? Number(sbDom) : null);
+      const val = arbExact?.domainScores?.[dom] !== undefined ? Number(arbExact.domainScores[dom]) : (sbEntry?.domains?.[dom] !== undefined ? Number(sbEntry.domains[dom]) : null);
       scoresByDomain[dom] = val !== null && Number.isFinite(val) ? Math.round(val * 100) : null;
     }
-    domainRows.push({
-      providerId: pid,
-      displayName: adapter.displayName,
-      channel: ch,
-      healthLight: health.light,
-      scores: scoresByDomain,
-    });
+    domainRows.push({ providerId: pid, displayName: adapter.displayName, channel: ch, healthLight: health.light, scores: scoresByDomain });
   }
-
   for (const m of snap?.modelsBreakdown || []) {
-    const k = `${m.providerId}::${m.modelId}`;
-    const existing = leaderboardMap.get(k);
-    const wAll = m.windows?.allTime || {};
+    const k = `${m.providerId}::${m.modelId}`, existing = leaderboardMap.get(k), wAll = m.windows?.allTime || {};
     const arb = activeArbiters.get(k) ?? arbiterMap.get(k);
+    const mergedTokens = Math.max(Number(wAll.totalTokens) || 0, Number(arb?.totalTokens) || 0);
+    const mergedCost = Math.max(Number(wAll.estimatedApiCostUsd) || 0, Number(arb?.costUsdTotal) || 0);
+    const mergedSaved = Math.max(Number(wAll.cacheSavingsUsd) || 0, Number(arb?.cacheSavingsTotal) || 0);
     if (existing) {
-      existing.totalTokens = Math.max(existing.totalTokens, (Number(wAll.totalTokens) || 0) + (Number(arb?.totalTokens) || 0));
-      existing.costUsd = Math.max(existing.costUsd, Math.round(((Number(wAll.estimatedApiCostUsd) || 0) + (Number(arb?.costUsdTotal) || 0)) * 10000) / 10000);
-      existing.cacheSavingsUsd = Math.max(existing.cacheSavingsUsd, Math.round(((Number(wAll.cacheSavingsUsd) || 0) + (Number(arb?.cacheSavingsTotal) || 0)) * 10000) / 10000);
-      existing.cacheHitPercent = Math.max(existing.cacheHitPercent, Number(wAll.cacheHitPercent) || 0);
+      existing.totalTokens = Math.max(existing.totalTokens, mergedTokens); existing.costUsd = Math.max(existing.costUsd, Math.round(mergedCost * 10000) / 10000);
+      existing.cacheSavingsUsd = Math.max(existing.cacheSavingsUsd, Math.round(mergedSaved * 10000) / 10000); existing.cacheHitPercent = Math.max(existing.cacheHitPercent, Number(wAll.cacheHitPercent) || 0);
     } else {
-      const adapter = adapters?.all?.[m.providerId];
-      const agCfg = controlConfig?.agents?.[m.providerId] || {};
+      const adapter = adapters?.all?.[m.providerId], agCfg = controlConfig?.agents?.[m.providerId] || {};
       const health = computeProviderHealth({ adapter, agentConfig: agCfg, scoreboardEntry: sbById.get(m.providerId) || null });
       const provArbRows = (arbiterLedger?.telemetryRows || []).filter((r) => r.providerId === m.providerId);
       const fresh = pickFreshnessForProvider(m.providerId, adapter, arb, provArbRows, cachedFreshness);
+      const arbFirstPass = Number(arb?.firstPassCount) || 0, modelScopeCost = (Number(arb?.costUsdTotal) || 0) > 0 ? Number(arb.costUsdTotal) : mergedCost;
       leaderboardMap.set(k, {
-        providerId: m.providerId,
-        displayName: m.displayName || m.modelId,
-        modelId: m.modelId,
-        effortLevel: arb?.effortLevel || agCfg.reasoningEffort || 'default',
-        channel: health.channel,
-        enabled: Boolean(agCfg.enabled),
-        healthLight: health.light,
-        healthReason: health.reason,
-        cliVersion: fresh.cliVersion,
-        cliLatestVersion: fresh.cliLatestVersion,
-        cliFreshnessStatus: fresh.cliFreshnessStatus,
-        cliLastCheckedUtc: fresh.cliLastCheckedUtc,
-        totalTokens: (Number(wAll.totalTokens) || 0) + (Number(arb?.totalTokens) || 0),
-        costUsd: Math.round(((Number(wAll.estimatedApiCostUsd) || 0) + (Number(arb?.costUsdTotal) || 0)) * 10000) / 10000,
-        cacheSavingsUsd: Math.round(((Number(wAll.cacheSavingsUsd) || 0) + (Number(arb?.cacheSavingsTotal) || 0)) * 10000) / 10000,
-        cacheHitPercent: Number(wAll.cacheHitPercent || 0),
-        runsTotal: Number(arb?.runsTotal || 0),
-        firstPassRate: arb?.runsTotal > 0 ? Math.round((arb.firstPassCount / arb.runsTotal) * 100) : 0,
-        costPerFirstPassSuccessUsd: Number(arb?.firstPassCount) > 0
-          ? Math.round((((Number(wAll.estimatedApiCostUsd) || 0) + (Number(arb?.costUsdTotal) || 0)) / Number(arb.firstPassCount)) * 10000) / 10000
-          : null,
-        compositeScore: Number(arb?.compositeScore || 0),
+        providerId: m.providerId, displayName: m.displayName || m.modelId, modelId: m.modelId, effortLevel: arb?.effortLevel || agCfg.reasoningEffort || 'default',
+        channel: health.channel, enabled: Boolean(agCfg.enabled), healthLight: health.light, healthReason: health.reason,
+        cliVersion: fresh.cliVersion, cliLatestVersion: fresh.cliLatestVersion, cliFreshnessStatus: fresh.cliFreshnessStatus, cliLastCheckedUtc: fresh.cliLastCheckedUtc,
+        totalTokens: mergedTokens, costUsd: Math.round(mergedCost * 10000) / 10000, cacheSavingsUsd: Math.round(mergedSaved * 10000) / 10000,
+        cacheHitPercent: Number(wAll.cacheHitPercent || 0), runsTotal: Number(arb?.runsTotal || 0),
+        firstPassRate: arb?.runsTotal > 0 ? Math.round((arbFirstPass / arb.runsTotal) * 100) : 0,
+        costPerFirstPassSuccessUsd: arbFirstPass > 0 ? Math.round((modelScopeCost / arbFirstPass) * 10000) / 10000 : null, compositeScore: Number(arb?.compositeScore || 0),
       });
     }
   }
@@ -553,6 +511,13 @@ export function createUsageEconomicsModule({ guardConfigPath = '' } = {}) {
             const [pricingCatalog, controlConfig] = ctx?.store
               ? await Promise.all([ctx.store.readPricingCatalog(), ctx.store.readControlConfig()])
               : [null, null];
+            if (ctx?.store && (!cachedSnapshot || (Date.now() - cachedAtMs) >= 8000)) {
+              try {
+                await buildSnapshot(ctx, false);
+              } catch {
+                // Fail closed below via spentSource: 'missing_live_spend' when a budget limit is set
+              }
+            }
             const configuredLimit = controlConfig?.finopsBudget?.monthlyLimitUsd;
             const effectiveBudgetLimit = configuredLimit !== undefined && configuredLimit !== null && args.budgetLimitUsd !== undefined && args.budgetLimitUsd !== null
               ? Math.min(Number(configuredLimit), Number(args.budgetLimitUsd))

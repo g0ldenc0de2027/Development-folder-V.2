@@ -369,6 +369,9 @@ async function main() {
       'guard-test': { type: 'string' },
       'before-metric': { type: 'string' },
       'after-metric': { type: 'string' },
+      id: { type: 'string' },
+      notes: { type: 'string' },
+      'notes-b64': { type: 'string' },
       vendor: { type: 'string' },
       model: { type: 'string' },
       'source-kind': { type: 'string' },
@@ -407,6 +410,23 @@ async function main() {
       ...(flags.severity ? { severity: String(flags.severity) } : {}),
       limit: clampInt(flags.limit, 1, 200, 40),
     })));
+    return;
+  }
+
+  if (cmd === 'record-fix-outcome') {
+    const itemId = String(flags.id || '').trim();
+    if (!itemId) throw new Error('JOURNAL_CLI_ID_REQUIRED');
+    const note = redactSecrets(decodeTextArg(flags.notes, flags['notes-b64']).trim());
+    const res = await invoke({
+      action: 'record_fix_outcome',
+      id: itemId,
+      status: String(flags.status || 'fixed'),
+      ...(note ? { note } : {}),
+      ...(flags['guard-test'] ? { guardTest: redactSecrets(String(flags['guard-test'])) } : {}),
+      ...(flags['before-metric'] ? { beforeMetric: redactSecrets(String(flags['before-metric'])) } : {}),
+      ...(flags['after-metric'] ? { afterMetric: redactSecrets(String(flags['after-metric'])) } : {}),
+    });
+    console.log(JSON.stringify(res));
     return;
   }
 

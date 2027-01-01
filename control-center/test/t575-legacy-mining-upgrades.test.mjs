@@ -81,7 +81,8 @@ test('T-575: FinOps costPerFirstPassSuccessUsd and estimateProjectEffort report 
   });
   const row = analytics.leaderboard.find((r) => r.providerId === 'codex');
   assert.ok(row);
-  assert.equal(row.costPerFirstPassSuccessUsd, 0.5);
+  // T-618 / IMP-0351: session (2.0) and ARBITER (2.0) are not double-counted -> 2.0 / 8 = 0.25
+  assert.equal(row.costPerFirstPassSuccessUsd, 0.25);
 
   const illustrative = estimateProjectEffort({
     projectClass: 'C2',

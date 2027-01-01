@@ -383,7 +383,8 @@ test('T-559: model and provider overlap counts ARBITER once for tokens, cost and
       totalTokens: 2, costUsdTotal: 2, cacheSavingsTotal: 2 }] },
   });
   const [row] = leaderboard;
-  assert.deepEqual([row.totalTokens, row.costUsd, row.cacheSavingsUsd], [9, 9, 9]);
+  // T-618 / IMP-0351: session (7) and ARBITER (2) are deduplicated via Math.max(7, 2) = 7, never summed
+  assert.deepEqual([row.totalTokens, row.costUsd, row.cacheSavingsUsd], [7, 7, 7]);
 });
 
 test('T-559: reset priority, expiry units and explicit account cache percentages', () => {

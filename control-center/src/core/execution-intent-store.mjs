@@ -344,7 +344,21 @@ export function openExecutionIntentStore({ dbPath, evidenceLogPath, manifestPath
     BEGIN
       SELECT RAISE(ABORT, 'EVIDENCE_IMMUTABLE');
     END;
+    CREATE TABLE IF NOT EXISTS execution_evidence_meta (
+      id INTEGER PRIMARY KEY CHECK(id = 1),
+      published_ordinal INTEGER NOT NULL DEFAULT 0,
+      publishing_ordinal INTEGER NOT NULL DEFAULT 0,
+      updated_at_utc TEXT NOT NULL DEFAULT ''
+    );
   `);
+  // Legacy migration (Codex P1): if meta row does not exist yet and evidence rows already exist,
+  // treat those rows as previously published so deleted log/manifest files fail closed.
+  const existingMeta = db.prepare('SELECT id FROM execution_evidence_meta WHERE id = 1').get();
+  if (!existingMeta) {
+    const legacyRowCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM execution_evidence_entries').get()?.cnt) || 0;
+    db.prepare('INSERT INTO execution_evidence_meta (id, published_ordinal, publishing_ordinal, updated_at_utc) VALUES (1, ?, ?, ?)')
+      .run(legacyRowCount, legacyRowCount, '');
+  }
 
   const lockPath = `${evidenceLogPath}.lock`;
 
@@ -375,32 +389,18 @@ export function openExecutionIntentStore({ dbPath, evidenceLogPath, manifestPath
         return JSON.stringify({ ...JSON.parse(row.payload_json), entrySha256: computed });
       });
 
+      const meta = db.prepare('SELECT published_ordinal, publishing_ordinal FROM execution_evidence_meta WHERE id = 1').get()
+        || { published_ordinal: 0, publishing_ordinal: 0 };
+      const publishedOrdinal = Number(meta.published_ordinal) || 0;
+      const publishingOrdinal = Number(meta.publishing_ordinal) || 0;
+
       const logExists = fs.existsSync(evidenceLogPath);
       const manExists = fs.existsSync(manifestPath);
       const existingRaw = logExists ? fs.readFileSync(evidenceLogPath) : Buffer.alloc(0);
+      const existingText = existingRaw.toString('utf8');
       const existingLines = logExists
-        ? existingRaw.toString('utf8').split('\n').filter(Boolean)
+        ? existingText.split('\n').filter(Boolean)
         : [];
-      // B2: Verify existing manifest matches existing log before extending (never mask deletion/truncation!)
-      if (logExists !== manExists) {
-        const err = new Error('EVIDENCE_MANIFEST_MISMATCH');
-        err.code = 'EVIDENCE_MANIFEST_MISMATCH';
-        throw err;
-      }
-      if (manExists) {
-        const curMan = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-        if (curMan?.lineCount !== existingLines.length
-          || curMan?.byteLength !== existingRaw.byteLength
-          || curMan?.headSha256 !== computeEvidenceHashChain(existingLines)) {
-          const err = new Error('EVIDENCE_LOG_HASH_MISMATCH');
-          err.code = 'EVIDENCE_LOG_HASH_MISMATCH';
-          throw err;
-        }
-      } else if (expectedLines.length > 1) {
-        const err = new Error('EVIDENCE_LOG_MISSING_FOR_DB_ROWS');
-        err.code = 'EVIDENCE_LOG_MISSING_FOR_DB_ROWS';
-        throw err;
-      }
       if (existingLines.length > expectedLines.length) {
         const err = new Error('EVIDENCE_LOG_LENGTH_MISMATCH');
         err.code = 'EVIDENCE_LOG_LENGTH_MISMATCH';
@@ -413,6 +413,63 @@ export function openExecutionIntentStore({ dbPath, evidenceLogPath, manifestPath
           throw err;
         }
       }
+      // B2 + DF-SYS02/03: Verify existing manifest matches existing log, allowing only
+      // crash-window recovery tightly bounded by execution_evidence_meta [publishedOrdinal, publishingOrdinal].
+      if (logExists && !manExists) {
+        const validInitialCrashRecovery = publishedOrdinal === 0
+          && publishingOrdinal > 0
+          && existingText.endsWith('\n')
+          && existingLines.length <= publishingOrdinal
+          && existingLines.length <= expectedLines.length;
+        if (!validInitialCrashRecovery) {
+          const err = new Error('EVIDENCE_MANIFEST_MISMATCH');
+          err.code = 'EVIDENCE_MANIFEST_MISMATCH';
+          throw err;
+        }
+      } else if (!logExists && manExists) {
+        const err = new Error('EVIDENCE_MANIFEST_MISMATCH');
+        err.code = 'EVIDENCE_MANIFEST_MISMATCH';
+        throw err;
+      } else if (manExists) {
+        const curMan = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        const exactMatch = curMan?.lineCount === existingLines.length
+          && curMan?.byteLength === existingRaw.byteLength
+          && curMan?.headSha256 === computeEvidenceHashChain(existingLines);
+        if (exactMatch && existingLines.length < publishedOrdinal) {
+          const err = new Error('EVIDENCE_LOG_LENGTH_MISMATCH');
+          err.code = 'EVIDENCE_LOG_LENGTH_MISMATCH';
+          throw err;
+        }
+        if (!exactMatch) {
+          const prefixLines = Number.isInteger(curMan?.lineCount) && curMan.lineCount >= 0 && curMan.lineCount < existingLines.length
+            ? existingLines.slice(0, curMan.lineCount)
+            : null;
+          const prefixBuf = prefixLines !== null
+            ? Buffer.from(prefixLines.length > 0 ? `${prefixLines.join('\n')}\n` : '', 'utf8')
+            : null;
+          const validIncrementalCrashRecovery = publishingOrdinal > publishedOrdinal
+            && curMan?.lineCount === publishedOrdinal
+            && prefixLines !== null
+            && existingText.endsWith('\n')
+            && existingLines.length <= publishingOrdinal
+            && existingLines.length <= expectedLines.length
+            && prefixBuf.byteLength === curMan.byteLength
+            && computeEvidenceHashChain(prefixLines) === curMan.headSha256;
+          if (!validIncrementalCrashRecovery) {
+            const err = new Error('EVIDENCE_LOG_HASH_MISMATCH');
+            err.code = 'EVIDENCE_LOG_HASH_MISMATCH';
+            throw err;
+          }
+        }
+      } else if (publishedOrdinal > 0) {
+        const err = new Error('EVIDENCE_LOG_MISSING_FOR_DB_ROWS');
+        err.code = 'EVIDENCE_LOG_MISSING_FOR_DB_ROWS';
+        throw err;
+      }
+
+      const lastTsUtc = dbEntries.length ? String(dbEntries[dbEntries.length - 1].created_at_utc || '') : '';
+      db.prepare('UPDATE execution_evidence_meta SET publishing_ordinal = ?, updated_at_utc = ? WHERE id = 1')
+        .run(expectedLines.length, lastTsUtc);
       const nextContent = expectedLines.length > 0 ? `${expectedLines.join('\n')}\n` : '';
       writeAndFsyncFileAtomic(evidenceLogPath, nextContent);
       const rawBuf = Buffer.from(nextContent, 'utf8');
@@ -421,9 +478,11 @@ export function openExecutionIntentStore({ dbPath, evidenceLogPath, manifestPath
         lineCount: expectedLines.length,
         byteLength: rawBuf.byteLength,
         headSha256: computeEvidenceHashChain(expectedLines),
-        updatedAtUtc: dbEntries.length ? String(dbEntries[dbEntries.length - 1].created_at_utc || '') : '',
+        updatedAtUtc: lastTsUtc,
       };
       writeAndFsyncFileAtomic(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+      db.prepare('UPDATE execution_evidence_meta SET published_ordinal = ?, publishing_ordinal = ?, updated_at_utc = ? WHERE id = 1')
+        .run(expectedLines.length, expectedLines.length, lastTsUtc);
       return manifest;
     }, { staleMs: lockStaleMs, nowFn });
   }

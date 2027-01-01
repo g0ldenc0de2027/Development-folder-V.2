@@ -597,18 +597,9 @@ function Get-DfTaskPacket {
     $warnings = @($findings | Where-Object { $_.severity -ceq 'WARN' }).Count
     $pktStatus = if ($errors -gt 0) { 'fail' } elseif ($warnings -gt 0) { 'warn' } else { 'pass' }
 
-    $pktResult = [pscustomobject][ordered]@{
-        schemaVersion   = 1
-        command         = 'task packet'
-        status          = $pktStatus
-        taskId          = $tid
-        title           = $title
-        taskStatus      = $status
-        cardPath        = $cardRel
-        riskProfile     = $RiskProfile
-        ndaLevel        = $effectiveNda
-        providerClass   = $ProviderClass
-        recommendedMode = $recommendedMode
+    $policyLockPath = Join-Path $rootFull 'rules/policy-lock.json'; $rulesPin = if ([IO.File]::Exists($policyLockPath)) { Get-WorkflowSha256Hex -Bytes ([IO.File]::ReadAllBytes($policyLockPath)) } else { '' }
+    $orchTaskContract = [ordered]@{ schema_id = 'orch.task.v1'; task_id = $tid; requirement_ids = @($reqIds); rules_pin = $rulesPin; kb_pin = [ordered]@{ local = ''; shared = ''; status = 'NOT_QUERIED' }; data_class = $(switch ($effectiveNda) { 'public' { 'PUBLIC' } 'private-cloud-ai-ok' { 'INTERNAL' } default { 'RESTRICTED' } }); trust = 'INSTRUCTION'; write_set = @($allowedPaths); deny_set = @($combinedDenySet); acceptance = @($acceptance); budget = [ordered]@{ cap = [double]$budgetUsd; tokens = [int]($maxSteps * 4000); wall_clock_min = [int]$wallClockMin; max_retries = [int]$maxRetries; max_rework = [int]$maxRework }; egress = [ordered]@{ mode = $(if ($egressMode -in @('DENY', 'ALLOWLIST')) { $egressMode } else { 'DENY' }); allowlist = @() }; review_policy = [ordered]@{ min_independence_score = [double]$defaultIndThreshold; require_cross_vendor = ($RiskProfile -in @('Standard', 'Full')) } }
+    $pktResult = [pscustomobject][ordered]@{ schemaVersion = 1; command = 'task packet'; status = $pktStatus; taskId = $tid; title = $title; taskStatus = $status; cardPath = $cardRel; riskProfile = $RiskProfile; ndaLevel = $effectiveNda; providerClass = $ProviderClass; recommendedMode = $recommendedMode; contract = $orchTaskContract
         packet          = [ordered]@{
             reqIds             = @($reqIds)
             mode               = $effectiveMode
