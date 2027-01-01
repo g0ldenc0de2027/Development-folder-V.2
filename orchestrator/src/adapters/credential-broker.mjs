@@ -1,9 +1,11 @@
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import { ArbiterError } from '../ledger/db.mjs';
+import { validateControlPlanePipePolicy } from '../runtime/malfex-guard.mjs';
 
 // AP-004 / DF-SEC-01: always redact full multiline AND JSON-escaped PEM private keys, never header-only.
 const SECRET_PATTERNS = [
@@ -617,5 +619,351 @@ export class CredentialBroker {
     } finally {
       this._stopPromise = null;
     }
+  }
+}
+
+export const MAX_PIPE_FRAME_BYTES = 65536;
+export const MAX_PIPE_REPLAY_WINDOW = 256;
+const SAFE_GIT_REF_RE = /^refs\/(?:heads|tags|df)\/[A-Za-z0-9._/-]+$/;
+const VALID_GIT_OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
+
+function canonicalJsonForSign(value, seen = new WeakSet()) {
+  if (value === null || value === undefined) return JSON.stringify(null);
+  const t = typeof value;
+  if (t === 'boolean' || t === 'string') return JSON.stringify(value);
+  if (t === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new ArbiterError('ERR_DR_CANONICAL_INVALID', 400, 'Non-finite number cannot be canonically signed.');
+    }
+    return JSON.stringify(value);
+  }
+  if (t !== 'object') {
+    throw new ArbiterError('ERR_DR_CANONICAL_INVALID', 400, `Unsupported type "${t}" in DR snapshot.`);
+  }
+  if (seen.has(value)) {
+    throw new ArbiterError('ERR_DR_CANONICAL_INVALID', 400, 'Circular reference cannot be canonically signed.');
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return `[${value.map((item) => canonicalJsonForSign(item, seen)).join(',')}]`;
+    }
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJsonForSign(value[k], seen)}`).join(',')}}`;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+/**
+ * Owner-only Named Pipe Broker guard (IMP-0115):
+ * - Enforces owner SID (rejecting system/service SIDs), denyLowIntegrity, and kernel PID match
+ * - Bounds frame size to 64 KiB
+ * - Enforces bounded 256-request replay window PLUS strictly monotonic sequence numbers
+ */
+export function createNamedPipeBrokerGuard({
+  pipeName,
+  ownerSid,
+  expectedClientPid,
+  clientPid,
+  maxFrameBytes = MAX_PIPE_FRAME_BYTES,
+  maxReplayWindow = MAX_PIPE_REPLAY_WINDOW,
+} = {}) {
+  validateControlPlanePipePolicy({
+    pipeName,
+    ownerSid,
+    denyLowIntegrity: true,
+    verifyClientPid: true,
+    clientPid,
+    expectedClientPid,
+  });
+  const effectiveMaxFrame = Number.isInteger(Number(maxFrameBytes)) && Number(maxFrameBytes) > 0
+    ? Math.min(MAX_PIPE_FRAME_BYTES, Number(maxFrameBytes))
+    : MAX_PIPE_FRAME_BYTES;
+  const effectiveReplayCap = Number.isInteger(Number(maxReplayWindow)) && Number(maxReplayWindow) > 0
+    ? Math.min(MAX_PIPE_REPLAY_WINDOW, Number(maxReplayWindow))
+    : MAX_PIPE_REPLAY_WINDOW;
+
+  const seenIds = new Set();
+  const seenQueue = [];
+  let lastSeq = 0;
+
+  return {
+    pipeName,
+    ownerSid: String(ownerSid).trim(),
+    expectedClientPid: Number(expectedClientPid),
+    maxFrameBytes: effectiveMaxFrame,
+    maxReplayWindow: effectiveReplayCap,
+    validateFrame({ frameBytes = null, requestId, seq, payload } = {}) {
+      const envelopeSerialized = JSON.stringify({ requestId: requestId ?? null, seq: seq ?? null, payload: payload ?? null });
+      const envelopeBytes = Buffer.byteLength(envelopeSerialized, 'utf8');
+      const suppliedBytes = frameBytes !== null && frameBytes !== undefined
+        ? (Buffer.isBuffer(frameBytes) || frameBytes instanceof Uint8Array
+          ? frameBytes.byteLength
+          : Buffer.byteLength(String(frameBytes), 'utf8'))
+        : 0;
+      const byteLen = Math.max(envelopeBytes, suppliedBytes);
+      if (byteLen > effectiveMaxFrame) {
+        throw new ArbiterError(
+          'ERR_PIPE_FRAME_TOO_LARGE',
+          413,
+          `Named pipe frame (${byteLen} B) exceeds limit (${effectiveMaxFrame} B).`,
+          { byteLen, maxFrameBytes: effectiveMaxFrame },
+        );
+      }
+      const rid = typeof requestId === 'string' ? requestId.trim() : '';
+      if (!rid || rid.length > 128) {
+        throw new ArbiterError('ERR_PIPE_INVALID_REQUEST_ID', 400, 'requestId must be a non-empty string <= 128 chars.');
+      }
+      const seqNum = Number(seq);
+      if (!Number.isSafeInteger(seqNum) || seqNum <= 0) {
+        throw new ArbiterError('ERR_PIPE_INVALID_SEQ', 400, 'seq must be a positive safe integer.');
+      }
+      if (seqNum <= lastSeq) {
+        throw new ArbiterError(
+          'ERR_PIPE_REPLAY_DETECTED',
+          409,
+          `Non-monotonic pipe sequence ${seqNum} (last accepted ${lastSeq}).`,
+          { seq: seqNum, lastSeq },
+        );
+      }
+      if (seenIds.has(rid)) {
+        throw new ArbiterError(
+          'ERR_PIPE_REPLAY_DETECTED',
+          409,
+          `Duplicate pipe requestId "${rid}" rejected.`,
+          { requestId: rid },
+        );
+      }
+      if (seenQueue.length >= effectiveReplayCap) {
+        const evicted = seenQueue.shift();
+        if (evicted !== undefined) seenIds.delete(evicted);
+      }
+      seenIds.add(rid);
+      seenQueue.push(rid);
+      lastSeq = seqNum;
+      return { ok: true, byteLen, requestId: rid, seq: seqNum, replayWindowSize: seenIds.size };
+    },
+    getState() {
+      return { lastSeq, replayWindowSize: seenIds.size, maxReplayWindow: effectiveReplayCap, maxFrameBytes: effectiveMaxFrame };
+    },
+  };
+}
+
+function defaultWin32DpapiProtect(plaintextUtf8) {
+  const b64In = Buffer.from(plaintextUtf8, 'utf8').toString('base64');
+  const script = [
+    'Add-Type -AssemblyName System.Security',
+    '$raw = [Console]::In.ReadToEnd().Trim()',
+    '$bytes = [Convert]::FromBase64String($raw)',
+    '$prot = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)',
+    '[Console]::Out.Write([Convert]::ToBase64String($prot))',
+  ].join('; ');
+  return execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    input: b64In,
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 8000,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function defaultWin32DpapiUnprotect(cipherB64) {
+  const script = [
+    'Add-Type -AssemblyName System.Security',
+    '$raw = [Console]::In.ReadToEnd().Trim()',
+    '$bytes = [Convert]::FromBase64String($raw)',
+    '$plain = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)',
+    '[Console]::Out.Write([Convert]::ToBase64String($plain))',
+  ].join('; ');
+  const outB64 = execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    input: cipherB64,
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 8000,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  }).trim();
+  return Buffer.from(outB64, 'base64').toString('utf8');
+}
+
+/**
+ * Seals a secret into an opaque DPAPI/AES-256-GCM envelope whose JSON serialization
+ * never leaks plaintext (`toJSON()` returns `'<dpapi-sealed>'`).
+ */
+export function sealSecretEnvelope(secretValue, {
+  envelopeKey = null,
+  dpapiExecFn = null,
+  useNativeDpapi = process.platform === 'win32' && !envelopeKey,
+} = {}) {
+  const raw = String(secretValue ?? '');
+  if (!raw) {
+    throw new ArbiterError('ERR_DPAPI_EMPTY_SECRET', 400, 'Cannot seal an empty secret value.');
+  }
+  let scheme = 'dpapi:v1';
+  let sealedB64 = '';
+  if (typeof dpapiExecFn === 'function') {
+    sealedB64 = String(dpapiExecFn('protect', raw) || '').trim();
+    if (!sealedB64) throw new ArbiterError('ERR_DPAPI_PROTECT_FAILED', 500, 'DPAPI protect returned empty payload.');
+  } else if (envelopeKey) {
+    const keyByteLen = Buffer.isBuffer(envelopeKey) || envelopeKey instanceof Uint8Array
+      ? envelopeKey.byteLength
+      : Buffer.byteLength(String(envelopeKey), 'utf8');
+    if (keyByteLen < 16) {
+      throw new ArbiterError('ERR_DPAPI_KEY_TOO_WEAK', 400, 'envelopeKey must be at least 16 bytes.');
+    }
+    scheme = 'aes256gcm:v1';
+    const keyBuf = crypto.createHash('sha256').update(envelopeKey).digest();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', keyBuf, iv);
+    const ct = Buffer.concat([cipher.update(raw, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    sealedB64 = Buffer.concat([iv, tag, ct]).toString('base64');
+  } else if (useNativeDpapi) {
+    sealedB64 = defaultWin32DpapiProtect(raw);
+    if (!sealedB64) throw new ArbiterError('ERR_DPAPI_PROTECT_FAILED', 500, 'Windows DPAPI protect failed.');
+  } else {
+    throw new ArbiterError('ERR_DPAPI_KEY_REQUIRED', 400, 'Non-Windows sealing requires an explicit envelopeKey or dpapiExecFn.');
+  }
+  const token = `${scheme}:${sealedB64}`;
+  return Object.freeze({
+    scheme,
+    envelope: token,
+    byteLength: Buffer.byteLength(sealedB64, 'base64'),
+    toJSON() {
+      return '<dpapi-sealed>';
+    },
+    toString() {
+      return '<dpapi-sealed>';
+    },
+  });
+}
+
+/**
+ * Unseals a DPAPI/AES-256-GCM secret envelope created by `sealSecretEnvelope`.
+ */
+export function unsealSecretEnvelope(envelopeInput, {
+  envelopeKey = null,
+  dpapiExecFn = null,
+} = {}) {
+  const token = typeof envelopeInput === 'string' ? envelopeInput : String(envelopeInput?.envelope ?? '');
+  if (token.startsWith('dpapi:v1:')) {
+    const payload = token.slice('dpapi:v1:'.length);
+    if (!payload) throw new ArbiterError('ERR_DPAPI_INVALID_ENVELOPE', 400, 'Empty DPAPI envelope payload.');
+    if (typeof dpapiExecFn === 'function') {
+      return String(dpapiExecFn('unprotect', payload));
+    }
+    if (process.platform === 'win32') {
+      return defaultWin32DpapiUnprotect(payload);
+    }
+    throw new ArbiterError('ERR_DPAPI_UNAVAILABLE', 400, 'Native DPAPI is only available on Windows.');
+  }
+  if (token.startsWith('aes256gcm:v1:')) {
+    if (!envelopeKey) {
+      throw new ArbiterError('ERR_DPAPI_KEY_REQUIRED', 400, 'envelopeKey is required to unseal aes256gcm:v1 envelope.');
+    }
+    const keyByteLen = Buffer.isBuffer(envelopeKey) || envelopeKey instanceof Uint8Array
+      ? envelopeKey.byteLength
+      : Buffer.byteLength(String(envelopeKey), 'utf8');
+    if (keyByteLen < 16) {
+      throw new ArbiterError('ERR_DPAPI_KEY_TOO_WEAK', 400, 'envelopeKey must be at least 16 bytes.');
+    }
+    const rawBuf = Buffer.from(token.slice('aes256gcm:v1:'.length), 'base64');
+    if (rawBuf.byteLength < 29) {
+      throw new ArbiterError('ERR_DPAPI_INVALID_ENVELOPE', 400, 'Truncated aes256gcm:v1 envelope.');
+    }
+    const keyBuf = crypto.createHash('sha256').update(envelopeKey).digest();
+    const iv = rawBuf.subarray(0, 12);
+    const tag = rawBuf.subarray(12, 28);
+    const ct = rawBuf.subarray(28);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', keyBuf, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
+  }
+  throw new ArbiterError('ERR_DPAPI_INVALID_ENVELOPE', 400, 'Unsupported secret envelope scheme.');
+}
+
+/**
+ * Pure CAS `git update-ref` planner + read-only crash reconciliation state machine (IMP-0115).
+ */
+export function reconcileGitCasRef({
+  refName,
+  expectedOldOid,
+  targetNewOid,
+  currentOid,
+  lockHeld = false,
+  allowDelete = false,
+} = {}) {
+  const ref = String(refName ?? '').trim();
+  const segments = ref.split('/');
+  const validRef = SAFE_GIT_REF_RE.test(ref)
+    && !ref.includes('..')
+    && !ref.includes('//')
+    && !ref.includes('@{')
+    && !ref.endsWith('/')
+    && segments.every((seg) => seg && !seg.startsWith('.') && !seg.endsWith('.') && !seg.endsWith('.lock'));
+  if (!validRef) {
+    throw new ArbiterError('ERR_INVALID_GIT_REF', 400, `Unsafe or invalid git ref "${ref}".`);
+  }
+  const exp = String(expectedOldOid ?? '').trim().toLowerCase();
+  const tgt = String(targetNewOid ?? '').trim().toLowerCase();
+  const cur = String(currentOid ?? '').trim().toLowerCase();
+  if (!VALID_GIT_OID_RE.test(exp) || !VALID_GIT_OID_RE.test(tgt) || !VALID_GIT_OID_RE.test(cur)) {
+    throw new ArbiterError('ERR_INVALID_GIT_OID', 400, 'expectedOldOid, targetNewOid, and currentOid must be valid 40/64-hex OIDs.');
+  }
+  if (exp.length !== tgt.length || exp.length !== cur.length) {
+    throw new ArbiterError('ERR_INVALID_GIT_OID', 400, 'Mixed SHA-1/SHA-256 OID lengths are not allowed in one CAS operation.');
+  }
+  if (/^0+$/.test(tgt) && allowDelete !== true) {
+    throw new ArbiterError('ERR_GIT_REF_DELETE_BLOCKED', 400, 'All-zero targetNewOid requires allowDelete: true.');
+  }
+  if (cur === tgt) {
+    return { status: 'ALREADY_APPLIED', action: 'NOOP_VERIFIED', refName: ref, args: null };
+  }
+  if (cur === exp && !lockHeld) {
+    return { status: 'READY_FOR_CAS', action: 'UPDATE_REF_CAS', refName: ref, args: ['update-ref', '--no-deref', ref, tgt, exp] };
+  }
+  return {
+    status: 'CAS_CONFLICT',
+    action: 'ABORT_NEEDS_RECONCILE',
+    refName: ref,
+    args: null,
+    reason: lockHeld ? 'REF_LOCK_HELD' : 'OID_MISMATCH',
+  };
+}
+
+/**
+ * Generates an Ed25519 key pair for DR snapshot signing & verification (IMP-0115).
+ */
+export function generateDrEd25519KeyPair() {
+  return crypto.generateKeyPairSync('ed25519', {
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+}
+
+/**
+ * Signs a canonicalized DR snapshot using Ed25519 and returns a base64 signature.
+ */
+export function signDrSnapshotEd25519(snapshot, privateKeyPem) {
+  if (typeof privateKeyPem !== 'string' || !privateKeyPem.includes('PRIVATE KEY')) {
+    throw new ArbiterError('ERR_DR_SIGN_KEY_INVALID', 400, 'Valid Ed25519 private key PEM is required.');
+  }
+  const canonical = canonicalJsonForSign(snapshot);
+  return crypto.sign(null, Buffer.from(canonical, 'utf8'), privateKeyPem).toString('base64');
+}
+
+/**
+ * Verifies a base64 Ed25519 signature against a canonicalized DR snapshot (fail-closed).
+ */
+export function verifyDrSnapshotEd25519(snapshot, signatureB64, publicKeyPem) {
+  try {
+    if (typeof signatureB64 !== 'string' || !signatureB64.trim()) return false;
+    if (typeof publicKeyPem !== 'string' || !publicKeyPem.includes('PUBLIC KEY')) return false;
+    const canonical = canonicalJsonForSign(snapshot);
+    const sigBuf = Buffer.from(signatureB64.trim(), 'base64');
+    if (sigBuf.byteLength !== 64) return false;
+    return crypto.verify(null, Buffer.from(canonical, 'utf8'), publicKeyPem, sigBuf);
+  } catch {
+    return false;
   }
 }

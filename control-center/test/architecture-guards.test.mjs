@@ -31,6 +31,7 @@ test('Guard 1: only approved gateway stores may import node:sqlite', async () =>
     'core/code-graph-store.mjs',
     'core/improvement-journal-store.mjs',
     'core/commercial-ideas-store.mjs',
+    'core/execution-intent-store.mjs',
     'core/adapters/ide-cursor.mjs',
     'core/adapters/ide-providers.mjs',
     'core/auto-calibrate-telemetry.mjs',

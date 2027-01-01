@@ -16,7 +16,19 @@ import {
   SEVEN_CONFORMANCE_FIXTURES,
   runSevenFixtureConformance,
 } from '../adapters/conformance-runner.mjs';
-import { CredentialBroker, isRestrictedIpAddress } from '../adapters/credential-broker.mjs';
+import {
+  CredentialBroker,
+  MAX_PIPE_FRAME_BYTES,
+  MAX_PIPE_REPLAY_WINDOW,
+  createNamedPipeBrokerGuard,
+  generateDrEd25519KeyPair,
+  isRestrictedIpAddress,
+  reconcileGitCasRef,
+  sealSecretEnvelope,
+  signDrSnapshotEd25519,
+  unsealSecretEnvelope,
+  verifyDrSnapshotEd25519,
+} from '../adapters/credential-broker.mjs';
 import { McpHub, computeMcpToolHash } from '../adapters/mcp-hub.mjs';
 import {
   buildContractsLock,
@@ -82,6 +94,26 @@ export function runAdaptersCommand() {
   const confProbe = runSevenFixtureConformance({ providerId: '' });
   confProbe.catch(() => {});
   const brokerProbe = new CredentialBroker();
+  const pipeGuard = createNamedPipeBrokerGuard({
+    pipeName: '\\\\.\\pipe\\df-control-probe',
+    ownerSid: 'S-1-5-21-1000-2000-3000-1001',
+    expectedClientPid: process.pid,
+    clientPid: process.pid,
+  });
+  const pipeFrameOk = pipeGuard.validateFrame({ requestId: 'probe-1', seq: 1, payload: { ok: true } }).ok === true;
+  const casProbe = reconcileGitCasRef({
+    refName: 'refs/df/probe',
+    expectedOldOid: '0'.repeat(40),
+    targetNewOid: '1'.repeat(40),
+    currentOid: '1'.repeat(40),
+  });
+  const drKeys = generateDrEd25519KeyPair();
+  const drSnap = { kind: 'probe', v: 1 };
+  const drSig = signDrSnapshotEd25519(drSnap, drKeys.privateKey);
+  const drVerifyOk = verifyDrSnapshotEd25519(drSnap, drSig, drKeys.publicKey);
+  const probeKey = 'df-adapters-probe-key';
+  const sealed = sealSecretEnvelope('probe-token', { envelopeKey: probeKey });
+  const unsealOk = unsealSecretEnvelope(sealed, { envelopeKey: probeKey }) === 'probe-token' && JSON.stringify(sealed) === '"<dpapi-sealed>"';
   const hubProbe = new McpHub();
   const probeTool = { name: 'probe', description: 'read-only', inputSchema: {} };
   hubProbe.pinTool('probe', probeTool);
@@ -89,7 +121,7 @@ export function runAdaptersCommand() {
 
   return {
     command: 'adapters',
-    ok: Boolean(cardOk && isRestrictedIpAddress('169.254.169.254') && hashSample),
+    ok: Boolean(cardOk && isRestrictedIpAddress('169.254.169.254') && hashSample && pipeFrameOk && casProbe.status === 'ALREADY_APPLIED' && drVerifyOk && unsealOk),
     channelsCount: NINE_CHANNELS.length,
     channels: NINE_CHANNELS,
     confirmationPolicies: CONFIRMATION_POLICIES,
@@ -102,6 +134,14 @@ export function runAdaptersCommand() {
     instructionSampleOk: Boolean(instrSample),
     ssrfBlocksMetadata: isRestrictedIpAddress('169.254.169.254'),
     credentialBrokerReady: brokerProbe.sweepExpiredLeases() === 0 && Boolean(brokerProbe.getProxyAuthToken()),
+    brokerSecurityControls: {
+      pipeMaxFrameBytes: MAX_PIPE_FRAME_BYTES,
+      pipeReplayWindow: MAX_PIPE_REPLAY_WINDOW,
+      pipeGuardOk: pipeFrameOk,
+      casReconcileStatus: casProbe.status,
+      drEd25519Ok: drVerifyOk,
+      envelopeSealOk: unsealOk,
+    },
     mcpHubReady: hubProbe.verifyToolIntegrity('probe', probeTool).ok === true,
     mcpHashSamplePrefix: String(hashSample || '').slice(0, 12),
     a2aReady: Boolean(a2aProbe) && cardOk,
