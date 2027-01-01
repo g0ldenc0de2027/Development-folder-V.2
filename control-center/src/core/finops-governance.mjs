@@ -264,11 +264,24 @@ export function estimatePreRunCostAndQuota({
     projectedQuotaRemainingPct = round2(Math.max(0, Math.min(100, qRemNum - projectedQuotaUsePct)));
   }
 
-  const budgetGate = evaluateBudgetGate({
-    spentUsd,
-    projectedAddUsd: totalRaw,
-    budgetLimitUsd,
-  });
+  const isUnpriced = effectiveRate.rateSource === 'unconfigured' && (inputTokens + outputTokens) > 0;
+  const hasBudgetLimit = budgetLimitUsd !== null && budgetLimitUsd !== undefined && budgetLimitUsd !== '';
+  const budgetGate = isUnpriced && hasBudgetLimit
+    ? {
+      tier: 'UNPRICED_MODEL',
+      gate: 'BLOCK_100',
+      allowed: false,
+      utilizationPct: null,
+      remainingUsd: 0,
+      budgetLimitUsd: Number.isFinite(Number(budgetLimitUsd)) && Number(budgetLimitUsd) > 0 ? round6(Number(budgetLimitUsd)) : null,
+      spentUsd: Number.isFinite(Number(spentUsd)) && Number(spentUsd) >= 0 ? round6(Number(spentUsd)) : null,
+      projectedTotalUsd: null,
+    }
+    : evaluateBudgetGate({
+      spentUsd,
+      projectedAddUsd: totalRaw,
+      budgetLimitUsd,
+    });
 
   return {
     providerId: String(providerId || '').toLowerCase(),
@@ -281,6 +294,7 @@ export function estimatePreRunCostAndQuota({
     peakActive: effectiveRate.peakActive,
     versionEffectiveFromUtc: effectiveRate.versionEffectiveFromUtc,
     rateSource: effectiveRate.rateSource,
+    unpriced: isUnpriced,
     projectedQuotaUsePct,
     projectedQuotaRemainingPct,
     budgetGate,

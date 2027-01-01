@@ -21,6 +21,7 @@ import {
   findUnresolvedEffectsForTask,
 } from './state-machine-helpers.mjs';
 import { assertIdempotentEvent } from './state-machine-guards.mjs';
+import { buildOrchResultV1, buildOrchReviewV1 } from './orch-contracts.mjs';
 
 // Extracted from state-machine.mjs (Wave 12 / T-438): completion, transition, review, reconcile, and derived status.
 export function attachArbiterLifecycleMethods(proto) {
@@ -265,16 +266,9 @@ export function attachArbiterLifecycleMethods(proto) {
             }
           });
 
-          return {
-            duplicate: false,
-            applied: false,
-            lateAfterCancel: true,
-            taskMutated: false,
-            run: this.getRun(runId),
-            task: this.getTask(task.task_id),
-            stats: statsRow,
-            eventSeq: evt.seq
-          };
+          const lateRun = this.getRun(runId); const lateTask = this.getTask(task.task_id);
+          return { duplicate: false, applied: false, lateAfterCancel: true, taskMutated: false, run: lateRun, task: lateTask, stats: statsRow, eventSeq: evt.seq,
+            orchResult: buildOrchResultV1({ run: lateRun, task: lateTask, assignment, outcome, headSha, resultPayload, errorCode: errorCode || 'LATE_COMPLETION_AFTER_CANCEL' }) };
         }
 
         if (assignment.status !== 'ACTIVE') {
@@ -465,14 +459,9 @@ export function attachArbiterLifecycleMethods(proto) {
           }
         });
 
-        return {
-          duplicate: false,
-          applied: true,
-          run: this.getRun(runId),
-          task: this.getTask(task.task_id),
-          stats: statsRow,
-          eventSeq: evt.seq
-        };
+        const dupRun = this.getRun(runId); const dupTask = dupRun ? this.getTask(dupRun.task_id) : null;
+        return { duplicate: false, applied: true, run: dupRun, task: dupTask, stats: statsRow, eventSeq: evt.seq,
+          orchResult: buildOrchResultV1({ run: dupRun, task: dupTask, assignment: dupRun ? this.getAssignment(dupRun.assignment_id) : null, outcome, headSha, resultPayload, errorCode }) };
       });
     },
 
@@ -719,12 +708,9 @@ export function attachArbiterLifecycleMethods(proto) {
               { eventId, taskId }
             );
           }
-          return {
-            duplicate: true,
-            applied: false,
-            review: this.db.prepare('SELECT * FROM reviews WHERE review_id = ?').get(reviewId),
-            task: this.getTask(taskId)
-          };
+          const dupReview = this.db.prepare('SELECT * FROM reviews WHERE review_id = ?').get(reviewId); const dupRevTask = this.getTask(taskId);
+          return { duplicate: true, applied: false, review: dupReview, task: dupRevTask,
+            orchReview: dupReview ? buildOrchReviewV1({ review: dupReview, task: dupRevTask, assignment: dupReview.assignment_id ? this.getAssignment(dupReview.assignment_id) : null, contextIsolated }) : null };
         }
 
         const task = this.getTask(taskId);
@@ -856,12 +842,9 @@ export function attachArbiterLifecycleMethods(proto) {
           }
         });
 
-        return {
-          duplicate: false,
-          applied: true,
-          review: this.db.prepare('SELECT * FROM reviews WHERE review_id = ?').get(reviewId),
-          task: this.getTask(taskId)
-        };
+        const savedReview = this.db.prepare('SELECT * FROM reviews WHERE review_id = ?').get(reviewId); const savedTask = this.getTask(taskId);
+        return { duplicate: false, applied: true, review: savedReview, task: savedTask,
+          orchReview: buildOrchReviewV1({ review: savedReview, task: savedTask, assignment, contextIsolated }) };
       });
     },
 

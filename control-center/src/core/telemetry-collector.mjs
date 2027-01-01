@@ -644,31 +644,29 @@ export async function collectXiaomiMimoTelemetry({ mimocodeDataDir = '', nowMs =
       const SqliteDb = await getSqliteDatabaseSync();
       if (!SqliteDb) throw new Error('NODE_SQLITE_UNAVAILABLE');
       db = new SqliteDb(dbPath, { readOnly: true });
-      const rows = db.prepare('SELECT session_id, time_created, data FROM message').all();
+      const rows = db.prepare(`SELECT session_id, time_created,
+        json_extract(data,'$.providerID') AS provider_id, json_extract(data,'$.modelID') AS model_id,
+        json_extract(data,'$.time.completed') AS time_completed, json_extract(data,'$.time.created') AS time_created_json,
+        json_extract(data,'$.tokens.input') AS tok_input, json_extract(data,'$.tokens.cache.read') AS tok_cache_read,
+        json_extract(data,'$.tokens.cache.write') AS tok_cache_write, json_extract(data,'$.tokens.output') AS tok_output,
+        json_extract(data,'$.tokens.reasoning') AS tok_reasoning, json_extract(data,'$.tokens.total') AS tok_total,
+        json_extract(data,'$.cost') AS cost
+        FROM message WHERE json_valid(data)=1 AND json_extract(data,'$.role')='assistant' AND json_type(data,'$.tokens')='object'`).all();
       for (const row of rows) {
-        if (!row?.data) continue;
-        let obj;
-        try {
-          obj = JSON.parse(row.data);
-        } catch {
-          continue;
-        }
-        if (obj?.role !== 'assistant' || !obj.tokens || typeof obj.tokens !== 'object') continue;
-        const rawProvider = String(obj.providerID || '').trim().toLowerCase();
+        const rawProvider = String(row.provider_id || '').trim().toLowerCase();
         if (!ALLOWED_MIMO_PROVIDERS.has(rawProvider)) continue;
 
-        const modelId = String(obj.modelID || 'mimo-v2.6-flash').trim() || 'mimo-v2.6-flash';
+        const modelId = String(row.model_id || 'mimo-v2.6-flash').trim() || 'mimo-v2.6-flash';
         const sid = String(row.session_id || 'default');
-        const tsMs = Number(obj.time?.completed || obj.time?.created || row.time_created || dbStat.mtimeMs);
-        const t = obj.tokens;
-        const uncachedInputTokens = Math.max(0, Number(t.input || 0));
-        const cachedInputTokens = Math.max(0, Number(t.cache?.read || 0));
-        const cacheWriteTokens = Math.max(0, Number(t.cache?.write || 0));
+        const tsMs = Number(row.time_completed || row.time_created_json || row.time_created || dbStat.mtimeMs);
+        const uncachedInputTokens = Math.max(0, Number(row.tok_input || 0));
+        const cachedInputTokens = Math.max(0, Number(row.tok_cache_read || 0));
+        const cacheWriteTokens = Math.max(0, Number(row.tok_cache_write || 0));
         const inputTokens = uncachedInputTokens + cachedInputTokens + cacheWriteTokens;
-        const outputTokens = Math.max(0, Number(t.output || 0));
-        const reasoningOutputTokens = Math.max(0, Number(t.reasoning || 0));
+        const outputTokens = Math.max(0, Number(row.tok_output || 0));
+        const reasoningOutputTokens = Math.max(0, Number(row.tok_reasoning || 0));
         const computedTotal = inputTokens + outputTokens + reasoningOutputTokens;
-        const totalTokens = Math.max(0, Number(t.total || 0), computedTotal);
+        const totalTokens = Math.max(0, Number(row.tok_total || 0), computedTotal);
         if (totalTokens <= 0) continue;
 
         seenSessions.add(sid);
@@ -693,7 +691,7 @@ export async function collectXiaomiMimoTelemetry({ mimocodeDataDir = '', nowMs =
         cur.outputTokens += outputTokens;
         cur.reasoningOutputTokens += reasoningOutputTokens;
         cur.totalTokens += totalTokens;
-        cur.recordedCostUsd += Number(obj.cost || 0) || 0;
+        cur.recordedCostUsd += Number(row.cost || 0) || 0;
         sessionModelAgg.set(aggKey, cur);
       }
       sessionCount = seenSessions.size;

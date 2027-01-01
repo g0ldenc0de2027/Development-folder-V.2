@@ -106,7 +106,7 @@ function buildCompactStatusText(dashboard) {
     `Tokens — today: ${tToday.toLocaleString('en-US')}, 7d: ${tWeek.toLocaleString('en-US')}, 30d: ${tMonth.toLocaleString('en-US')}`,
     ...(tcLine ? [tcLine] : []),
     ...(acLine ? [acLine] : []),
-    `Tickets: ${(queue.tickets || []).length} (collisions: ${(queue.collisions || []).length}) | Open PRs: ${prs.totalOpen || 0} (ready: ${prs.totalReady || 0})`,
+    `Tickets: ${(queue.tickets || []).length} (collisions: ${(queue.collisions || []).length}) | ${prs.fetchState === 'NOT_FETCHED' ? 'Open PRs: not fetched (includeExternalPrs=false)' : `Open PRs: ${prs.totalOpen || 0} (ready: ${prs.totalReady || 0})`}`,
   ].join('\n');
 }
 

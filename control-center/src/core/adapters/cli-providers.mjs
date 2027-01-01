@@ -701,7 +701,7 @@ export async function discoverKimiCatalog(spec = {}, options = {}) {
 }
 
 const GROK_CLI_CACHE = new Map();
-const GROK_CLI_CACHE_TTL_MS = 30_000;
+const GROK_CLI_CACHE_TTL_MS = 60_000;
 
 /**
  * Discovers Grok Bot Desktop (`Grok Bot.exe` + daemon) & Grok Build CLI (`grok.exe` + `models_cache.json` + `auth.json`).
@@ -824,15 +824,9 @@ export async function discoverGrokBotCatalog(spec = {}, options = {}) {
     }
   }
 
-  let cliSemver = '';
-  if (detectedPath && !/\.(cmd|bat|ps1)$/i.test(detectedPath)) {
-    const vProbe = await runQuickVersion(detectedPath, ['--version'], 2500);
-    const m = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/.exec(vProbe.ok ? vProbe.versionText : '');
-    if (m) cliSemver = m[0];
-  }
-
   const modelsCache = await readJsonSafe(path.join(grokHome, 'models_cache.json'), null);
-  if (!cliSemver && modelsCache?.grok_version) {
+  let cliSemver = '';
+  if (modelsCache?.grok_version) {
     const m = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/.exec(safeText(modelsCache.grok_version));
     if (m) cliSemver = m[0];
   }
@@ -855,28 +849,24 @@ export async function discoverGrokBotCatalog(spec = {}, options = {}) {
   const hasStoredToken = Boolean(authRec && (hasNonEmptyCredentialValue(authRec.key) || hasNonEmptyCredentialValue(authRec.refresh_token)));
   const fileTokenUnexpired = Boolean(hasStoredToken && (!Number.isFinite(expiresMs) || expiresMs > Date.now()));
 
+  const allowVersionProbe = Boolean(allowHostProbes || grokBinOverride);
+  const needsVersionProbe = Boolean(allowVersionProbe && !cliSemver && detectedPath && !/\.(cmd|bat|ps1)$/i.test(detectedPath));
+  const probeVer = async () => { if (!needsVersionProbe) return; const vp = await runQuickVersion(detectedPath, ['--version'], 2500); const m = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/.exec(vp.ok ? vp.versionText : ''); if (m) cliSemver = m[0]; };
   let cliLoggedIn = false;
-  if (grokAuthOverride && typeof grokAuthOverride === 'object') {
-    cliLoggedIn = Boolean(grokAuthOverride.loggedIn);
-  } else if (detectedPath && allowHostProbes) {
+  if (grokAuthOverride && typeof grokAuthOverride === 'object') { cliLoggedIn = Boolean(grokAuthOverride.loggedIn); await probeVer(); }
+  else if (detectedPath && allowHostProbes) {
     const cacheKey = `grok:${detectedPath}`;
-    const cached = GROK_CLI_CACHE.get(cacheKey);
-    if (cached && (Date.now() - cached.tsMs) < GROK_CLI_CACHE_TTL_MS) {
-      cliLoggedIn = cached.loggedIn;
-    } else {
-      let out = '';
-      try {
-        const res = await execFileAsync(detectedPath, ['models'], { timeout: 3500, windowsHide: true });
-        out = `${res?.stdout || ''}\n${res?.stderr || ''}`;
-      } catch (err) {
-        out = `${err?.stdout || ''}\n${err?.stderr || ''}`;
-      }
-      cliLoggedIn = Boolean(out.trim() && !/not authenticated|not signed in/i.test(out));
-      GROK_CLI_CACHE.set(cacheKey, { tsMs: Date.now(), loggedIn: cliLoggedIn });
+    const cached = !options?.forceRefresh ? GROK_CLI_CACHE.get(cacheKey) : null;
+    if (cached && (Date.now() - cached.tsMs) < GROK_CLI_CACHE_TTL_MS) { cliLoggedIn = cached.loggedIn; if (!cliSemver && cached.cliSemver) cliSemver = cached.cliSemver; }
+    else {
+      const modelsPromise = execFileAsync(detectedPath, ['models'], { timeout: 3000, windowsHide: true })
+        .then((res) => ({ ok: true, out: `${res?.stdout || ''}\n${res?.stderr || ''}` }), (err) => ({ ok: false, out: `${err?.stdout || ''}\n${err?.stderr || ''}` }));
+      const [, modelsRes] = await Promise.all([probeVer(), modelsPromise]);
+      const authDenied = /not authenticated|not signed in/i.test(modelsRes.out);
+      cliLoggedIn = Boolean(modelsRes.ok && modelsRes.out.trim() && !authDenied);
+      if (modelsRes.ok || authDenied) GROK_CLI_CACHE.set(cacheKey, { tsMs: Date.now(), loggedIn: cliLoggedIn, cliSemver });
     }
-  } else {
-    cliLoggedIn = fileTokenUnexpired;
-  }
+  } else { cliLoggedIn = fileTokenUnexpired; await probeVer(); }
 
   const apiEnvHints = Array.isArray(spec.apiEnvHints) && spec.apiEnvHints.length > 0 ? spec.apiEnvHints : ['XAI_API_KEY'];
   const apiKeyDetected = apiEnvHints.some((envName) => Boolean(envMap?.[envName]));

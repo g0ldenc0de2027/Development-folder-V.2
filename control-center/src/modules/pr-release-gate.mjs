@@ -552,6 +552,7 @@ export function createPrReleaseGateModule() {
       if (cacheExpired && ctx.options?.skipExternalPrFetch !== true) {
         cachedPrs = await refreshAll(ctx);
       }
+      const fetchState = cachedPrs ? 'FETCHED' : 'NOT_FETCHED';
       const data = {
         ...(cachedPrs || {
           refreshedAtUtc: '',
@@ -560,6 +561,7 @@ export function createPrReleaseGateModule() {
           totalReady: 0,
           batchSummaryMarkdown: 'Нажмите «Обновить PR», чтобы загрузить статус GitHub.',
         }),
+        fetchState,
         runnerManager: cachedRunnerState || {
           repoSlug: '',
           checkedAtUtc: '',

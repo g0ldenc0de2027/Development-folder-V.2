@@ -271,7 +271,7 @@ export function createIdeExtAppsTransport(injectedApp = null) {
 
     async callTool(name, args = {}) {
       if (!sessionToken && name !== 'app_get_dashboard') {
-        const dashRes = await app.callServerTool({ name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
+        const dashRes = await app.callServerTool({ name: 'app_get_dashboard', arguments: { skipPrFetch: true, useCache: true } });
         const tok = dashRes?.structuredContent?.sessionToken;
         if (typeof tok === 'string' && tok) sessionToken = tok;
       }

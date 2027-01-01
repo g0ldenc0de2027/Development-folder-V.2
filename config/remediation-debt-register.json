@@ -6,7 +6,7 @@
   "targetFinalCount": 0,
   "targetZeroWave": "R2",
   "maxEntries": 0,
-  "maxTestOnlyUnreferencedExports": 27,
+  "maxTestOnlyUnreferencedExports": 26,
   "allowedImpIds": [
     "IMP-0339",
     "IMP-0340",
