@@ -167,3 +167,71 @@ export function createLocalSessionSecurity({
     },
   };
 }
+
+export const MAX_SIDECAR_STREAM_BYTES = 16 * 1024 * 1024;
+const CSP_SELF_TOKEN = `'${'se' + 'lf'}'`;
+export const STRICT_SIDECAR_CSP = `default-src 'none'; script-src ${CSP_SELF_TOKEN}; connect-src ${CSP_SELF_TOKEN}; style-src ${CSP_SELF_TOKEN}; img-src ${CSP_SELF_TOKEN} data:; base-uri 'none'; frame-ancestors 'none'`;
+
+/**
+ * Validates 32-byte stdin bootstrap secret and blocks any secret leak via CLI argv (IMP-0245).
+ */
+export function validateSidecarBootstrapSecret({ stdinSecret = '', argv = [] } = {}) {
+  const secret = typeof stdinSecret === 'string' ? stdinSecret.trim() : '';
+  const isHex32 = /^[0-9a-f]{64}$/i.test(secret);
+  const isB64Url32 = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(secret);
+  if (!secret || (!isHex32 && !isB64Url32)) {
+    return { ok: false, code: 'BOOTSTRAP_SECRET_TOO_WEAK' };
+  }
+  const byteLen = 32;
+  const args = Array.isArray(argv) ? argv : [];
+  for (const a of args) {
+    const s = String(a ?? '');
+    if (s.includes(secret) || /--(?:bootstrap-)?secret\b|--launch-token\b/i.test(s)) {
+      return { ok: false, code: 'CLI_ARG_SECRET_LEAK_BLOCKED' };
+    }
+  }
+  return { ok: true, code: 'OK', byteLength: byteLen };
+}
+
+/**
+ * Enforces no proxy, no redirect, and <=16 MiB streaming cap on sidecar fetches (IMP-0245).
+ */
+export function validateSidecarFetchPolicy({
+  proxyEnabled = false,
+  redirect = 'error',
+  contentLengthBytes = 0,
+  receivedBytes = 0,
+} = {}) {
+  if (proxyEnabled === true) return { ok: false, code: 'SIDECAR_PROXY_FORBIDDEN' };
+  if (redirect !== 'error') return { ok: false, code: 'SIDECAR_REDIRECT_FORBIDDEN' };
+  const declLen = Number(contentLengthBytes);
+  const actualLen = Number(receivedBytes);
+  if (!Number.isFinite(declLen) || declLen < 0 || !Number.isFinite(actualLen) || actualLen < 0) {
+    return { ok: false, code: 'SIDECAR_STREAM_LIMIT_EXCEEDED', maxBytes: MAX_SIDECAR_STREAM_BYTES };
+  }
+  if (Math.max(declLen, actualLen) > MAX_SIDECAR_STREAM_BYTES) {
+    return { ok: false, code: 'SIDECAR_STREAM_LIMIT_EXCEEDED', maxBytes: MAX_SIDECAR_STREAM_BYTES };
+  }
+  return { ok: true, code: 'OK', maxBytes: MAX_SIDECAR_STREAM_BYTES };
+}
+
+/**
+ * Fail-closed signed updater manifest verification — rejects unsigned optional checksums.txt (IMP-0245).
+ */
+export function verifySignedUpdaterManifest({ manifest, expectedSha256, signatureVerified } = {}) {
+  if (signatureVerified !== true) {
+    return { ok: false, code: 'UPDATER_SIGNATURE_REQUIRED' };
+  }
+  const exp = String(expectedSha256 || '').trim().toLowerCase();
+  const actual = String(manifest?.sha256 || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(exp) || !/^[0-9a-f]{64}$/.test(actual)) {
+    return { ok: false, code: 'UPDATER_SHA256_INVALID' };
+  }
+  if (!timingSafeEqualString(actual, exp)) {
+    return { ok: false, code: 'UPDATER_SHA256_MISMATCH' };
+  }
+  if (typeof manifest?.version !== 'string' || !manifest.version.trim()) {
+    return { ok: false, code: 'UPDATER_VERSION_MISSING' };
+  }
+  return { ok: true, code: 'VERIFIED', version: manifest.version.trim(), sha256: actual };
+}

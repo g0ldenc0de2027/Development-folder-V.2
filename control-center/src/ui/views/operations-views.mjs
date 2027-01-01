@@ -1163,8 +1163,8 @@ registerView({
             ${periods.map((p) => `<button class="btn btn-sm ${curPeriod === p.key ? 'btn-primary' : ''}" data-action="set-usage-period" data-period="${esc(p.key)}">${esc(p.label)}</button>`).join('')}
             <button class="btn btn-sm" data-action="check-cli-freshness">${dfIcon('search')} Проверить свежесть CLI</button>
             <button class="btn btn-sm" data-action="refresh-usage">${dfIcon('refresh')} Обновить метрики</button>
-            <button class="btn btn-sm" data-action="export-analytics-csv">⬇ CSV</button>
-            <button class="btn btn-sm" data-action="export-analytics-json">⬇ JSON</button>
+            <button class="btn btn-sm" data-action="export-analytics-csv">${dfIcon('file')} CSV</button>
+            <button class="btn btn-sm" data-action="export-analytics-json">${dfIcon('file')} JSON</button>
           </div>
         </div>
         <div class="panel-body">

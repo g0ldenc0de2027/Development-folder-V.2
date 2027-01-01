@@ -1,4 +1,5 @@
 import { esc } from '../components.mjs';
+import { dfIcon } from '../df-icons.mjs';
 
 export function buildSwarmSlots(fleetSummary = {}) {
   const allProviders = [
@@ -43,21 +44,21 @@ export function renderSwarmBoardPanel(fleet = {}) {
       <div class="panel-head">
         <div class="panel-title">Live Swarm Board (1..20+ параллельных слотов &amp; Lead Write-Capable)</div>
         <div class="inline-actions">
-          <span class="pill pill-ok">🟢 Активных ИИ: ${greenProviders.length} · Слотов готово: ${readySlotCount}</span>
+          <span class="pill pill-ok">${dfIcon('check-circle')} Активных ИИ: ${greenProviders.length} · Слотов готово: ${readySlotCount}</span>
           <span class="pill pill-info">Lead Write-Capable: ${leadCapable.length}</span>
-          <button class="btn btn-sm" data-action="jump-next-blocker" title="Ctrl+J">⏭ Блокеры (Ctrl+J)</button>
+          <button class="btn btn-sm" data-action="jump-next-blocker" title="Ctrl+J">${dfIcon('arrow-right')} Блокеры (Ctrl+J)</button>
         </div>
       </div>
       <div class="panel-body">
         <div class="section-sub u-mb-2">
-          Готовые слоты строго соответствуют <code>maxConcurrent</code> включённых 🟢 провайдеров; резервные слоты остаются <code>IDLE</code>. Красные и выключенные ИИ не назначаются.
+          Готовые слоты строго соответствуют <code>maxConcurrent</code> включённых GREEN провайдеров; резервные слоты остаются <code>IDLE</code>. Красные и выключенные ИИ не назначаются.
         </div>
         <div class="u-grid-swarm">
           ${slots.map((s) => `
             <div class="sub-box u-p-2${s.active ? '' : ' u-dim'}">
               <div class="u-row u-between">
                 <strong class="mono">#${s.slotIndex}</strong>
-                <span class="pill ${s.active ? 'pill-ok' : ''}">${s.active ? '🟢 READY' : 'IDLE'}</span>
+                <span class="pill ${s.active ? 'pill-ok' : ''}">${s.active ? `${dfIcon('check-circle')} READY` : 'IDLE'}</span>
               </div>
               <div class="u-fs-sm u-mt-1"><strong>${esc(s.displayName)}</strong></div>
               <div class="section-sub mono">${esc(s.model)}${s.leadWriteCapable ? ' · LEAD' : ''}</div>

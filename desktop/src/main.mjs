@@ -18,6 +18,13 @@ import {
   sqliteTableExists,
 } from './lite-readers.mjs';
 import { applyDesktopNonceCsp, listenAvoidingBadPorts, openDesktopWorkspaceFile, resolveDesktopTokenWatchBundle } from './desktop-extras.mjs';
+import {
+  MAX_SIDECAR_STREAM_BYTES,
+  STRICT_SIDECAR_CSP,
+  validateSidecarBootstrapSecret,
+  validateSidecarFetchPolicy,
+  verifySignedUpdaterManifest,
+} from '../../control-center/src/core/local-session-security.mjs';
 
 export const BRIDGE_CHANNELS = Object.freeze([
   'cockpit:status', 'arbiter:summary', 'telemetry:read', 'kb:search', 'control:ping',
@@ -1429,8 +1436,27 @@ export function createDesktopServer({
   };
 }
 
+export function getDesktopSidecarSecurityPolicy({
+  stdinSecret = '', argv = [], requireBootstrap = true, contentLengthBytes = 0, receivedBytes = 0, updaterManifest = null, expectedSha256 = '', signatureVerified = false,
+} = {}) {
+  return {
+    csp: STRICT_SIDECAR_CSP,
+    maxStreamBytes: MAX_SIDECAR_STREAM_BYTES,
+    bootstrap: (requireBootstrap || stdinSecret) ? validateSidecarBootstrapSecret({ stdinSecret, argv }) : null,
+    fetchPolicy: validateSidecarFetchPolicy({ proxyEnabled: false, redirect: 'error', contentLengthBytes, receivedBytes }),
+    updater: updaterManifest ? verifySignedUpdaterManifest({ manifest: updaterManifest, expectedSha256, signatureVerified }) : null,
+  };
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
+    const sidecarSecret = process.env.DF_SIDECAR_BOOTSTRAP_SECRET || '';
+    if (sidecarSecret) {
+      const bootPolicy = getDesktopSidecarSecurityPolicy({ stdinSecret: sidecarSecret, argv: process.argv.slice(2) });
+      if (!bootPolicy.bootstrap?.ok) throw Object.assign(new Error(bootPolicy.bootstrap?.code || 'BOOTSTRAP_SECRET_INVALID'), { code: bootPolicy.bootstrap?.code || 'BOOTSTRAP_SECRET_INVALID' });
+    }
+    const launchSecret = process.env.DF_DESKTOP_LAUNCH_TOKEN || '';
+    if (launchSecret && process.argv.slice(2).some((a) => String(a).includes(launchSecret))) throw Object.assign(new Error('CLI_ARG_SECRET_LEAK_BLOCKED'), { code: 'CLI_ARG_SECRET_LEAK_BLOCKED' });
     const runtime = createDesktopServer({
       dataRoot: process.argv[2],
       launchToken: process.env.DF_DESKTOP_LAUNCH_TOKEN,

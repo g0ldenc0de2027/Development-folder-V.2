@@ -45,6 +45,9 @@
     "control-center/src/core/wave-d-supply-chain-audit.mjs",
     "control-center/src/core/telemetry-pricing.mjs",
     "control-center/src/core/finops-governance.mjs",
-    "control-center/src/core/execution-intent.mjs"
+    "control-center/src/core/execution-intent.mjs",
+    "control-center/src/core/telemetry-provenance.mjs",
+    "control-center/src/core/statusline-board.mjs",
+    "control-center/src/core/catalog-roe-policy.mjs"
   ]
 }

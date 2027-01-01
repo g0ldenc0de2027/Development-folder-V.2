@@ -443,3 +443,92 @@ export async function syncAutopilotBackupsDir(roots = {}, effectiveGlobalDir = '
     inSync: true,
   };
 }
+
+/**
+ * Enforces safe uninstall ordering: BACKUP_WORKSPACE -> VERIFY_BACKUP_DIGEST -> PURGE_VOLUME.
+ * Refuses symlink/reparse overwrite on backupDir and blocks purge prior to verified backup (IMP-0245).
+ */
+export function planBackupBeforePurgeUninstall({
+  workspaceDir = '',
+  backupDir = '',
+  volumeDir = '',
+  backupDigestVerified = false,
+} = {}) {
+  if (!workspaceDir || !backupDir || !volumeDir) {
+    return { ok: false, code: 'UNINSTALL_PATHS_REQUIRED', phases: [] };
+  }
+  if (hasReparsePointInAncestry(backupDir)) {
+    return { ok: false, code: 'BACKUP_SYMLINK_OVERWRITE_BLOCKED', phases: [] };
+  }
+  if (isSameOrInside(backupDir, volumeDir) || isSameOrInside(backupDir, workspaceDir)) {
+    return { ok: false, code: 'BACKUP_INSIDE_PURGE_VOLUME_BLOCKED', phases: [] };
+  }
+  try {
+    const lst = fsSync.lstatSync(backupDir);
+    if (lst.isSymbolicLink()) {
+      return { ok: false, code: 'BACKUP_SYMLINK_OVERWRITE_BLOCKED', phases: [] };
+    }
+  } catch (err) {
+    if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') {
+      return { ok: false, code: 'BACKUP_PATH_UNVERIFIED', phases: [] };
+    }
+  }
+  return {
+    ok: true,
+    code: 'OK',
+    phases: Object.freeze(['BACKUP_WORKSPACE', 'VERIFY_BACKUP_DIGEST', 'PURGE_VOLUME']),
+    canPurgeNow: backupDigestVerified === true,
+    blockedReason: backupDigestVerified === true ? null : 'BACKUP_DIGEST_NOT_VERIFIED',
+  };
+}
+
+/**
+ * Atomically writes a `.env` file with strict 0o600 mode, fsync, and symlink refusal (IMP-0245).
+ */
+export function writeEnvFileAtomic0600(filePath, envContent) {
+  if (!filePath || typeof filePath !== 'string') {
+    throw new Error('ENV_PATH_REQUIRED');
+  }
+  if (hasReparsePointInAncestry(filePath)) {
+    const err = new Error('ENV_SYMLINK_BLOCKED');
+    err.code = 'ENV_SYMLINK_BLOCKED';
+    throw err;
+  }
+  try {
+    if (fsSync.lstatSync(filePath).isSymbolicLink()) {
+      const err = new Error('ENV_SYMLINK_BLOCKED');
+      err.code = 'ENV_SYMLINK_BLOCKED';
+      throw err;
+    }
+  } catch (err) {
+    if (err?.code === 'ENV_SYMLINK_BLOCKED') throw err;
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  fsSync.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  const noFollow = typeof fsSync.constants?.O_NOFOLLOW === 'number' ? fsSync.constants.O_NOFOLLOW : 0;
+  const fd = fsSync.openSync(tmpPath, fsSync.constants.O_WRONLY | fsSync.constants.O_CREAT | fsSync.constants.O_EXCL | noFollow, 0o600);
+  try {
+    try {
+      fsSync.writeFileSync(fd, String(envContent ?? ''), 'utf8');
+      fsSync.fsyncSync(fd);
+    } finally {
+      fsSync.closeSync(fd);
+    }
+    if (hasReparsePointInAncestry(filePath)) {
+      const err = new Error('ENV_SYMLINK_BLOCKED');
+      err.code = 'ENV_SYMLINK_BLOCKED';
+      throw err;
+    }
+    fsSync.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try { fsSync.unlinkSync(tmpPath); } catch { /* ignore cleanup failure */ }
+    throw err;
+  }
+  return {
+    ok: true,
+    filePath,
+    mode: '0600',
+    aclNote: process.platform === 'win32' ? 'WINDOWS_POSIX_MODE_LIMITED' : 'POSIX_0600',
+  };
+}

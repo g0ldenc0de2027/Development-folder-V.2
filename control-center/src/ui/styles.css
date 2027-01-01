@@ -2008,4 +2008,39 @@ textarea:focus-visible,
 }
 @media (prefers-reduced-motion: reduce) {
   .df-wiz-step, .df-wiz-dna-card { transition: none; }
+  .df-skeleton { animation: none; }
 }
+
+/* T-612 IMP-0245: Accessible solid-fallback glass policy & loading skeleton */
+.df-glass-surface {
+  background: var(--bg-1);
+  border: 1px solid var(--border-1);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  .df-glass-surface {
+    background: var(--bg-2);
+    border-color: var(--fg-2);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@keyframes df-skeleton-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+.df-skeleton {
+  display: block;
+  min-block-size: 16px;
+  border-radius: var(--df-radius-sm, 4px);
+  background: var(--bg-3);
+  animation: df-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+/* T-612 IMP-0239: Accessible keyboard tooltip & provenance badges */
+.df-kbd-tooltip-wrap { position: relative; display: inline-flex; align-items: center; }
+.df-kbd-tooltip { display: none; position: absolute; inset-block-start: 100%; inset-inline-start: 0; z-index: 100; min-inline-size: 200px; padding-block: 4px; padding-inline: 8px; border: 1px solid var(--border-1); border-radius: var(--df-radius-sm, 4px); background: var(--bg-2); color: var(--fg-1); font-size: var(--df-type-caption-size); }
+.df-kbd-tooltip-wrap:hover .df-kbd-tooltip,
+.df-kbd-tooltip-wrap:focus-within .df-kbd-tooltip { display: block; }
+.df-prov-badge { display: inline-flex; align-items: center; gap: 4px; padding-block: 2px; padding-inline: 8px; border: 1px solid var(--border-1); border-radius: 999px; font-size: var(--df-type-caption-size); background: var(--bg-2); color: var(--fg-1); }

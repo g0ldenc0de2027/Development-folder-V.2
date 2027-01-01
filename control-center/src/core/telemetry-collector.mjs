@@ -7,6 +7,7 @@ import zlib from 'node:zlib';
 import { createExtraTelemetryCollectors } from './telemetry-providers-extra.mjs';
 import { createIdeTelemetryCollectors } from './telemetry-providers-ide.mjs';
 import { buildHourlySeries24, extractAdapterAccountName } from './multi-account-telemetry.mjs';
+import { classifyTelemetryProvenance } from './telemetry-provenance.mjs';
 import {
   addUsageToWindows,
   buildRecentIanaDayKeys,
@@ -1422,6 +1423,7 @@ export async function collectAllTelemetry({
     collectedAtUtc: new Date(nowMs).toISOString(),
     bucketTimezone,
     currency: pricingCatalog?.currency || 'USD',
+    provenance: classifyTelemetryProvenance({ sourceKind: 'local_jsonl', isDerived: true }),
     partial: Boolean(
       codexRaw.partial ||
       claudeRaw.partial ||
