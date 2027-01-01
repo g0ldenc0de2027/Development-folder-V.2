@@ -48,6 +48,7 @@
     "control-center/src/core/execution-intent.mjs",
     "control-center/src/core/telemetry-provenance.mjs",
     "control-center/src/core/statusline-board.mjs",
-    "control-center/src/core/catalog-roe-policy.mjs"
+    "control-center/src/core/catalog-roe-policy.mjs",
+    "control-center/src/core/cache-prefix-tools.mjs"
   ]
 }
