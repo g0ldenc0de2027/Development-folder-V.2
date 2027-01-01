@@ -1,10 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { estimatePreRunCostAndQuota } from '../core/finops-governance.mjs';
 import {
+  getDefaultFleetModel,
   normalizeFleetProviderId,
   pickCrossVendorPartner,
   recallKbContext,
+  resolveFleetBudgetGate,
   runFleetPrompt,
 } from '../core/fleet-prompt-runner.mjs';
 import { redactSecrets } from '../core/redaction.mjs';
@@ -339,6 +342,8 @@ export function createAiDialogModule() {
             const priorMessages = thread.messages.slice(-4);
             let reply;
             let liveFailure = null;
+            let liveFailureCode = '';
+            let liveBudgetGate = null;
 
             if (!runnerId || args?.live === false) {
               reply = buildReplyCard({
@@ -368,20 +373,79 @@ export function createAiDialogModule() {
               });
               const hasExplicitHop = args?.hopCount !== undefined && args?.hopCount !== null;
               const hopCount = hasExplicitHop ? Number(args.hopCount) : 0;
+              const isCouncil = dispatchMode === 'council_blind' || dispatchMode === 'audit_duplicate';
+              const targetCalls = isCouncil
+                ? [
+                  { providerId: runnerId, modelId: modelId || getDefaultFleetModel(runnerId) },
+                  { providerId: pickCrossVendorPartner(runnerId), modelId: getDefaultFleetModel(pickCrossVendorPartner(runnerId)) },
+                ]
+                : [{ providerId: runnerId, modelId: modelId || getDefaultFleetModel(runnerId) }];
+
+              // Compute real projected USD per dispatched provider so parallel council calls reserve budget accurately.
+              const estInputTokens = Math.max(256, Math.ceil(prompt.length / 3.5));
+              const estOutputTokens = 1024;
+              let projectedWaveUsd = 0;
+              const perCallProjectedUsd = targetCalls.map(() => 0);
+              try {
+                const controlConfig = typeof store?.readControlConfig === 'function'
+                  ? await store.readControlConfig()
+                  : (store?.getConfig?.() || {});
+                const limRaw = controlConfig?.finopsBudget?.monthlyLimitUsd;
+                const hasLimit = limRaw !== undefined && limRaw !== null && limRaw !== '';
+                if (hasLimit) {
+                  const pricingCatalog = typeof store?.readPricingCatalog === 'function'
+                    ? await store.readPricingCatalog()
+                    : null;
+                  let totalProj = 0;
+                  for (let i = 0; i < targetCalls.length; i += 1) {
+                    const tc = targetCalls[i];
+                    const est = estimatePreRunCostAndQuota({
+                      providerId: tc.providerId,
+                      modelId: tc.modelId || 'default',
+                      estimatedInputTokens: estInputTokens,
+                      estimatedCachedInputTokens: 0,
+                      estimatedOutputTokens: estOutputTokens,
+                      agentCount: 1,
+                      pricingCatalog,
+                      customPricing: controlConfig?.customPricing || {},
+                      atUtc: new Date().toISOString(),
+                    });
+                    if (est.rateSource === 'unconfigured') {
+                      perCallProjectedUsd[i] = NaN;
+                      totalProj = NaN;
+                    } else {
+                      perCallProjectedUsd[i] = est.totalEstimatedCostUsd;
+                      if (Number.isFinite(totalProj)) totalProj += est.totalEstimatedCostUsd;
+                    }
+                  }
+                  projectedWaveUsd = totalProj;
+                }
+              } catch {
+                projectedWaveUsd = NaN;
+                for (let i = 0; i < perCallProjectedUsd.length; i += 1) perCallProjectedUsd[i] = NaN;
+              }
+
+              liveBudgetGate = await resolveFleetBudgetGate({
+                store,
+                ctx,
+                projectedAddUsd: projectedWaveUsd,
+              });
               const runOpts = {
                 cwd: projectPath,
                 pluginRoot: roots?.pluginRoot || '',
                 cliExecutor: ctx?.cliExecutor || null,
+                budgetGate: liveBudgetGate,
+                store,
+                ctx,
                 hopCount,
                 ...(args?.maxHops !== undefined ? { maxHops: Number(args.maxHops) } : {}),
               };
-              const isCouncil = dispatchMode === 'council_blind' || dispatchMode === 'audit_duplicate';
               const results = isCouncil
                 ? await Promise.all([
-                  runFleetPrompt({ providerId: runnerId, modelId, prompt, ...runOpts }),
-                  runFleetPrompt({ providerId: pickCrossVendorPartner(runnerId), modelId: '', prompt, ...runOpts }),
+                  runFleetPrompt({ providerId: runnerId, modelId, prompt, ...runOpts, projectedAddUsd: perCallProjectedUsd[0] }),
+                  runFleetPrompt({ providerId: pickCrossVendorPartner(runnerId), modelId: '', prompt, ...runOpts, projectedAddUsd: perCallProjectedUsd[1] }),
                 ])
-                : [await runFleetPrompt({ providerId: runnerId, modelId, prompt, ...runOpts })];
+                : [await runFleetPrompt({ providerId: runnerId, modelId, prompt, ...runOpts, projectedAddUsd: perCallProjectedUsd[0] })];
 
               const okResults = results.filter((r) => r.ok);
               const totalTokens = okResults.reduce((s, r) => s + (r.tokensUsed || 0), 0);
@@ -416,7 +480,9 @@ export function createAiDialogModule() {
                 });
               } else {
                 const errText = results.map((r) => `${r.providerId}: ${r.errorCode} (${r.error || 'no output'})`).join('; ');
+                const primaryErrCode = results[0]?.errorCode || 'AI_CLI_UNAVAILABLE';
                 liveFailure = errText;
+                liveFailureCode = primaryErrCode === 'FINOPS_BUDGET_BLOCKED' ? 'FINOPS_BUDGET_BLOCKED' : 'AI_CLI_UNAVAILABLE';
                 reply = buildReplyCard({
                   thread,
                   seq: seqUser + 1,
@@ -430,10 +496,12 @@ export function createAiDialogModule() {
                   projectName,
                   kbStatus,
                   recalledItems: kbRecall.refs,
-                  bodyText: `Не удалось получить живой ответ CLI.\n${errText}`,
+                  bodyText: liveFailureCode === 'FINOPS_BUDGET_BLOCKED'
+                    ? `Запуск заблокирован FinOps budget gate.\n${errText}`
+                    : `Не удалось получить живой ответ CLI.\n${errText}`,
                   executionMode: 'live_error',
                   latencyMs: totalLatency,
-                  errorCode: results[0]?.errorCode || 'AI_CLI_UNAVAILABLE',
+                  errorCode: primaryErrCode,
                 });
               }
             }
@@ -449,18 +517,29 @@ export function createAiDialogModule() {
             await writeDialogStore(roots, data);
             await store?.appendOperatorAudit?.('ai_dialog_send', thread.thread_id, `intent=${reply.intent}, mode=${reply.dispatch_mode}, exec=${reply.role_details.developer.execution_mode}`);
             if (liveFailure) {
+              const failCode = liveFailureCode || 'AI_CLI_UNAVAILABLE';
               return {
                 ok: false,
                 recoverable: true,
-                code: 'AI_CLI_UNAVAILABLE',
-                guidance: `CLI-провайдер недоступен: ${liveFailure.slice(0, 220)}`,
+                code: failCode,
+                guidance: failCode === 'FINOPS_BUDGET_BLOCKED'
+                  ? `Запуск заблокирован FinOps budget gate: ${liveFailure.slice(0, 220)}`
+                  : `CLI-провайдер недоступен: ${liveFailure.slice(0, 220)}`,
+                ...(liveBudgetGate ? { budgetGate: liveBudgetGate } : {}),
                 thread,
                 userMessage: userMsg,
                 reply,
                 threads: data.threads,
               };
             }
-            return { ok: true, thread, userMessage: userMsg, reply, threads: data.threads };
+            return {
+              ok: true,
+              ...(liveBudgetGate ? { budgetGate: liveBudgetGate } : {}),
+              thread,
+              userMessage: userMsg,
+              reply,
+              threads: data.threads,
+            };
           }
 
           if (action === 'apply_action') {

@@ -1,15 +1,34 @@
-import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import {
+  buildProviderCacheEnvelope,
+  canonicalizeJson,
+  compileStablePrefix,
+  compressToolOutput,
+  estimateTokens,
+  lintPromptPrefix,
+  sha256Hex,
+} from './cache-prefix-tools.mjs';
+
+export {
+  buildProviderCacheEnvelope,
+  compileStablePrefix,
+  compressToolOutput,
+  estimateTokens,
+  lintPromptPrefix,
+};
 
 const CAS_DB_FILENAME = 'local-cas-cache.sqlite';
 const LEGACY_CAS_FILENAME = 'local-cas-cache.json';
 const LEGACY_STATS_FILENAME = 'cache-engine-stats.json';
 const CAS_BUSY_DEADLINE_MS = 5000;
-const CAS_BUSY_STEP_TIMEOUT_MS = 250;
+const CAS_BUSY_STEP_TIMEOUT_MS = 25;
+const DEFAULT_CAS_IDLE_CLOSE_MS = 5000;
 const DEFAULT_CAS_MAX_ENTRIES = 500;
 const DEFAULT_CAS_TTL_MS = 6 * 3600 * 1000;
+const MAX_CAS_ENTRY_BYTES = 256 * 1024;
+
 export const CACHE_MODES = Object.freeze(['OFF', 'SHADOW', 'WRITE_ONLY', 'READ_ONLY', 'READ_WRITE']);
 export const FORBIDDEN_CACHE_TYPES = Object.freeze([
   'effect',
@@ -54,8 +73,7 @@ function scanForbiddenCacheKeys(value, seen = new Set()) {
     return null;
   }
   for (const [k, v] of Object.entries(value)) {
-    const lk = normalizeKeyForScan(k);
-    if (FORBIDDEN_CACHE_KEYS.has(lk)) return k;
+    if (FORBIDDEN_CACHE_KEYS.has(normalizeKeyForScan(k))) return k;
     const hit = scanForbiddenCacheKeys(v, seen);
     if (hit) return hit;
   }
@@ -109,29 +127,15 @@ export function evaluatePairedCachePromotion({
       hitRate: null,
     };
   }
-  const qualityOn = onRun.qualityScore;
-  const qualityOff = offRun.qualityScore;
-  const costOn = onRun.costUsd;
-  const costOff = offRun.costUsd;
-  const privacyRegressions = onRun.privacyRegressions;
-  const hits = onRun.hits;
-  const misses = onRun.misses;
-  // Compare unrounded deltas so sub-rounding regressions are never masked (P2-08).
-  const rawQualityDelta = qualityOn - qualityOff;
-  const rawNetSavingsUsd = costOff - costOn;
-  const total = hits + misses;
-  const hitRate = total > 0 ? Math.round((hits / total) * 1000) / 1000 : 0;
+  const rawQualityDelta = onRun.qualityScore - offRun.qualityScore;
+  const rawNetSavingsUsd = offRun.costUsd - onRun.costUsd;
+  const total = onRun.hits + onRun.misses;
+  const hitRate = total > 0 ? Math.round((onRun.hits / total) * 1000) / 1000 : 0;
 
   const reasons = [];
-  if (privacyRegressions > maxPrivacyRegressions) {
-    reasons.push('PRIVACY_REGRESSION');
-  }
-  if (rawQualityDelta < -maxQualityDrop) {
-    reasons.push('QUALITY_REGRESSION');
-  }
-  if (rawNetSavingsUsd <= 0) {
-    reasons.push('NO_NET_SAVINGS');
-  }
+  if (onRun.privacyRegressions > maxPrivacyRegressions) reasons.push('PRIVACY_REGRESSION');
+  if (rawQualityDelta < -maxQualityDrop) reasons.push('QUALITY_REGRESSION');
+  if (rawNetSavingsUsd <= 0) reasons.push('NO_NET_SAVINGS');
   return {
     promote: reasons.length === 0,
     reasons,
@@ -141,39 +145,26 @@ export function evaluatePairedCachePromotion({
   };
 }
 
-export function estimateTokens(text) {
-  return Math.ceil(String(text || '').length / 3.5);
+function parseExplicitTokens(tokens) {
+  if (tokens === null || tokens === undefined || typeof tokens === 'boolean') return null;
+  if (typeof tokens === 'string' && tokens.trim() === '') return null;
+  const n = Number(tokens);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Math.round(n);
 }
 
-function canonicalizeJson(value) {
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalizeJson(item)).join(',')}]`;
-  }
-  if (value && typeof value === 'object') {
-    const keys = Object.keys(value).sort();
-    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalizeJson(value[k])}`).join(',')}}`;
-  }
-  return JSON.stringify(value);
-}
-
-function sha256Hex(text) {
-  return createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
-}
-
-const ISO_TS_RE = /\b20\d{2}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?\b/g;
-const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/gi;
-const VOLATILE_RE = /(?:current\s+(?:time|date|timestamp)|session[_\s]?id\s*[:=]|pid\s*[:=])/i;
-const MAX_CAS_ENTRY_BYTES = 256 * 1024;
 const initializedCasDbs = new Set();
+const casDbPool = new Map();
+const pendingCasAcquires = new Map();
+let poolExitHookRegistered = false;
 
 function isSqliteBusyError(err) {
   const msg = String(err?.message || err || '');
   return err?.errcode === 5 || err?.errcode === 6 || /SQLITE_BUSY|SQLITE_LOCKED|database is locked|database schema is locked/i.test(msg);
 }
 
-function sleepSync(ms) {
-  const sab = new SharedArrayBuffer(4);
-  Atomics.wait(new Int32Array(sab), 0, 0, Math.max(1, ms));
+function sleepAsync(ms) {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(1, ms)));
 }
 
 function readLegacyJsonSync(filePath) {
@@ -186,17 +177,18 @@ function readLegacyJsonSync(filePath) {
   }
 }
 
-function runWithBusyRetry(fn, deadlineMs = CAS_BUSY_DEADLINE_MS) {
+async function runWithBusyRetryAsync(fn, deadlineMs = CAS_BUSY_DEADLINE_MS) {
   const deadline = Date.now() + Math.max(100, deadlineMs);
   let attempt = 0;
   while (true) {
     try {
-      return fn();
+      return await fn();
     } catch (err) {
       attempt += 1;
       const remaining = deadline - Date.now();
       if (!isSqliteBusyError(err) || remaining <= 0) throw err;
-      sleepSync(Math.min(remaining, 8 + Math.floor(Math.random() * 20) + Math.min(attempt * 5, 50)));
+      const delay = Math.min(remaining, 8 + Math.floor(Math.random() * 16) + Math.min(attempt * 6, 48));
+      await sleepAsync(delay);
     }
   }
 }
@@ -220,6 +212,7 @@ function initCasSchemaAndMigrate(db, dataDir) {
     );
     CREATE INDEX IF NOT EXISTS idx_cas_entries_key ON cas_entries(key);
     CREATE INDEX IF NOT EXISTS idx_cas_entries_lru ON cas_entries(last_hit_at_ms ASC, created_at_ms ASC);
+    CREATE INDEX IF NOT EXISTS idx_cas_entries_expires ON cas_entries(expires_at_ms);
     CREATE TABLE IF NOT EXISTS cas_stats (
       provider_id TEXT PRIMARY KEY,
       cas_hits INTEGER NOT NULL DEFAULT 0,
@@ -306,43 +299,175 @@ function initCasSchemaAndMigrate(db, dataDir) {
   db.prepare("INSERT OR REPLACE INTO cas_meta (key, value) VALUES ('legacy_json_migrated', '1')").run();
 }
 
-function withCasDb(dataDir, fn, { createIfMissing = true } = {}) {
-  const resolvedDir = path.resolve(String(dataDir));
-  const dbPath = path.join(resolvedDir, CAS_DB_FILENAME);
-  if (!createIfMissing && !fs.existsSync(dbPath)) {
-    return null;
-  }
-  if (createIfMissing) {
-    fs.mkdirSync(resolvedDir, { recursive: true });
-  }
-  const db = new DatabaseSync(dbPath, { readOnly: !createIfMissing });
-  try {
-    db.exec(`PRAGMA busy_timeout = ${CAS_BUSY_STEP_TIMEOUT_MS};`);
-    if (createIfMissing) {
-      db.exec('PRAGMA synchronous = NORMAL;');
+async function ensureCasInitialized(db, resolvedDir, dbPath) {
+  const needsInit = !initializedCasDbs.has(dbPath)
+    || !db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'cas_meta'").get();
+  if (!needsInit) return;
+  await runWithBusyRetryAsync(() => {
+    db.exec('PRAGMA journal_mode = WAL;');
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      initCasSchemaAndMigrate(db, resolvedDir);
+      db.exec('COMMIT;');
+    } catch (err) {
+      try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+      throw err;
     }
-    if (createIfMissing && (!initializedCasDbs.has(dbPath) || !db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'cas_meta'").get())) {
-      runWithBusyRetry(() => {
-        db.exec('PRAGMA journal_mode = WAL;');
-        db.exec('BEGIN IMMEDIATE;');
-        try {
-          initCasSchemaAndMigrate(db, resolvedDir);
-          db.exec('COMMIT;');
-        } catch (err) {
-          try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
-          throw err;
-        }
-      });
-      initializedCasDbs.add(dbPath);
+  });
+  initializedCasDbs.add(dbPath);
+}
+
+function registerPoolExitHook() {
+  if (poolExitHookRegistered) return;
+  poolExitHookRegistered = true;
+  process.once('exit', () => {
+    closeCasDbPool();
+  });
+}
+
+function closePoolEntry(entry, { force = false } = {}) {
+  if (!entry) return;
+  entry.retired = true;
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = null;
+  }
+  if (casDbPool.get(entry.dbPath) === entry) {
+    casDbPool.delete(entry.dbPath);
+  }
+  if (force || entry.refs === 0) {
+    if (entry.db) {
+      try { entry.db.close(); } catch { /* ignore */ }
+      entry.db = null;
     }
-    return fn(db, dbPath);
-  } finally {
-    try { db.close(); } catch { /* ignore */ }
   }
 }
 
-function withImmediateCasTx(db, fn) {
-  return runWithBusyRetry(() => {
+export function closeCasDbPool(dataDir = '') {
+  if (dataDir) {
+    const targetPath = path.join(path.resolve(String(dataDir)), CAS_DB_FILENAME);
+    const entry = casDbPool.get(targetPath);
+    if (entry) closePoolEntry(entry);
+    return;
+  }
+  for (const entry of [...casDbPool.values()]) {
+    closePoolEntry(entry);
+  }
+}
+
+function resolveDefaultIdleCloseMs(override) {
+  if (override !== undefined && override !== null && Number.isFinite(Number(override))) {
+    return Math.max(0, Math.floor(Number(override)));
+  }
+  return process.env.NODE_TEST_CONTEXT ? 0 : DEFAULT_CAS_IDLE_CLOSE_MS;
+}
+
+async function acquirePooledCasDb(dataDir, { createIfMissing = true, idleCloseMs = undefined } = {}) {
+  const resolvedDir = path.resolve(String(dataDir));
+  const dbPath = path.join(resolvedDir, CAS_DB_FILENAME);
+  const ttlMs = resolveDefaultIdleCloseMs(idleCloseMs);
+
+  // Serialize concurrent cold opens/init per dbPath to avoid duplicate handles & Windows EBUSY leaks.
+  const prevAcquire = pendingCasAcquires.get(dbPath) || Promise.resolve();
+  let releaseAcquire;
+  const myTurn = new Promise((resolve) => { releaseAcquire = resolve; });
+  const tail = prevAcquire.then(() => myTurn, () => myTurn);
+  pendingCasAcquires.set(dbPath, tail);
+
+  await prevAcquire;
+  try {
+    let entry = casDbPool.get(dbPath);
+    if (entry && entry.db && !entry.retired) {
+      if (entry.idleTimer) {
+        clearTimeout(entry.idleTimer);
+        entry.idleTimer = null;
+      }
+      if (!createIfMissing || entry.readWrite) {
+        entry.refs += 1;
+        entry.idleCloseMs = Math.max(entry.idleCloseMs, ttlMs);
+        if (createIfMissing) {
+          try {
+            await ensureCasInitialized(entry.db, resolvedDir, dbPath);
+          } catch (err) {
+            releasePooledCasDb(entry);
+            throw err;
+          }
+        }
+        return entry;
+      }
+      // Upgrade idle read-only pooled handle to read-write; retire cleanly if still referenced.
+      closePoolEntry(entry);
+    }
+
+    if (!createIfMissing && !fs.existsSync(dbPath)) {
+      return null;
+    }
+    if (createIfMissing) {
+      fs.mkdirSync(resolvedDir, { recursive: true });
+    }
+    const db = new DatabaseSync(dbPath, { readOnly: !createIfMissing });
+    try {
+      await runWithBusyRetryAsync(() => {
+        db.exec(`PRAGMA busy_timeout = ${CAS_BUSY_STEP_TIMEOUT_MS};`);
+        if (createIfMissing) {
+          db.exec('PRAGMA synchronous = NORMAL;');
+        }
+      });
+      if (createIfMissing) {
+        await ensureCasInitialized(db, resolvedDir, dbPath);
+      }
+    } catch (err) {
+      try { db.close(); } catch { /* ignore */ }
+      throw err;
+    }
+    entry = {
+      db,
+      dbPath,
+      readWrite: createIfMissing,
+      refs: 1,
+      retired: false,
+      idleCloseMs: ttlMs,
+      idleTimer: null,
+    };
+    if (ttlMs > 0) {
+      registerPoolExitHook();
+      casDbPool.set(dbPath, entry);
+    }
+    return entry;
+  } finally {
+    releaseAcquire();
+    if (pendingCasAcquires.get(dbPath) === tail) pendingCasAcquires.delete(dbPath);
+  }
+}
+
+function releasePooledCasDb(entry) {
+  if (!entry) return;
+  entry.refs = Math.max(0, entry.refs - 1);
+  if (entry.refs > 0) return;
+  const inPool = casDbPool.get(entry.dbPath) === entry;
+  if (entry.retired || !inPool || entry.idleCloseMs <= 0) {
+    closePoolEntry(entry, { force: true });
+    return;
+  }
+  if (entry.idleTimer) clearTimeout(entry.idleTimer);
+  entry.idleTimer = setTimeout(() => {
+    if (entry.refs === 0) closePoolEntry(entry, { force: true });
+  }, entry.idleCloseMs);
+  entry.idleTimer.unref?.();
+}
+
+async function withCasDb(dataDir, fn, { createIfMissing = true, idleCloseMs = undefined } = {}) {
+  const entry = await acquirePooledCasDb(dataDir, { createIfMissing, idleCloseMs });
+  if (!entry) return null;
+  try {
+    return await fn(entry.db, entry.dbPath);
+  } finally {
+    releasePooledCasDb(entry);
+  }
+}
+
+async function withImmediateCasTx(db, fn) {
+  return runWithBusyRetryAsync(() => {
     db.exec('BEGIN IMMEDIATE;');
     try {
       const result = fn();
@@ -353,527 +478,6 @@ function withImmediateCasTx(db, fn) {
       throw err;
     }
   });
-}
-
-/**
- * Checks static prompt sections for prefix-busting anti-patterns.
- */
-export function lintPromptPrefix({ systemPrompt = '', tools = [], repoContext = '' } = {}) {
-  const findings = [];
-  let score = 100;
-  const sysText = String(systemPrompt || '');
-  const repoText = String(repoContext || '');
-  const staticCombined = `${sysText}\n${repoText}`;
-
-  const isoHits = staticCombined.match(ISO_TS_RE) || [];
-  if (isoHits.length > 0) {
-    findings.push({
-      code: 'ISO_TIMESTAMP',
-      severity: 'high',
-      count: isoHits.length,
-      message: 'Найдены динамические ISO-даты/время в статическом префиксе — они обнуляют попадания в KV-кэш.',
-    });
-    score -= Math.min(35, isoHits.length * 15);
-  }
-
-  const uuidHits = staticCombined.match(UUID_RE) || [];
-  if (uuidHits.length > 0) {
-    findings.push({
-      code: 'UUID_SESSION_ID',
-      severity: 'high',
-      count: uuidHits.length,
-      message: 'Найдены UUID/ID сессии внутри системного префикса — вынесите их в динамический хвост.',
-    });
-    score -= Math.min(30, uuidHits.length * 15);
-  }
-
-  if (VOLATILE_RE.test(staticCombined)) {
-    findings.push({
-      code: 'VOLATILE_DATETIME',
-      severity: 'medium',
-      count: 1,
-      message: 'Обнаружены волатильные маркеры времени/PID в статической части промпта.',
-    });
-    score -= 15;
-  }
-
-  const toolNames = (Array.isArray(tools) ? tools : [])
-    .map((t) => String(t?.name || t?.function?.name || '').trim())
-    .filter(Boolean);
-  const sortedNames = [...toolNames].sort((a, b) => a.localeCompare(b));
-  const unsorted = toolNames.some((name, idx) => name !== sortedNames[idx]);
-  if (unsorted) {
-    findings.push({
-      code: 'UNSORTED_TOOLS',
-      severity: 'high',
-      count: toolNames.length,
-      message: 'Список tools[] не отсортирован по алфавиту — любая перестановка ломает префикс кэша.',
-    });
-    score -= 20;
-  }
-
-  const serializedTools = toolNames.length > 0 ? canonicalizeJson(tools) : '';
-  const staticTokens = estimateTokens(`${serializedTools}\n${sysText}\n${repoText}`);
-  if (staticTokens > 0 && staticTokens < 1024) {
-    findings.push({
-      code: 'EMPTY_PREFIX_BELOW_THRESHOLD',
-      severity: 'info',
-      count: staticTokens,
-      message: `Статический префикс ${staticTokens} ток. меньше порога 1024 ток. для OpenAI/Claude KV-кэша (DeepSeek/WorkBuddy кэшируют от ~64).`,
-    });
-  }
-
-  const cleanScore = Math.max(0, Math.min(100, score));
-  return {
-    stable: findings.every((f) => f.severity !== 'high'),
-    score: cleanScore,
-    findings,
-    staticTokens,
-  };
-}
-
-/**
- * Emits provider-native prompt caching directives and TTL break-even ROI guidance.
- */
-export function buildProviderCacheEnvelope({
-  providerId = 'codex',
-  modelId = 'default',
-  promptCacheKey = '',
-  staticTokens = 0,
-  expectedTurns = 4,
-  hitlPauseMinutes = 0,
-} = {}) {
-  const pid = String(providerId || '').toLowerCase();
-  if (pid === 'claude' || pid === 'anthropic') {
-    const ttl = Number(hitlPauseMinutes) >= 5 ? '1h' : '5m';
-    return {
-      providerId: pid,
-      mode: 'explicit_breakpoints',
-      minTokens: 1024,
-      expectedDiscountPercent: 90,
-      eligible: staticTokens >= 1024,
-      directives: {
-        ttl,
-        maxBreakpoints: 4,
-        breakpoints: ['tools', 'system', 'repo_context', 'rolling_history'],
-        cache_control: { type: 'ephemeral', ttl },
-        excludeDynamicSystemPromptSections: true,
-        systemPromptSnapshot: 'on',
-      },
-      recommendation: staticTokens < 1024
-        ? 'Собранный префикс <1024 токенов; объедините системные правила и схему инструментов в 1-й блок (--exclude-dynamic-system-prompt-sections).'
-        : `4-точечный cache_control (TTL ${ttl}, ${expectedTurns} ходов) + --exclude-dynamic-system-prompt-sections — скидка 90% на cache read.`,
-    };
-  }
-  if (pid === 'codex' || pid === 'openai') {
-    return {
-      providerId: pid,
-      mode: 'implicit_sticky_key',
-      minTokens: 1024,
-      blockStepTokens: 128,
-      expectedDiscountPercent: 90,
-      eligible: staticTokens >= 1024,
-      directives: {
-        prompt_cache_key: promptCacheKey || `${pid}:${modelId}`,
-        prompt_cache_retention: '24h',
-      },
-      recommendation: 'Передавайте стабильный prompt_cache_key + retention=24h; выравнивайте статический префикс >=1024 токенов.',
-    };
-  }
-  if (pid === 'antigravity' || pid === 'gemini' || pid === 'gemini-cli') {
-    const explicitRec = staticTokens >= 32768;
-    return {
-      providerId: pid,
-      mode: explicitRec ? 'explicit_cached_content' : 'implicit_prefix',
-      minTokens: 2048,
-      expectedDiscountPercent: 75,
-      eligible: staticTokens >= 2048,
-      explicitCachedContentRecommended: explicitRec,
-      directives: explicitRec ? { api: 'CachedContent', minTtlSec: 3600 } : { implicitPrefix: true },
-      recommendation: explicitRec
-        ? 'Контекст >=32K токенов — выгодно создать явный Gemini CachedContent с TTL 1ч.'
-        : 'Держите статические инструкции и файлы репо первыми (>=2048 токенов) для авто-кэширования Gemini.',
-    };
-  }
-  if (pid === 'xiaomi-mimo' || pid === 'xiaomi' || pid === 'mimo') {
-    return {
-      providerId: pid,
-      mode: 'auto_prefix_kv_99',
-      minTokens: 64,
-      expectedDiscountPercent: 98,
-      eligible: staticTokens >= 64,
-      directives: {
-        stickyPrefixKey: promptCacheKey || `${pid}:${modelId}`,
-        zeroWriteSurcharge: true,
-        contextWindow: 1048576,
-      },
-      recommendation: 'Xiaomi MiMo KV-кэш: скидка 98–99.2% на cache read ($0.0028–$0.0036/1M, 0% за запись, окно 1M).',
-    };
-  }
-  if (pid === 'qoder') {
-    const ttl = Number(hitlPauseMinutes) >= 5 ? '1h' : '5m';
-    return {
-      providerId: pid,
-      mode: 'auto_ephemeral_kv',
-      minTokens: 1024,
-      expectedDiscountPercent: 90,
-      eligible: staticTokens >= 1024,
-      directives: {
-        ttl,
-        stickyPrefixKey: promptCacheKey || `qoder:${modelId}`,
-      },
-      recommendation: `Qoder Ephemeral KV (${ttl}): стабильный префикс tools[]/repo кэшируется со скидкой 90%.`,
-    };
-  }
-  if (pid === 'github-copilot' || pid === 'copilot') {
-    return {
-      providerId: pid,
-      mode: 'copilot_ephemeral_kv',
-      minTokens: 1024,
-      expectedDiscountPercent: 90,
-      eligible: staticTokens >= 1024,
-      directives: {
-        copilot_cache_control: { type: 'ephemeral' },
-        stickyPrefixKey: promptCacheKey || `github-copilot:${modelId}`,
-        cacheTtlSeconds: 1800,
-        zeroCacheWriteSurcharge: true,
-      },
-      recommendation: 'GitHub Copilot Ephemeral KV (TTL 30 мин): стабильный префикс tools[]/repo даёт ~90–99% cache hit (0% за запись на /responses).',
-    };
-  }
-  if (pid === 'zcode' || pid === 'zai' || pid === 'glm') {
-    return {
-      providerId: pid,
-      mode: 'zcode_anthropic_kv_98',
-      minTokens: 1024,
-      expectedDiscountPercent: 90,
-      eligible: staticTokens >= 1024,
-      directives: {
-        wireApi: 'anthropic-messages',
-        stickyPrefixKey: promptCacheKey || `zcode:${modelId}`,
-        zeroCacheWriteSurcharge: true,
-        contextWindow: 1000000,
-      },
-      recommendation: 'ZCode / Z.AI GLM KV-кэш (окно 1M): стабильный префикс даёт ~98% cache hit при 0% наценки за запись.',
-    };
-  }
-  if (pid === 'kiro' || pid === 'aws-kiro') {
-    return {
-      providerId: pid,
-      mode: 'kiro_bedrock_ephemeral_kv',
-      minTokens: 1024,
-      expectedDiscountPercent: 90,
-      eligible: staticTokens >= 1024,
-      directives: {
-        ttl: '5m',
-        bedrockCachePoints: ['steering', 'tools', 'system', 'history'],
-        stickyPrefixKey: promptCacheKey || `kiro:${modelId}`,
-      },
-      recommendation: 'Kiro / AWS Bedrock KV-кэш: стабильные steering-файлы (.kiro/steering) + tools[] дают до 90% скидки на cache read.',
-    };
-  }
-  if (pid === 'minimax-code' || pid === 'minimax' || pid === 'mcode') {
-    return {
-      providerId: pid,
-      mode: 'minimax_anthropic_kv_96',
-      minTokens: 1024,
-      expectedDiscountPercent: 90,
-      eligible: staticTokens >= 1024,
-      directives: {
-        wireApi: 'anthropic-messages',
-        ptcEnabled: true,
-        stickyPrefixKey: promptCacheKey || `minimax-code:${modelId}`,
-        zeroCacheWriteSurcharge: true,
-        contextWindow: 512000,
-        maxContextWindow: 1000000,
-      },
-      recommendation: 'MiniMax Code Anthropic KV-кэш (до ~95% cache read hit, PTC run_code, окно 512K–1M): держите AGENTS.md и tools[] неизменными.',
-    };
-  }
-  if (pid === 'kimi' || pid === 'moonshot' || pid === 'kimi-code') {
-    return {
-      providerId: pid,
-      mode: 'moonshot_auto_prefix_kv',
-      minTokens: 1024,
-      expectedDiscountPercent: 75,
-      eligible: staticTokens >= 1024,
-      directives: {
-        contextWindow: 1048576,
-        stickyPrefixKey: promptCacheKey || `kimi:${modelId}`,
-        zeroCacheWriteSurcharge: true,
-        dynamicallyLoadedTools: true,
-      },
-      recommendation: 'Kimi / Moonshot автоматический prefix KV-кэш (окно 1M, dynamically_loaded_tools, 0% за запись) — сохраняйте стабильный системный префикс.',
-    };
-  }
-  if (pid === 'grok-bot' || pid === 'grok' || pid === 'xai') {
-    return {
-      providerId: pid,
-      mode: 'xai_responses_auto_kv',
-      minTokens: 1024,
-      expectedDiscountPercent: 75,
-      eligible: staticTokens >= 1024,
-      directives: {
-        apiBackend: 'responses',
-        stickyPrefixKey: promptCacheKey || `grok-bot:${modelId}`,
-        zeroCacheWriteSurcharge: true,
-        contextWindow: 256000,
-        maxContextWindow: 500000,
-      },
-      recommendation: 'xAI Grok Responses KV-кэш (~90% cache hit, 0% за запись, окно 256K–500K): сохраняйте неизменный префикс rules/tools[].',
-    };
-  }
-  if (pid === 'deepseek-harness' || pid === 'deepseek' || pid === 'dsh') {
-    return {
-      providerId: pid,
-      mode: 'deepseek_disk_kv_90',
-      minTokens: 1024,
-      expectedDiscountPercent: 90,
-      eligible: staticTokens >= 1024,
-      directives: {
-        contextWindow: 1048576,
-        maxOutputTokens: 256000,
-        stickyPrefixKey: promptCacheKey || `deepseek-harness:${modelId}`,
-        zeroCacheWriteSurcharge: true,
-        systemPromptUpdate: 'in-history',
-        toolUpdate: 'addition-only',
-      },
-      recommendation: 'DeepSeek V4.1 Disk KV-кэш (90% скидка на cache read, 0% за запись, окно 1M / 256K out): держите systemPromptUpdate=in-history и toolUpdate=addition-only.',
-    };
-  }
-  if (pid === 'cursor' || pid === 'cursor-agent') {
-    return {
-      providerId: pid,
-      mode: 'cursor_composer_warm_kv',
-      minTokens: 1024,
-      expectedDiscountPercent: 90,
-      eligible: staticTokens >= 1024,
-      directives: {
-        composerWarmCacheDelayMs: 60000,
-        cmdkWarmCacheDelayMs: 60000,
-        cacheChatPrompts: true,
-        contextWindow: 200000,
-        maxContextWindow: 1000000,
-        rulesDir: '.cursor/rules',
-      },
-      recommendation: 'Cursor Composer Warm KV-кэш (warmDelay=60s, окно 200K–1M Max Mode, 48 моделей): храните постоянный контекст в .cursor/rules/*.mdc и AGENTS.md.',
-    };
-  }
-  return {
-    providerId: pid || 'generic',
-    mode: 'auto_disk_kv',
-    minTokens: 64,
-    expectedDiscountPercent: 90,
-    eligible: staticTokens >= 64,
-    directives: {
-      stickyPrefixKey: promptCacheKey || `${pid}:${modelId}`,
-      zeroWriteSurcharge: true,
-    },
-    recommendation: 'Дисковый автоматический KV-кэш (от 64 токенов, 0% наценки за запись) — держите tools[] и system неизменными.',
-  };
-}
-
-function stripVolatileMarkers(text, source = 'text', extractedMarkers = []) {
-  return String(text || '')
-    .replace(ISO_TS_RE, (match) => {
-      extractedMarkers.push({ source, kind: 'iso_timestamp', token: '<TIME_MOVED_TO_TAIL>', value: match });
-      return '<TIME_MOVED_TO_TAIL>';
-    })
-    .replace(UUID_RE, (match) => {
-      extractedMarkers.push({ source, kind: 'uuid', token: '<ID_MOVED_TO_TAIL>', value: match });
-      return '<ID_MOVED_TO_TAIL>';
-    });
-}
-
-function parseExplicitTokens(tokens) {
-  if (tokens === null || tokens === undefined || typeof tokens === 'boolean') return null;
-  if (typeof tokens === 'string' && tokens.trim() === '') return null;
-  const n = Number(tokens);
-  if (!Number.isFinite(n) || n < 0) return null;
-  return Math.round(n);
-}
-
-/**
- * Compiles a deterministic byte-stable prefix + sorted tools[] + provider cache envelope.
- * Rejects fuzzy semantic caching for codegen (fail-closed).
- */
-export function compileStablePrefix({
-  projectId = 'default',
-  specEpoch = 1,
-  modelId = 'default',
-  providerId = 'codex',
-  systemPrompt = '',
-  tools = [],
-  repoContext = '',
-  dynamicContext = '',
-  expectedTurns = 4,
-  hitlPauseMinutes = 0,
-  autoStabilize = false,
-  fuzzySemanticCacheRequested = false,
-} = {}) {
-  if (fuzzySemanticCacheRequested === true) {
-    const err = new Error('Fuzzy semantic cache is forbidden for code generation.');
-    err.code = 'ERR_FUZZY_CACHE_FORBIDDEN_FOR_CODEGEN';
-    throw err;
-  }
-
-  const sortedTools = (Array.isArray(tools) ? tools : [])
-    .slice()
-    .sort((a, b) => String(a?.name || a?.function?.name || '').localeCompare(String(b?.name || b?.function?.name || '')));
-  const extractedMarkers = [];
-  const cleanSystem = autoStabilize ? stripVolatileMarkers(systemPrompt, 'systemPrompt', extractedMarkers) : String(systemPrompt || '');
-  const cleanRepo = autoStabilize ? stripVolatileMarkers(repoContext, 'repoContext', extractedMarkers) : String(repoContext || '');
-  const lint = lintPromptPrefix({ systemPrompt: cleanSystem, tools: sortedTools, repoContext: cleanRepo });
-
-  const staticPayload = `${canonicalizeJson(sortedTools)}\n\n${cleanSystem}\n\n${cleanRepo}`;
-  const prefixHash = sha256Hex(staticPayload);
-  const promptCacheKey = `${projectId}:e${specEpoch}:${modelId}:${prefixHash.slice(0, 12)}`;
-  const tailParts = [];
-  if (dynamicContext) {
-    tailParts.push(String(dynamicContext));
-  }
-  if (extractedMarkers.length > 0) {
-    tailParts.push(`[VOLATILE_TAIL]\n${extractedMarkers.map((m) => `${m.source}.${m.kind}=${m.value}`).join('\n')}`);
-  }
-  const dynamicTail = tailParts.join('\n\n');
-  const staticTokens = estimateTokens(staticPayload);
-  const dynamicTokens = estimateTokens(dynamicTail);
-  const envelope = buildProviderCacheEnvelope({
-    providerId,
-    modelId,
-    promptCacheKey,
-    staticTokens,
-    expectedTurns,
-    hitlPauseMinutes,
-  });
-
-  return {
-    prefixHash,
-    promptCacheKey,
-    sortedTools,
-    lint,
-    envelope,
-    staticTokens,
-    dynamicTokens,
-    dynamicTail,
-    extractedMarkers,
-  };
-}
-
-/**
- * Deterministic CLI & tool output compressor (inspired by rtk / chop / headroom).
- * Collapses passing test noise and duplicate compiler errors while preserving 100% of failures/traces.
- */
-export function compressToolOutput(rawText, { mode = 'auto' } = {}) {
-  const input = String(rawText ?? '');
-  const withoutAnsi = input
-    .replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')
-    .replace(/\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g, '');
-  const rawLines = withoutAnsi.split(/\r?\n/).map((line) => (line.includes('\r') ? line.split('\r').pop() : line));
-
-  let resolvedMode = mode;
-  if (resolvedMode === 'auto') {
-    const sample = rawLines.slice(0, 80).join('\n');
-    if (/(?:✔|✓|\bPASS:|\bFAIL:|npm notice run .*test|ℹ tests \d+|pytest|jest|vitest)/i.test(sample)) {
-      resolvedMode = 'test';
-    } else if (/(?:error TS\d+|SyntaxError|ReferenceError|warning TS\d+|\berror\[E\d+\]|npm notice run .*build)/i.test(sample)) {
-      resolvedMode = 'build';
-    } else if (/^(?:diff --git|commit [0-9a-f]{7,40}|@@ -\d+)/m.test(sample)) {
-      resolvedMode = 'git';
-    } else {
-      resolvedMode = 'generic';
-    }
-  }
-
-  const out = [];
-  if (resolvedMode === 'test') {
-    let passCount = 0;
-    let emptyRun = 0;
-    const passLineRe = /^\s*(?:✔|✓|ok \d+|PASS:)/i;
-    const flushPass = () => {
-      if (passCount > 0) {
-        out.push(`[... ${passCount} passing checks collapsed ...]`);
-        passCount = 0;
-      }
-    };
-    for (const line of rawLines) {
-      const trimmed = line.trim();
-      if (!trimmed) {
-        if (passCount === 0 && emptyRun === 0 && out.length > 0) out.push('');
-        emptyRun += 1;
-        continue;
-      }
-      emptyRun = 0;
-      if (passLineRe.test(line) && !/(?:fail|error|exception|assert)/i.test(line)) {
-        passCount += 1;
-        continue;
-      }
-      flushPass();
-      out.push(line);
-    }
-    flushPass();
-  } else if (resolvedMode === 'build') {
-    const counts = new Map();
-    for (const line of rawLines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      if (/^(?:added|removed|changed|audited) \d+ packages|^\d+%|\.\.\.$/.test(trimmed)) continue;
-      const key = line.replace(/\(\d+(?:,\d+)?\)/g, '(*)');
-      if (counts.has(key)) {
-        counts.get(key).count += 1;
-      } else {
-        counts.set(key, { sample: line, count: 1 });
-      }
-    }
-    for (const entry of counts.values()) {
-      out.push(entry.count > 1 ? `${entry.sample} (×${entry.count})` : entry.sample);
-    }
-  } else {
-    let blankRun = 0;
-    let prev = null;
-    let dupCount = 0;
-    const flushDup = () => {
-      if (dupCount > 0 && prev !== null) {
-        out.push(`[... repeated ×${dupCount} ...]`);
-        dupCount = 0;
-      }
-    };
-    for (const line of rawLines) {
-      if (!line.trim()) {
-        flushDup();
-        if (blankRun === 0 && out.length > 0) out.push('');
-        blankRun += 1;
-        prev = null;
-        continue;
-      }
-      blankRun = 0;
-      if (line === prev) {
-        dupCount += 1;
-        continue;
-      }
-      flushDup();
-      out.push(line);
-      prev = line;
-    }
-    flushDup();
-  }
-
-  const text = out.join('\n').trim();
-  const rawTokens = estimateTokens(input);
-  const compressedTokens = estimateTokens(text);
-  const tokensSaved = Math.max(0, rawTokens - compressedTokens);
-  const savingsPercent = rawTokens > 0 ? Math.round((tokensSaved / rawTokens) * 1000) / 10 : 0;
-
-  return {
-    text,
-    mode: resolvedMode,
-    rawChars: input.length,
-    compressedChars: text.length,
-    rawTokens,
-    compressedTokens,
-    tokensSaved,
-    savingsPercent,
-  };
 }
 
 function emptyStats() {
@@ -903,7 +507,7 @@ export async function readCacheEngineStats(store) {
   const dataDir = store.roots.dataDir;
   const dbPath = path.join(path.resolve(String(dataDir)), CAS_DB_FILENAME);
   if (fs.existsSync(dbPath)) {
-    const out = withCasDb(dataDir, (db) => {
+    const out = await withCasDb(dataDir, (db) => {
       const hasStats = db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'cas_stats'").get();
       const hasEntries = db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'cas_entries'").get();
       if (!hasStats || !hasEntries) return null;
@@ -1016,16 +620,26 @@ export async function recordLocalCacheSaving(store, opts = {}) {
 }
 
 /**
- * Deterministic SHA-256 Content-Addressed Cache backed by indexed node:sqlite with LRU eviction and TTL expiry.
+ * Deterministic SHA-256 Content-Addressed Cache backed by indexed node:sqlite
+ * with non-blocking async busy retry, idle-TTL pooling, LRU eviction, and TTL expiry.
  */
 export class LocalCasCache {
-  constructor({ store = null, maxEntries = DEFAULT_CAS_MAX_ENTRIES, ttlMs = DEFAULT_CAS_TTL_MS, mode = 'READ_WRITE', keepOpen = false } = {}) {
+  constructor({
+    store = null,
+    maxEntries = DEFAULT_CAS_MAX_ENTRIES,
+    ttlMs = DEFAULT_CAS_TTL_MS,
+    mode = 'READ_WRITE',
+    keepOpen = false,
+    idleCloseMs = undefined,
+  } = {}) {
     this.store = store;
     this.maxEntries = maxEntries;
     this.ttlMs = ttlMs;
     this.keepOpen = Boolean(keepOpen);
+    this.idleCloseMs = idleCloseMs;
     this._db = null;
     this._dbPath = '';
+    this._initPromise = null;
     this._shadowEntries = new Map();
     this._memEntries = new Map();
     this.mode = 'OFF';
@@ -1033,42 +647,54 @@ export class LocalCasCache {
   }
 
   close() {
+    const dataDir = this.store?.roots?.dataDir;
     if (this._db) {
       try { this._db.close(); } catch { /* ignore */ }
       this._db = null;
       this._dbPath = '';
     }
+    if (dataDir) {
+      closeCasDbPool(dataDir);
+    }
   }
 
-  _withDb(fn) {
+  async _withDb(fn, { createIfMissing = true } = {}) {
     const dataDir = this.store?.roots?.dataDir;
     if (!this.keepOpen) {
-      return withCasDb(dataDir, fn);
+      return withCasDb(dataDir, fn, { createIfMissing, idleCloseMs: this.idleCloseMs });
     }
     const resolvedDir = path.resolve(String(dataDir));
     const dbPath = path.join(resolvedDir, CAS_DB_FILENAME);
+    if (!createIfMissing && (!this._db || this._dbPath !== dbPath)) {
+      return withCasDb(dataDir, fn, { createIfMissing: false, idleCloseMs: this.idleCloseMs });
+    }
     if (!this._db || this._dbPath !== dbPath) {
-      this.close();
-      fs.mkdirSync(resolvedDir, { recursive: true });
-      const db = new DatabaseSync(dbPath);
-      db.exec(`PRAGMA busy_timeout = ${CAS_BUSY_STEP_TIMEOUT_MS};`);
-      db.exec('PRAGMA synchronous = NORMAL;');
-      if (!initializedCasDbs.has(dbPath) || !db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'cas_meta'").get()) {
-        runWithBusyRetry(() => {
-          db.exec('PRAGMA journal_mode = WAL;');
-          db.exec('BEGIN IMMEDIATE;');
+      if (!this._initPromise) {
+        this._initPromise = (async () => {
+          if (this._db) {
+            try { this._db.close(); } catch { /* ignore */ }
+            this._db = null;
+            this._dbPath = '';
+          }
+          fs.mkdirSync(resolvedDir, { recursive: true });
+          const db = new DatabaseSync(dbPath);
           try {
-            initCasSchemaAndMigrate(db, resolvedDir);
-            db.exec('COMMIT;');
+            await runWithBusyRetryAsync(() => {
+              db.exec(`PRAGMA busy_timeout = ${CAS_BUSY_STEP_TIMEOUT_MS};`);
+              db.exec('PRAGMA synchronous = NORMAL;');
+            });
+            await ensureCasInitialized(db, resolvedDir, dbPath);
           } catch (err) {
-            try { db.exec('ROLLBACK;'); } catch { /* ignore */ }
+            try { db.close(); } catch { /* ignore */ }
             throw err;
           }
+          this._db = db;
+          this._dbPath = dbPath;
+        })().finally(() => {
+          this._initPromise = null;
         });
-        initializedCasDbs.add(dbPath);
       }
-      this._db = db;
-      this._dbPath = dbPath;
+      await this._initPromise;
     }
     return fn(this._db, this._dbPath);
   }
@@ -1135,20 +761,31 @@ export class LocalCasCache {
       : null;
 
     const hasStore = Boolean(this.store?.roots?.dataDir);
+    const isReadOnly = this.mode === 'READ_ONLY';
     const out = hasStore
-      ? this._withDb((db) => {
+      ? await this._withDb(async (db) => {
+          if (isReadOnly) {
+            const hasTable = db.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'cas_entries'").get();
+            if (!hasTable) return { hit: false, value: null, tokensSaved: 0, miss: true, statsRecorded: true };
+          }
           const selectRow = () => (normProvider
             ? db.prepare('SELECT * FROM cas_entries WHERE provider_id = ? AND key = ? AND expires_at_ms > ?').get(normProvider, key, nowMs)
             : db.prepare('SELECT * FROM cas_entries WHERE key = ? AND expires_at_ms > ? ORDER BY last_hit_at_ms DESC LIMIT 1').get(key, nowMs));
 
-          let row;
-          if (this.mode !== 'READ_ONLY') {
-            row = withImmediateCasTx(db, () => {
-              const found = selectRow();
-              if (!found) {
+          // Always perform plain WAL read first — zero BEGIN IMMEDIATE on cache lookups.
+          const found = await runWithBusyRetryAsync(selectRow);
+          let row = found || null;
+          let statsRecorded = isReadOnly;
+
+          if (!found) {
+            if (!isReadOnly) {
+              await withImmediateCasTx(db, () => {
                 recordStatInTx(db, { providerId, kind: 'cas_miss' });
-                return null;
-              }
+              });
+              statsRecorded = true;
+            }
+          } else if (!isReadOnly) {
+            row = await withImmediateCasTx(db, () => {
               const updated = db.prepare(`
                 UPDATE cas_entries
                 SET hits = hits + 1, last_hit_at_ms = ?
@@ -1170,15 +807,11 @@ export class LocalCasCache {
               }
               return updated;
             });
-          } else {
-            row = runWithBusyRetry(selectRow);
-            if (!row) {
-              withImmediateCasTx(db, () => { recordStatInTx(db, { providerId, kind: 'cas_miss' }); });
-            }
+            if (!row) statsRecorded = true;
           }
 
           if (!row) {
-            return { hit: false, value: null, tokensSaved: 0, miss: true, statsRecorded: true };
+            return { hit: false, value: null, tokensSaved: 0, miss: true, statsRecorded };
           }
           let parsedValue = null;
           try {
@@ -1205,11 +838,11 @@ export class LocalCasCache {
               expiresAtMs: Number(row.expires_at_ms) || nowMs,
             },
           };
-        })
+        }, { createIfMissing: !isReadOnly })
       : this._getInMemory(key, normProvider, nowMs);
 
-    if (out.miss) {
-      if (hasStore && !out.statsRecorded) {
+    if (!out || out.miss) {
+      if (hasStore && out && !out.statsRecorded && !isReadOnly) {
         await recordLocalCacheSaving(this.store, { providerId, kind: 'cas_miss' });
       }
       return { hit: false, value: null, tokensSaved: 0 };
@@ -1220,7 +853,7 @@ export class LocalCasCache {
     const hitProvider = out.entry.providerId && out.entry.providerId !== 'global' ? out.entry.providerId : providerId;
     const rate = await resolveInputRate?.(hitProvider);
     const usdSaved = (out.tokensSaved * Math.max(0, Number(rate?.inputPer1M ?? usdPer1MTokens) || 0)) / 1_000_000;
-    if (hasStore) {
+    if (hasStore && this.mode !== 'READ_ONLY') {
       await recordLocalCacheSaving(this.store, {
         providerId: hitProvider,
         kind: 'cas_hit',
@@ -1242,9 +875,7 @@ export class LocalCasCache {
       return { ok: false, skipped: 'CAS_ENTRY_TOO_LARGE', key, tokens: 0 };
     }
     const explicitTokens = parseExplicitTokens(tokens);
-    const tokCount = explicitTokens !== null
-      ? explicitTokens
-      : estimateTokens(serialized);
+    const tokCount = explicitTokens !== null ? explicitTokens : estimateTokens(serialized);
 
     if (this.mode === 'SHADOW') {
       const scopedKey = `${normProvider}::${key}`;
@@ -1297,7 +928,7 @@ export class LocalCasCache {
       let entriesCount = Number(countRow?.cnt || 0);
       if (entriesCount > this.maxEntries) {
         const overflow = entriesCount - this.maxEntries;
-        db.prepare(`
+        const delRes = db.prepare(`
           DELETE FROM cas_entries
           WHERE (provider_id, key) IN (
             SELECT provider_id, key FROM cas_entries
@@ -1305,13 +936,16 @@ export class LocalCasCache {
             LIMIT ?
           )
         `).run(overflow);
-        entriesCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM cas_entries').get()?.cnt || 0);
+        entriesCount = Math.max(0, entriesCount - Number(delRes?.changes || 0));
       }
       return { ok: true, key, tokens: tokCount, entriesCount };
     }));
   }
 
   async prune(nowMs = Date.now()) {
+    if (this.mode === 'READ_ONLY') {
+      return { ok: false, skipped: 'CACHE_MODE_READ_ONLY', entriesCount: 0 };
+    }
     if (!this.store?.roots?.dataDir) {
       for (const [k, e] of this._memEntries.entries()) {
         if (e.expiresAtMs && Number(e.expiresAtMs) <= nowMs) this._memEntries.delete(k);
@@ -1326,12 +960,16 @@ export class LocalCasCache {
   }
 
   async clear() {
+    if (this.mode === 'READ_ONLY') {
+      return { ok: false, skipped: 'CACHE_MODE_READ_ONLY' };
+    }
     this._memEntries.clear();
     if (!this.store?.roots?.dataDir) return { ok: true };
     const dataDir = this.store.roots.dataDir;
-    this._withDb((db) => withImmediateCasTx(db, () => {
+    await this._withDb((db) => withImmediateCasTx(db, () => {
       db.exec('DELETE FROM cas_entries; DELETE FROM cas_stats;');
     }));
+    closeCasDbPool(dataDir);
     for (const legacyName of [LEGACY_CAS_FILENAME, LEGACY_STATS_FILENAME]) {
       try {
         await fs.promises.unlink(path.join(dataDir, legacyName));

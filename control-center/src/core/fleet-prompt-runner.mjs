@@ -18,6 +18,7 @@ import {
   evaluateProviderUsageReceiptGate,
   validateTaskCapsule,
 } from './continuity-contracts.mjs';
+import { evaluateBudgetGate } from './finops-governance.mjs';
 
 const MAX_REPLY_CHARS = 12000;
 const MAX_KB_CATALOG_BYTES = 25 * 1024 * 1024;
@@ -273,6 +274,182 @@ export function extractFleetReplyText(rawOutput) {
   return { text: safeText, tokensUsed, costUsd, softError, softErrorCode };
 }
 
+function normalizeBlockedBudgetGate(rawGate, source = 'explicit_gate') {
+  return {
+    allowed: false,
+    tier: String(rawGate?.tier || 'INVALID_GATE'),
+    gate: String(rawGate?.gate || 'BLOCK_100'),
+    utilizationPct: rawGate?.utilizationPct ?? null,
+    remainingUsd: rawGate?.remainingUsd ?? 0,
+    budgetLimitUsd: rawGate?.budgetLimitUsd ?? null,
+    spentUsd: rawGate?.spentUsd ?? null,
+    projectedTotalUsd: rawGate?.projectedTotalUsd ?? null,
+    source,
+  };
+}
+
+function isStrictNonNegNumber(val) {
+  return typeof val === 'number' && Number.isFinite(val) && val >= 0;
+}
+
+function extractVerifiedLiveMonthlySpend(summaryData) {
+  if (!summaryData || typeof summaryData !== 'object') return null;
+  const month = summaryData.totals?.month;
+  const spend = month?.estimatedApiCostUsd;
+  if (!isStrictNonNegNumber(spend)) return null;
+  const hasProviderTelemetry = Boolean(
+    summaryData.byProvider
+    && typeof summaryData.byProvider === 'object'
+    && Object.values(summaryData.byProvider).some((p) => p?.telemetryAvailable === true),
+  );
+  const hasEvidence = summaryData.telemetryReady === true
+    || hasProviderTelemetry
+    || (isStrictNonNegNumber(month?.sessions) && month.sessions > 0)
+    || (isStrictNonNegNumber(summaryData.totals?.allTime?.sessions) && summaryData.totals.allTime.sessions > 0)
+    || (isStrictNonNegNumber(month?.totalTokens) && month.totalTokens > 0)
+    || spend > 0;
+  return hasEvidence ? spend : null;
+}
+
+const budgetScopeLocks = new Map();
+const inFlightBudgetReservations = new Map();
+
+function resolveBudgetScopeKey(store, ctx) {
+  return String(store?.roots?.dataDir || ctx?.roots?.dataDir || ctx?.store?.roots?.dataDir || '__default__');
+}
+
+function withBudgetScopeLock(scopeKey, fn) {
+  const prev = budgetScopeLocks.get(scopeKey) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.then(() => undefined, () => undefined).finally(() => {
+    if (budgetScopeLocks.get(scopeKey) === tail) budgetScopeLocks.delete(scopeKey);
+  });
+  budgetScopeLocks.set(scopeKey, tail);
+  return next;
+}
+
+/**
+ * Mandatory fail-closed FinOps budget gate resolver for all fleet CLI executions (IMP-0341 / DF-F03).
+ * Explicit `budgetGate` objects are tighten-only: `{ allowed: false }` blocks immediately,
+ * while `{ allowed: true }` never bypasses configured monthly budget policy.
+ */
+export async function resolveFleetBudgetGate({
+  budgetGate,
+  store = null,
+  ctx = null,
+  budgetLimitUsd = undefined,
+  spentUsd = undefined,
+  projectedAddUsd = 0,
+  reservedUsd = 0,
+} = {}) {
+  if (budgetGate !== undefined) {
+    if (!budgetGate || typeof budgetGate !== 'object' || budgetGate.allowed !== true) {
+      return normalizeBlockedBudgetGate(budgetGate, 'explicit_gate');
+    }
+  }
+
+  let controlConfig = ctx?.controlConfig;
+  const effectiveStore = store || ctx?.store || null;
+  if (!controlConfig || typeof controlConfig !== 'object') {
+    if (typeof effectiveStore?.readControlConfig === 'function') {
+      try {
+        controlConfig = await effectiveStore.readControlConfig();
+      } catch {
+        return {
+          ...evaluateBudgetGate({ spentUsd: NaN, projectedAddUsd: 0, budgetLimitUsd: 0 }),
+          source: 'config_read_error',
+        };
+      }
+    } else {
+      controlConfig = effectiveStore?.getConfig?.() || {};
+    }
+  }
+
+  const configuredRaw = controlConfig?.finopsBudget?.monthlyLimitUsd;
+  const hasConfigured = configuredRaw !== undefined && configuredRaw !== null && configuredRaw !== '';
+  const hasOverride = budgetLimitUsd !== undefined && budgetLimitUsd !== null && budgetLimitUsd !== '';
+  if ((hasConfigured && !isStrictNonNegNumber(configuredRaw)) || (hasOverride && !isStrictNonNegNumber(budgetLimitUsd))) {
+    return {
+      ...evaluateBudgetGate({ spentUsd: NaN, projectedAddUsd: 0, budgetLimitUsd: 0 }),
+      source: 'invalid_limit',
+    };
+  }
+  let effectiveLimit = null;
+  if (hasConfigured && hasOverride) {
+    effectiveLimit = Math.min(configuredRaw, budgetLimitUsd);
+  } else if (hasConfigured) {
+    effectiveLimit = configuredRaw;
+  } else if (hasOverride) {
+    effectiveLimit = budgetLimitUsd;
+  }
+
+  const validProjected = isStrictNonNegNumber(projectedAddUsd) ? projectedAddUsd : NaN;
+  const validReserved = isStrictNonNegNumber(reservedUsd) ? reservedUsd : 0;
+  const totalProjected = Number.isFinite(validProjected) ? validProjected + validReserved : NaN;
+
+  if (effectiveLimit === null) {
+    if (!Number.isFinite(validProjected)) {
+      return {
+        ...evaluateBudgetGate({ spentUsd: 0, projectedAddUsd: NaN, budgetLimitUsd: 0 }),
+        source: 'invalid_projected_cost',
+      };
+    }
+    const unbounded = {
+      ...evaluateBudgetGate({ spentUsd: 0, projectedAddUsd: totalProjected, budgetLimitUsd: null }),
+      source: 'unbounded',
+    };
+    return budgetGate !== undefined ? { ...budgetGate, source: budgetGate.source || 'explicit_gate' } : unbounded;
+  }
+
+  let liveSpent = extractVerifiedLiveMonthlySpend(ctx?.finopsSummary);
+  if (liveSpent === null && ctx?.budgetSpentUsd !== undefined) {
+    liveSpent = isStrictNonNegNumber(ctx.budgetSpentUsd) ? ctx.budgetSpentUsd : null;
+  }
+  if (liveSpent === null && typeof ctx?.getMonthlySpentUsd === 'function') {
+    try {
+      const val = await ctx.getMonthlySpentUsd();
+      liveSpent = isStrictNonNegNumber(val) ? val : null;
+    } catch {
+      liveSpent = null;
+    }
+  }
+  if (liveSpent === null) {
+    const usageMod = ctx?.registry?.modulesById?.get?.('usage-economics')
+      || ctx?.registry?.getModule?.('usage-economics');
+    if (usageMod && typeof usageMod.getSummary === 'function') {
+      try {
+        const summary = await usageMod.getSummary(ctx);
+        liveSpent = extractVerifiedLiveMonthlySpend(summary?.data);
+      } catch {
+        liveSpent = null;
+      }
+    }
+  }
+
+  // Never fall back to caller-supplied spentUsd when live telemetry is missing under a configured limit.
+  const callerSpent = isStrictNonNegNumber(spentUsd) ? spentUsd : null;
+  let effectiveSpent;
+  let source;
+  if (liveSpent !== null) {
+    effectiveSpent = callerSpent !== null ? Math.max(liveSpent, callerSpent) : liveSpent;
+    source = 'live_telemetry';
+  } else {
+    effectiveSpent = NaN;
+    source = 'missing_live_spend';
+  }
+
+  const configuredGate = {
+    ...evaluateBudgetGate({
+      spentUsd: effectiveSpent,
+      projectedAddUsd: totalProjected,
+      budgetLimitUsd: effectiveLimit,
+    }),
+    source,
+  };
+  if (!configuredGate.allowed) return configuredGate;
+  return configuredGate;
+}
+
 export async function runFleetPrompt({
   providerId,
   modelId = '',
@@ -287,7 +464,12 @@ export async function runFleetPrompt({
   previousAttempt = null,
   usageReceipt = null,
   enforceUsageReceipt = false,
-  budgetGate = null,
+  budgetGate,
+  store = null,
+  ctx = null,
+  budgetLimitUsd = undefined,
+  spentUsd = undefined,
+  projectedAddUsd = 0,
   taskCapsule = null,
   captureFacts = null,
   cliExecutor = null,
@@ -386,11 +568,52 @@ export async function runFleetPrompt({
       };
     }
   }
-  if (budgetGate && typeof budgetGate === 'object' && budgetGate.allowed === false) {
+  const scopeKey = resolveBudgetScopeKey(store, ctx);
+  let reservedAmount = 0;
+  const effectiveBudgetGate = await withBudgetScopeLock(scopeKey, async () => {
+    const initialReserved = inFlightBudgetReservations.get(scopeKey) || 0;
+    const gate = await resolveFleetBudgetGate({
+      budgetGate,
+      store,
+      ctx,
+      budgetLimitUsd,
+      spentUsd,
+      projectedAddUsd,
+      reservedUsd: initialReserved,
+    });
+    // Re-read current reservation synchronously after any async telemetry await so releases cannot be resurrected.
+    const latestReserved = inFlightBudgetReservations.get(scopeKey) || 0;
+    if (gate.allowed && latestReserved > initialReserved && gate.budgetLimitUsd !== null) {
+      const recheck = evaluateBudgetGate({
+        spentUsd: gate.spentUsd,
+        projectedAddUsd: (isStrictNonNegNumber(projectedAddUsd) ? projectedAddUsd : NaN) + latestReserved,
+        budgetLimitUsd: gate.budgetLimitUsd,
+      });
+      if (!recheck.allowed) {
+        return { ...recheck, source: gate.source };
+      }
+    }
+    if (gate.allowed && isStrictNonNegNumber(projectedAddUsd) && projectedAddUsd > 0) {
+      reservedAmount = projectedAddUsd;
+      inFlightBudgetReservations.set(scopeKey, latestReserved + reservedAmount);
+    }
+    return gate;
+  });
+  const releaseReservation = () => {
+    if (reservedAmount <= 0) return;
+    const amount = reservedAmount;
+    reservedAmount = 0;
+    const cur = inFlightBudgetReservations.get(scopeKey) || 0;
+    const next = Math.max(0, cur - amount);
+    if (next === 0) inFlightBudgetReservations.delete(scopeKey);
+    else inFlightBudgetReservations.set(scopeKey, next);
+  };
+  if (!effectiveBudgetGate.allowed) {
     return {
       ok: false,
       errorCode: 'FINOPS_BUDGET_BLOCKED',
-      error: `Запуск заблокирован FinOps budget gate (${budgetGate.tier || 'BLOCK_100'}).`,
+      error: `Запуск заблокирован FinOps budget gate (${effectiveBudgetGate.tier || 'BLOCK_100'}).`,
+      budgetGate: effectiveBudgetGate,
       providerId: runnerId,
       modelId: model,
       capsuleId,
@@ -407,6 +630,7 @@ export async function runFleetPrompt({
       previousAttempt,
     });
   } catch (err) {
+    releaseReservation();
     return {
       ok: false,
       errorCode: 'ATTEMPT_IDENTITY_INVALID',
@@ -424,6 +648,7 @@ export async function runFleetPrompt({
     const gate = breaker.canExecute(runnerId, nowStart);
     startGeneration = Number.isInteger(gate.generation) ? gate.generation : null;
     if (!gate.allowed) {
+      releaseReservation();
       return {
         ok: false,
         errorCode: 'PROVIDER_CIRCUIT_OPEN',
@@ -443,6 +668,8 @@ export async function runFleetPrompt({
     raw = await execFn(inv, { cwd, timeoutMs });
   } catch (err) {
     raw = { ok: false, stdout: '', stderr: String(err?.message || 'CLI_EXEC_FAILED'), exitCode: 1 };
+  } finally {
+    releaseReservation();
   }
   const latencyMs = Math.max(0, Date.now() - started);
   const extracted = extractFleetReplyText(raw?.stdout || '');
@@ -493,6 +720,7 @@ export async function runFleetPrompt({
     attemptIdentity,
     closedPreviousAttempt: attemptIdentity.closedPrevious,
     capsuleId,
+    budgetGate: effectiveBudgetGate,
   };
 }
 

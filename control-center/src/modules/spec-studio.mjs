@@ -2,10 +2,13 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { openCodeGraphStore } from '../core/code-graph-store.mjs';
+import { estimatePreRunCostAndQuota } from '../core/finops-governance.mjs';
 import {
+  getDefaultFleetModel,
   normalizeFleetProviderId,
   pickCrossVendorPartner,
   recallKbContext,
+  resolveFleetBudgetGate,
   runFleetPrompt,
 } from '../core/fleet-prompt-runner.mjs';
 import { evaluateIdeaWithRadar } from '../core/radar-scout-bridge.mjs';
@@ -506,6 +509,7 @@ export function createSpecStudioModule() {
             const riskEval = evaluateRiskProfile(`${brief}\n${spec}`, { manualProfile: cfg.manualProfile });
             const est = estimateSpecSession({ config: cfg, riskEval });
             const liveMode = args?.live === true;
+            let liveBudgetGate = null;
             const newItems = [];
             const boosterReport = [];
 
@@ -546,7 +550,101 @@ export function createSpecStudioModule() {
                 boosterReport.push({ id: 'adversarial_critic', mode: 'offline_draft', provider: 'linter', added: 1, error: '' });
               }
             } else {
-              const cliOpts = { cwd: projectDir, pluginRoot: ctx?.roots?.pluginRoot || '', timeoutMs: 45000, cliExecutor: ctx?.cliExecutor || null };
+              let projectedWaveUsd = 0;
+              let perBoosterProjectedUsd = 0;
+              let controlConfig = ctx?.controlConfig || {};
+              let hasBudgetLimit = true;
+              try {
+                if (ctx?.store) {
+                  controlConfig = typeof ctx.store.readControlConfig === 'function'
+                    ? await ctx.store.readControlConfig()
+                    : (ctx.store.getConfig?.() || {});
+                }
+                const limRaw = controlConfig?.finopsBudget?.monthlyLimitUsd;
+                hasBudgetLimit = limRaw !== undefined && limRaw !== null && limRaw !== '';
+              } catch {
+                // Fail closed if config read rejects.
+                hasBudgetLimit = true;
+                projectedWaveUsd = NaN;
+                perBoosterProjectedUsd = NaN;
+              }
+
+              if (hasBudgetLimit && Number.isFinite(projectedWaveUsd)) {
+                try {
+                  const pricingCatalog = typeof ctx?.store?.readPricingCatalog === 'function'
+                    ? await ctx.store.readPricingCatalog()
+                    : null;
+                  const dispatchedProviders = [];
+                  if (cfg.boosters.osint_competitors) dispatchedProviders.push('kimi');
+                  if (cfg.boosters.github_donors) dispatchedProviders.push('workbuddy');
+                  if (cfg.boosters.deep_research) dispatchedProviders.push('mimo');
+                  if (cfg.boosters.brainstorm_specialists) {
+                    const chosen = SPEC_SPECIALISTS
+                      .filter((s) => cfg.specialists.includes(s.id) && normalizeFleetProviderId(s.id))
+                      .slice(0, 2);
+                    const targets = chosen.length ? chosen : [SPEC_SPECIALISTS[1]];
+                    for (const t of targets) dispatchedProviders.push(normalizeFleetProviderId(t.id) || 'workbuddy');
+                  }
+                  if (cfg.boosters.adversarial_critic) {
+                    const primaryRunner = normalizeFleetProviderId(cfg.specialists[0] || '') || 'workbuddy';
+                    dispatchedProviders.push(pickCrossVendorPartner(primaryRunner));
+                  }
+                  if (dispatchedProviders.length === 0) {
+                    dispatchedProviders.push('workbuddy');
+                  }
+                  const totalEstTokens = Math.max(0, Number(est?.estimatedTokens) || 0);
+                  const perAgentTokens = Math.ceil(totalEstTokens / dispatchedProviders.length);
+                  let totalCost = 0;
+                  let maxPerCall = 0;
+                  for (const pid of dispatchedProviders) {
+                    const preRun = estimatePreRunCostAndQuota({
+                      providerId: pid,
+                      modelId: getDefaultFleetModel(pid) || 'default',
+                      estimatedInputTokens: Math.round(perAgentTokens * 0.8),
+                      estimatedCachedInputTokens: 0,
+                      estimatedOutputTokens: Math.round(perAgentTokens * 0.2),
+                      agentCount: 1,
+                      pricingCatalog,
+                      customPricing: controlConfig?.customPricing || {},
+                      atUtc: new Date().toISOString(),
+                    });
+                    if (preRun.rateSource === 'unconfigured') {
+                      totalCost = NaN;
+                      maxPerCall = NaN;
+                      break;
+                    }
+                    totalCost += preRun.totalEstimatedCostUsd;
+                    maxPerCall = Math.max(maxPerCall, preRun.perAgentCostUsd);
+                  }
+                  projectedWaveUsd = totalCost;
+                  perBoosterProjectedUsd = maxPerCall;
+                } catch {
+                  projectedWaveUsd = NaN;
+                  perBoosterProjectedUsd = NaN;
+                }
+              }
+              liveBudgetGate = await resolveFleetBudgetGate({
+                store: ctx?.store,
+                ctx,
+                projectedAddUsd: projectedWaveUsd,
+              });
+              if (!liveBudgetGate.allowed) {
+                return recoverable(
+                  'FINOPS_BUDGET_BLOCKED',
+                  `Запуск усилений заблокирован FinOps budget gate (${liveBudgetGate.tier || 'BLOCK_100'}).`,
+                  { budgetGate: liveBudgetGate },
+                );
+              }
+              const cliOpts = {
+                cwd: projectDir,
+                pluginRoot: ctx?.roots?.pluginRoot || '',
+                timeoutMs: 45000,
+                cliExecutor: ctx?.cliExecutor || null,
+                budgetGate: liveBudgetGate,
+                projectedAddUsd: perBoosterProjectedUsd,
+                store: ctx?.store || null,
+                ctx,
+              };
               const briefSnippet = brief.replace(/\s+/g, ' ').trim().slice(0, 600);
               const briefFirstLine = brief.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || path.basename(projectDir);
               const specSnippet = spec.trim().slice(0, 1200);
@@ -695,6 +793,7 @@ export function createSpecStudioModule() {
               boosterReport,
               warning,
               budgetWarning: est.overBudget ? 'Расчёт превышает бюджет профиля — применён hard_stop_and_ship_partial.' : '',
+              ...(liveBudgetGate ? { budgetGate: liveBudgetGate } : {}),
               snapshot: await buildSnapshot(projectDir, ctx),
             };
           }
