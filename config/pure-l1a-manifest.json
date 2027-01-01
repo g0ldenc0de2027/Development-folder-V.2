@@ -44,6 +44,7 @@
     "control-center/src/core/wave-c-cockpit-durable.mjs",
     "control-center/src/core/wave-d-supply-chain-audit.mjs",
     "control-center/src/core/telemetry-pricing.mjs",
-    "control-center/src/core/finops-governance.mjs"
+    "control-center/src/core/finops-governance.mjs",
+    "control-center/src/core/execution-intent.mjs"
   ]
 }
