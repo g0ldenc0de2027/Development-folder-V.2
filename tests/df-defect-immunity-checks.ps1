@@ -27,8 +27,8 @@ if ($LASTEXITCODE -ne 0) {
     throw "IMMUNITY_JSON_FAILED (rc=$LASTEXITCODE)"
 }
 $parsed = $jsonOut | ConvertFrom-Json
-if ($parsed.status -cne 'pass' -or [int]$parsed.rulesChecked -ne 7) {
+if ($parsed.status -cne 'pass' -or [int]$parsed.rulesChecked -ne 13) {
     throw "IMMUNITY_JSON_CONTRACT_INVALID: status=$($parsed.status) rules=$($parsed.rulesChecked)"
 }
 
-Write-Output "PASS: df-defect-immunity checks verified (rules=7; findings=0)"
+Write-Output "PASS: df-defect-immunity checks verified (rules=13; findings=0; waivedDebt=$($parsed.waivedDebtCount))"

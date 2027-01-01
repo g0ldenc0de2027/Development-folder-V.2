@@ -1,16 +1,22 @@
 #!/usr/bin/env node
 /**
- * DF Defect Immunity Engine (`scripts/df-defect-immunity.mjs`).
+ * DF Defect Immunity Engine v2 (`scripts/df-defect-immunity.mjs`).
  *
- * Born from the 3-audit meta-analysis (2026-12-23 @ 146672b -> 2026-12-23_2 @ 923299b -> 2026-12-31 @ 96023f5).
+ * Born from the 7-audit meta-analysis (2026-12-23 @ 146672b -> 2027-01-01 @ 2ac8e91).
  * Prevents recurring defect classes across commits, CI, and audits:
- *   IMM-01  Anti-Semantic-Shelfware (lhs===rhs self-diff, hardcoded vulns:[] in getSummary, ephemeral create*().getState(), mandatoryDenies.length, empty {} wave calls)
- *   IMM-02  Anti-False-PASS (NO_SCAN_EXECUTED marked approved/green, .githooks pipe-to-grep without pipefail, visual-gate fixture matrix PASS)
- *   IMM-03  Split-Brain SSOT & Parity (capability-map localAcceptedRecords vs catalog.json, CI ds:audit, Desktop wizard_* parity)
- *   IMM-04  Audit Registry Freshness (valid updatedAtUtc <= 30d, repoCommits drift <= 40 vs git HEAD)
- *   IMM-05  Test Temp-Dir & Oracle Hygiene (no os.homedir() temp dirs in tests; t.skip in verify-test-oracles; new-key ratchet guard in checkwash)
- *   IMM-06  Task Card SSOT Integrity (tasks >= T-590 listed in INDEX.md and not left in_progress after merge)
- *   IMM-07  Anti-Shadow-Graveyard (quality-gate.ps1 runs no-shelfware, test-oracles, and df-defect-immunity in --mode block)
+ *   IMM-01  Anti-Semantic-Shelfware
+ *   IMM-02  Anti-False-PASS
+ *   IMM-03  Split-Brain SSOT & Parity
+ *   IMM-04  Audit Registry Freshness
+ *   IMM-05  Test Temp-Dir & Oracle Hygiene
+ *   IMM-06  Task Card SSOT Integrity
+ *   IMM-07  Anti-Shadow-Graveyard
+ *   IMM-08  Entry-Point-Only Tests (no direct .handler() without invokeTool/HTTP/Desktop)
+ *   IMM-09  Zero Probe-Only, Unawaited Boolean & Execution-Path Guard Reachability
+ *   IMM-10  Cross-Language Security Gate (Add-Type in JS, lpEnvironment=0, cmd /c, unsafe-inline)
+ *   IMM-11  Zero-Exclusion Auto-Discovery (ds:audit, CC tests, PS tests, Desktop allowlist)
+ *   IMM-12  Hard Export/Oracle Ratchet, Zero PASS-PARTIAL & Debt Register Integrity
+ *   IMM-13  Targeted Mutation Gate (>=75% killed on 6 critical state owners)
  *
  * Zero external npm dependencies (Node 24 stdlib only).
  */
@@ -20,6 +26,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanGitEnv, readUtf8StripBom, relPosix, walkRepoFiles } from './lib/gate-utils.mjs';
+import { loadDebtRegister, runImmunityV2Rules } from './lib/defect-immunity-v2.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(HERE, '..');
@@ -31,12 +38,14 @@ function parseArgs(argv) {
     activeTask: '',
     json: false,
     selfTest: false,
+    runMutation: false,
     nowIso: '',
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--self-test') opts.selfTest = true;
     else if (a === '--json') opts.json = true;
+    else if (a === '--run-mutation') opts.runMutation = true;
     else if (a === '--repo-root' && argv[i + 1]) { opts.repoRoot = path.resolve(argv[i + 1]); i += 1; }
     else if (a.startsWith('--repo-root=')) opts.repoRoot = path.resolve(a.slice('--repo-root='.length));
     else if (a === '--mode' && argv[i + 1]) { opts.mode = String(argv[i + 1]).toLowerCase(); i += 1; }
@@ -324,10 +333,10 @@ function checkImm07NoShadowGraveyard(repoRoot, addFinding) {
     const lineRe = new RegExp(`^.*${gate.replace(/\./g, '\\.')}.*$`, 'gm');
     const execLines = [...qg.matchAll(lineRe)]
       .map((m) => m[0])
-      .filter((l) => !l.includes('--self-test') && /^\s*&\s*node\b/i.test(l));
+      .filter((l) => !l.includes('--self-test') && (/^\s*&\s*node\b/i.test(l) || /Script\s*=\s*['"][^'"]*\.mjs['"]/i.test(l)));
     if (execLines.length === 0) {
-      addFinding('IMM-07', 'scripts/quality-gate.ps1', `Gate ${gate} has no executable \`& node\` invocation in quality-gate.ps1`);
-    } else if (!execLines.every((l) => /--mode\s+block\b/i.test(l))) {
+      addFinding('IMM-07', 'scripts/quality-gate.ps1', `Gate ${gate} has no executable invocation in quality-gate.ps1`);
+    } else if (!execLines.every((l) => /--mode['"]?\s*[,\s]\s*['"]?block\b/i.test(l))) {
       addFinding('IMM-07', 'scripts/quality-gate.ps1', `Gate ${gate} must run with explicit \`--mode block\` in quality-gate.ps1`);
     }
   }
@@ -341,11 +350,39 @@ function detectActiveTaskFromGit(repoRoot) {
   return m ? m[1].toUpperCase() : '';
 }
 
-export function scanDefectImmunity({ repoRoot = DEFAULT_REPO_ROOT, activeTask = '', nowMs = Date.now() } = {}) {
+export function scanDefectImmunity({ repoRoot = DEFAULT_REPO_ROOT, activeTask = '', nowMs = Date.now(), useDebtRegister = true, runMutation = false, stagedOverrides = null } = {}) {
   const findings = [];
+  const waivedFindings = [];
   const insights = {};
-  const addFinding = (ruleId, file, message) => {
-    findings.push({ ruleId, severity: 'ERROR', file, message });
+  const stagedReader = stagedOverrides && stagedOverrides.size > 0
+    ? (fp) => {
+      const rel = relPosix(repoRoot, fp);
+      if (stagedOverrides.has(rel)) {
+        const val = stagedOverrides.get(rel);
+        return val === null ? null : String(val).replace(/^\uFEFF/, '');
+      }
+      return readTextIfExists(fp);
+    }
+    : readTextIfExists;
+  const debtInfo = useDebtRegister ? loadDebtRegister(repoRoot, stagedReader) : { exists: false, data: null, entryMap: new Map(), error: null };
+  const matchedDebtKeys = new Set();
+  const waivedCountByKey = new Map();
+
+  const addFinding = (ruleId, file, message, code = '') => {
+    const normFile = String(file || '').replace(/\\/g, '/');
+    const key = `${ruleId}|${normFile}|${code}`;
+    if (code && debtInfo.entryMap.has(key)) {
+      const debt = debtInfo.entryMap.get(key);
+      const maxCount = Number.isInteger(debt.maxCount) && debt.maxCount > 0 ? debt.maxCount : 1;
+      const used = waivedCountByKey.get(key) || 0;
+      if (used < maxCount) {
+        waivedCountByKey.set(key, used + 1);
+        matchedDebtKeys.add(key);
+        waivedFindings.push({ ruleId, severity: 'DEBT', file: normFile, code, debtId: debt.id, impId: debt.impId, wave: debt.wave, message });
+        return;
+      }
+    }
+    findings.push({ ruleId, severity: 'ERROR', file: normFile, ...(code ? { code } : {}), message });
   };
   const resolvedActiveTask = String(activeTask || '').trim().toUpperCase() || detectActiveTaskFromGit(repoRoot);
 
@@ -356,14 +393,41 @@ export function scanDefectImmunity({ repoRoot = DEFAULT_REPO_ROOT, activeTask = 
   checkImm05TempDirAndOracleHygiene(repoRoot, addFinding);
   checkImm06TaskCardSsot(repoRoot, resolvedActiveTask, addFinding);
   checkImm07NoShadowGraveyard(repoRoot, addFinding);
+  runImmunityV2Rules({ repoRoot, addFinding, debtInfo, stagedOverrides });
+
+  if (runMutation) {
+    const mutScript = path.join(repoRoot, 'scripts', 'verify-targeted-mutation.mjs');
+    if (fs.existsSync(mutScript)) {
+      const mutArgs = [mutScript, '--repo-root', repoRoot, '--mode', 'block', '--json'];
+      const debtFile = path.join(repoRoot, 'config', 'remediation-debt-register.json');
+      if (useDebtRegister && fs.existsSync(debtFile)) mutArgs.push('--debt-register', debtFile);
+      const mutRes = spawnSync(process.execPath, mutArgs, { encoding: 'utf8', windowsHide: true, timeout: 120000 });
+      if (mutRes.status !== 0) {
+        addFinding('IMM-13', 'scripts/verify-targeted-mutation.mjs', `Live targeted mutation gate failed (exit=${mutRes.status})`, 'MUTATION_SCORE_FAILED');
+      }
+    }
+  }
+
+  const ratchetSuggestions = [];
+  for (const [key, entry] of debtInfo.entryMap.entries()) {
+    if (entry.ruleId && entry.ruleId.startsWith('IMM-') && entry.ruleId !== 'IMM-13' && !matchedDebtKeys.has(key)) {
+      ratchetSuggestions.push({ debtId: entry.id, impId: entry.impId, key });
+    }
+  }
+  insights.debtRegisterEntries = debtInfo.exists && debtInfo.data && Array.isArray(debtInfo.data.entries) ? debtInfo.data.entries.length : 0;
+  insights.waivedDebtCount = waivedFindings.length;
+  insights.ratchetSuggestions = ratchetSuggestions.length;
 
   return {
-    schema: 'df-defect-immunity/v1',
+    schema: 'df-defect-immunity/v2',
     repoRoot,
     status: findings.length === 0 ? 'pass' : 'fail',
-    rulesChecked: 7,
+    rulesChecked: 13,
     findingCount: findings.length,
+    waivedDebtCount: waivedFindings.length,
     findings,
+    waivedFindings,
+    ratchetSuggestions,
     recurrenceInsights: insights,
   };
 }
@@ -397,19 +461,29 @@ function runSelfTest() {
     w('scripts/verify-diff-checkwash.mjs', 'if (remMap.has(key)) {}');
     w('tasks/INDEX.md', '# Index\n');
     w('tasks/T-599-sample.md', '- **Статус**: in_progress\n');
-    w('scripts/quality-gate.ps1', "node verify-no-shelfware.mjs --mode shadow\n");
+    w('scripts/quality-gate.ps1', "node verify-no-shelfware.mjs --mode shadow\nWrite-Output 'QUALITY-GATE=PASS-PARTIAL'\n");
+    w('control-center/test/direct-only.test.mjs', "const r = await tool.handler({ a: 1 });\n");
+    w('control-center/src/modules/spec-gate-security.mjs', "export function runExecutionIntentAdmission() { return { taskId: 'T-PROBE', ok: true, code: 'NOT_INITIALIZED' }; }\n");
+    w('orchestrator/src/runtime/cli-subcommands-extra.mjs', "const probeKey = 'x'; const p = run(); p.catch(() => {}); const ok = Boolean(p);\n");
+    w('orchestrator/src/runtime/bad-sec.mjs', "const ps = 'Add-Type -TypeDefinition \"class X {}\"';\nconst flags = 'lpEnvironment = IntPtr.Zero';\nexec('cmd /c whoami');\nawait import(flags.projectRoot);\n");
+    w('control-center/src/core/blocking.mjs', 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);\n');
+    w('control-center/src/ui/leak.html', "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'self' 'unsafe-inline'\" />");
+    w('control-center/package.json', JSON.stringify({ scripts: { 'ds:audit': 'node validate.mjs', test: 'node --test' } }));
+    w('config/shelfware-baseline.json', JSON.stringify({ maxAllowedTestOnlyUnreferencedExports: 99 }));
+    w('scripts/verify-targeted-mutation.mjs', 'const MIN_KILL_RATE_PCT = 50;\n');
 
-    const rep = scanDefectImmunity({ repoRoot: tmp, nowMs: Date.parse('2026-12-31T00:00:00Z') });
+    const rep = scanDefectImmunity({ repoRoot: tmp, nowMs: Date.parse('2026-12-31T00:00:00Z'), useDebtRegister: false });
     const rulesHit = new Set(rep.findings.map((f) => f.ruleId));
-    for (const expected of ['IMM-01', 'IMM-02', 'IMM-03', 'IMM-04', 'IMM-05', 'IMM-06', 'IMM-07']) {
+    for (let n = 1; n <= 13; n += 1) {
+      const expected = `IMM-${String(n).padStart(2, '0')}`;
       if (!rulesHit.has(expected)) {
         throw new Error(`IMMUNITY_SELFTEST_FAIL: missing ${expected}; got [${[...rulesHit].join(',')}]`);
       }
     }
-    if (rep.status !== 'fail' || rep.findingCount < 14) {
-      throw new Error(`IMMUNITY_SELFTEST_FAIL: expected fail with >=14 findings, got status=${rep.status} count=${rep.findingCount}`);
+    if (rep.status !== 'fail' || rep.findingCount < 25) {
+      throw new Error(`IMMUNITY_SELFTEST_FAIL: expected fail with >=25 findings, got status=${rep.status} count=${rep.findingCount}`);
     }
-    console.log(`DEFECT-IMMUNITY-SELFTEST=PASS rules=7 injectedFindings=${rep.findingCount}`);
+    console.log(`DEFECT-IMMUNITY-SELFTEST=PASS rules=13 injectedFindings=${rep.findingCount}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -428,11 +502,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
     process.exit(2);
   }
   const nowMs = opts.nowIso ? Date.parse(opts.nowIso) : Date.now();
-  const report = scanDefectImmunity({ repoRoot: opts.repoRoot, activeTask: opts.activeTask, nowMs });
+  const report = scanDefectImmunity({ repoRoot: opts.repoRoot, activeTask: opts.activeTask, nowMs, runMutation: opts.runMutation });
   if (opts.json) {
     console.log(JSON.stringify(report, null, 2));
   } else {
-    console.log(`DEFECT-IMMUNITY=${report.status.toUpperCase()} (mode=${opts.mode}; rules=${report.rulesChecked}; findings=${report.findingCount})`);
+    console.log(`DEFECT-IMMUNITY=${report.status.toUpperCase()} (mode=${opts.mode}; rules=${report.rulesChecked}; findings=${report.findingCount}; waivedDebt=${report.waivedDebtCount})`);
     for (const f of report.findings.slice(0, 25)) {
       console.log(`  [${f.ruleId}] ${f.file}: ${f.message}`);
     }

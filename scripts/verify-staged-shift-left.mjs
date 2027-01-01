@@ -177,6 +177,7 @@ export function runStagedShiftLeftChecks(repoRoot, options = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'df-sl-'));
   const psBatch = [];
   const ccTestFiles = [];
+  const stagedOverrides = new Map();
   try {
     let idx = 0;
     for (const relPath of stagedFiles) {
@@ -194,6 +195,7 @@ export function runStagedShiftLeftChecks(repoRoot, options = {}) {
       const isBinary = buf.includes(0);
       if (isBinary) continue;
       const text = buf.toString('utf8');
+      stagedOverrides.set(relPath.replace(/\\/g, '/'), text);
 
       // Check 1: Conflict markers & LF EOL for text files
       if (TEXT_EXTS.has(ext)) {
@@ -306,7 +308,18 @@ export function runStagedShiftLeftChecks(repoRoot, options = {}) {
     && fs.existsSync(path.join(repoRoot, 'config', 'audit-registry.json'));
   if (isDfV2Repo) {
     try {
-      const imm = scanDefectImmunity({ repoRoot });
+      const delRes = spawnSync('git', ['--no-pager', '-c', 'core.quotepath=false', 'diff', '--cached', '--diff-filter=D', '--name-only'], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 5000,
+      });
+      if (delRes.status === 0 && delRes.stdout) {
+        for (const d of delRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)) {
+          stagedOverrides.set(d.replace(/\\/g, '/'), null);
+        }
+      }
+      const imm = scanDefectImmunity({ repoRoot, stagedOverrides });
       for (const f of imm.findings) {
         if (f.ruleId === 'IMM-06') continue;
         findings.push({ check: `immunity_${f.ruleId.toLowerCase()}`, file: f.file, message: f.message });

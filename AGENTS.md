@@ -38,6 +38,9 @@
 3. **Независимое cross-family ревью до `git push`**: для нетривиальных PR (`>= 3` файлов или правки security / gate / UI / Desktop) обязательно пред-пуш ревью другим семейством моделей (`Codex` / `WorkBuddy` / `Qoder`) с фиксацией находок в Журнале улучшений.
 4. **Синхронизация установленного плагина после merge**: при любом изменении `control-center/` после слияния в `main` обязательно запускай `scripts/install-control-center.ps1 -Force -StopRunningServer` и проверяй `df doctor` (`pluginSync` = `synced`).
 5. **Чистая очередь `auto-calibrate`**: не оставляй накопленные сбои (`autoCalibrate.pendingCount == 0` через `ac.cmd recall` / `capture` / `lock` и `ac.cmd doctor`).
+6. **Правило вычитания (Subtraction Rule, `> 1 100 LOC`)**: любая правка в кодовом файле `> 1 100 LOC` обязана либо сократить его LOC, либо вынести логику в чистый модуль (контролируется `scripts/verify-diff-checkwash.mjs --repo-root .`).
+7. **Новый DoD для закрытия `IMP-*`**: обязательный entry-point Red→Green `guardTest` (запрет обходить `registry.invokeTool` прямым `.handler()`), передача на кросс-ревью **графа вызывающих** (`entry point → правка → хранилище/UI`) вместо голого `git diff`, и явное разделение каждого отчёта на *(1) проверено вживую*, *(2) статически*, *(3) не проверялось*.
+8. **Живые сквозные канарейки и `remediation-debt-register.json`**: `df orch canary` и `scripts/verify-desktop-ui-live-canary.mjs` проверяют сквозной контур; реестр `config/remediation-debt-register.json` строго убывает (0 допуска на новые `DEBT-*`).
 
 ## Очистка собственных временных артефактов
 
