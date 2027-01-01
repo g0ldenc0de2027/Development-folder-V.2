@@ -406,15 +406,19 @@ async function acquirePooledCasDb(dataDir, { createIfMissing = true, idleCloseMs
       fs.mkdirSync(resolvedDir, { recursive: true });
     }
     const db = new DatabaseSync(dbPath, { readOnly: !createIfMissing });
-    db.exec(`PRAGMA busy_timeout = ${CAS_BUSY_STEP_TIMEOUT_MS};`);
-    if (createIfMissing) {
-      db.exec('PRAGMA synchronous = NORMAL;');
-      try {
+    try {
+      await runWithBusyRetryAsync(() => {
+        db.exec(`PRAGMA busy_timeout = ${CAS_BUSY_STEP_TIMEOUT_MS};`);
+        if (createIfMissing) {
+          db.exec('PRAGMA synchronous = NORMAL;');
+        }
+      });
+      if (createIfMissing) {
         await ensureCasInitialized(db, resolvedDir, dbPath);
-      } catch (err) {
-        try { db.close(); } catch { /* ignore */ }
-        throw err;
       }
+    } catch (err) {
+      try { db.close(); } catch { /* ignore */ }
+      throw err;
     }
     entry = {
       db,
@@ -674,9 +678,11 @@ export class LocalCasCache {
           }
           fs.mkdirSync(resolvedDir, { recursive: true });
           const db = new DatabaseSync(dbPath);
-          db.exec(`PRAGMA busy_timeout = ${CAS_BUSY_STEP_TIMEOUT_MS};`);
-          db.exec('PRAGMA synchronous = NORMAL;');
           try {
+            await runWithBusyRetryAsync(() => {
+              db.exec(`PRAGMA busy_timeout = ${CAS_BUSY_STEP_TIMEOUT_MS};`);
+              db.exec('PRAGMA synchronous = NORMAL;');
+            });
             await ensureCasInitialized(db, resolvedDir, dbPath);
           } catch (err) {
             try { db.close(); } catch { /* ignore */ }

@@ -6,7 +6,7 @@ import { classifyLlmFailure, createLlmCircuitBreaker } from './llm-circuit-break
 import { hardenNtfsDaclSync } from './win-safe-io.mjs';
 
 const DEFAULT_COOLDOWN_LADDER_MS = Object.freeze([60_000, 300_000, 1_800_000]);
-const BREAKER_BUSY_TIMEOUT_MS = 50;
+const BREAKER_BUSY_TIMEOUT_MS = 2000;
 const UNAVAILABLE_RETRY_MS = 5_000;
 const initializedBreakerDbs = new Set();
 const hardenedBreakerDbs = new Set();
