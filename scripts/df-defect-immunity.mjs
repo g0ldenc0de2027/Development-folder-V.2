@@ -350,11 +350,21 @@ function detectActiveTaskFromGit(repoRoot) {
   return m ? m[1].toUpperCase() : '';
 }
 
-export function scanDefectImmunity({ repoRoot = DEFAULT_REPO_ROOT, activeTask = '', nowMs = Date.now(), useDebtRegister = true, runMutation = false } = {}) {
+export function scanDefectImmunity({ repoRoot = DEFAULT_REPO_ROOT, activeTask = '', nowMs = Date.now(), useDebtRegister = true, runMutation = false, stagedOverrides = null } = {}) {
   const findings = [];
   const waivedFindings = [];
   const insights = {};
-  const debtInfo = useDebtRegister ? loadDebtRegister(repoRoot) : { exists: false, data: null, entryMap: new Map(), error: null };
+  const stagedReader = stagedOverrides && stagedOverrides.size > 0
+    ? (fp) => {
+      const rel = relPosix(repoRoot, fp);
+      if (stagedOverrides.has(rel)) {
+        const val = stagedOverrides.get(rel);
+        return val === null ? null : String(val).replace(/^\uFEFF/, '');
+      }
+      return readTextIfExists(fp);
+    }
+    : readTextIfExists;
+  const debtInfo = useDebtRegister ? loadDebtRegister(repoRoot, stagedReader) : { exists: false, data: null, entryMap: new Map(), error: null };
   const matchedDebtKeys = new Set();
   const waivedCountByKey = new Map();
 
@@ -383,7 +393,7 @@ export function scanDefectImmunity({ repoRoot = DEFAULT_REPO_ROOT, activeTask = 
   checkImm05TempDirAndOracleHygiene(repoRoot, addFinding);
   checkImm06TaskCardSsot(repoRoot, resolvedActiveTask, addFinding);
   checkImm07NoShadowGraveyard(repoRoot, addFinding);
-  runImmunityV2Rules({ repoRoot, addFinding, debtInfo });
+  runImmunityV2Rules({ repoRoot, addFinding, debtInfo, stagedOverrides });
 
   if (runMutation) {
     const mutScript = path.join(repoRoot, 'scripts', 'verify-targeted-mutation.mjs');
@@ -455,8 +465,9 @@ function runSelfTest() {
     w('control-center/test/direct-only.test.mjs', "const r = await tool.handler({ a: 1 });\n");
     w('control-center/src/modules/spec-gate-security.mjs', "export function runExecutionIntentAdmission() { return { taskId: 'T-PROBE', ok: true, code: 'NOT_INITIALIZED' }; }\n");
     w('orchestrator/src/runtime/cli-subcommands-extra.mjs', "const probeKey = 'x'; const p = run(); p.catch(() => {}); const ok = Boolean(p);\n");
-    w('orchestrator/src/runtime/bad-sec.mjs', "const ps = 'Add-Type -TypeDefinition \"class X {}\"';\nconst flags = 'lpEnvironment = IntPtr.Zero';\nexec('cmd /c whoami');\n");
-    w('control-center/src/ui/leak.html', "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'unsafe-inline'\" />");
+    w('orchestrator/src/runtime/bad-sec.mjs', "const ps = 'Add-Type -TypeDefinition \"class X {}\"';\nconst flags = 'lpEnvironment = IntPtr.Zero';\nexec('cmd /c whoami');\nawait import(flags.projectRoot);\n");
+    w('control-center/src/core/blocking.mjs', 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);\n');
+    w('control-center/src/ui/leak.html', "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'self' 'unsafe-inline'\" />");
     w('control-center/package.json', JSON.stringify({ scripts: { 'ds:audit': 'node validate.mjs', test: 'node --test' } }));
     w('config/shelfware-baseline.json', JSON.stringify({ maxAllowedTestOnlyUnreferencedExports: 99 }));
     w('scripts/verify-targeted-mutation.mjs', 'const MIN_KILL_RATE_PCT = 50;\n');

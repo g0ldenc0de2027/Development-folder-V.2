@@ -13,6 +13,7 @@ const { scanDefectImmunity } = await import(pathToFileURL(path.join(REPO_ROOT, '
 const { scanOracleSource } = await import(pathToFileURL(path.join(REPO_ROOT, 'scripts', 'verify-test-oracles.mjs')).href);
 const { scanDiffCheckwash } = await import(pathToFileURL(path.join(REPO_ROOT, 'scripts', 'verify-diff-checkwash.mjs')).href);
 const { runOrchCanaryCommand } = await import(pathToFileURL(path.join(REPO_ROOT, 'orchestrator', 'src', 'runtime', 'canary.mjs')).href);
+const { runCli: runOrchCli } = await import(pathToFileURL(path.join(REPO_ROOT, 'orchestrator', 'src', 'cli.mjs')).href);
 const { runDesktopUiLiveCanary } = await import(pathToFileURL(path.join(REPO_ROOT, 'scripts', 'verify-desktop-ui-live-canary.mjs')).href);
 
 test('T-613 IMM-01..13: repo passes with debt register and zero unwaived findings', () => {
@@ -121,5 +122,31 @@ test('T-613 live canaries: df orch canary passes E2E and Desktop+UI canary separ
       assert.equal(strictRep.status, 'pass');
       assert.equal(strictRep.failedCount, 0);
     }
+  }
+});
+
+test('T-613 hardening: staged overrides, CSP multi-token unsafe-inline, Atomics.wait, and sync runCli canary fail-closed', () => {
+  const syncRes = runOrchCli(['canary']);
+  assert.equal(syncRes.exitCode, 2);
+  assert.equal(syncRes.data.ok, false);
+  assert.equal(syncRes.data.error, 'ERR_ASYNC_REQUIRED');
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'df-t613-harden-'));
+  try {
+    const cleanHtml = path.join(tmp, 'control-center', 'src', 'ui', 'ok.html');
+    fs.mkdirSync(path.dirname(cleanHtml), { recursive: true });
+    fs.writeFileSync(cleanHtml, '<meta http-equiv="Content-Security-Policy" content="script-src \'self\' \'nonce-abc\'" />', 'utf8');
+    const stagedOverrides = new Map([
+      ['control-center/src/ui/ok.html', '<meta http-equiv="Content-Security-Policy" content="script-src \'self\' \'unsafe-inline\'" />'],
+      ['control-center/src/core/waiter.mjs', 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);\n'],
+    ]);
+    fs.mkdirSync(path.join(tmp, 'control-center', 'src', 'core'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'control-center', 'src', 'core', 'waiter.mjs'), 'export const x = 1;\n', 'utf8');
+    const rep = scanDefectImmunity({ repoRoot: tmp, useDebtRegister: false, stagedOverrides });
+    const codes = new Set(rep.findings.map((f) => f.code).filter(Boolean));
+    assert.ok(codes.has('CSP_UNSAFE_INLINE_SCRIPT'), `Expected CSP_UNSAFE_INLINE_SCRIPT in ${[...codes].join(',')}`);
+    assert.ok(codes.has('BLOCKING_ATOMICS_WAIT'), `Expected BLOCKING_ATOMICS_WAIT in ${[...codes].join(',')}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });

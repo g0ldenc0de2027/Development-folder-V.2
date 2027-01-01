@@ -202,6 +202,7 @@ $null = & git -C $repoRoot config --local --unset-all core.hooksPath 2>$null
 if ($LASTEXITCODE -notin @(0, 5)) {
     throw 'PORTABLE_HOOK_UNSET_HOOKSPATH_FAILED'
 }
+$global:LASTEXITCODE = 0
 if (-not (Test-Path -LiteralPath $hooksDir -PathType Container)) {
     [void][IO.Directory]::CreateDirectory($hooksDir)
 }

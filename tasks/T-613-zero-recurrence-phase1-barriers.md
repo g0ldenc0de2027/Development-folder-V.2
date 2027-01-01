@@ -37,12 +37,14 @@
 - `orchestrator/src/runtime/canary.mjs`
 - `scripts/df-defect-immunity.mjs`
 - `scripts/df.ps1`
+- `scripts/github/install-portable-hooks.ps1`
 - `scripts/lib/DfCliDeskOrch.ps1`
 - `scripts/lib/QualityGateBatch.psm1`
 - `scripts/lib/defect-immunity-v2.mjs`
 - `scripts/quality-gate.ps1`
 - `scripts/verify-desktop-ui-live-canary.mjs`
 - `scripts/verify-diff-checkwash.mjs`
+- `scripts/verify-staged-shift-left.mjs`
 - `scripts/verify-targeted-mutation.mjs`
 - `scripts/verify-test-oracles.mjs`
 - `tasks/INDEX.md`

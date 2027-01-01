@@ -1158,6 +1158,10 @@ if ($gateExit -eq 0) {
         if ($env:CI -eq 'true' -or $env:GITHUB_ACTIONS -eq 'true') {
             $gateExit = 1
         }
+    } elseif ($SkipRegressionSuites -and $DelegatedToCiShards) {
+        Write-Output 'QUALITY-GATE=DELEGATED-PASS'
+    } elseif ($SuitesOnly) {
+        Write-Output 'QUALITY-GATE=SHARD-PASS'
     } else {
         Write-Output 'QUALITY-GATE=PASS'
     }

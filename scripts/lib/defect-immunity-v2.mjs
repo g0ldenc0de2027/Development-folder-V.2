@@ -55,9 +55,32 @@ function listFiles(dir, predicate, opts = undefined) {
   return walkRepoFiles(dir, predicate, opts).sort();
 }
 
-export function loadDebtRegister(repoRoot) {
+function makeFileReader(repoRoot, stagedOverrides) {
+  return (filePath) => {
+    if (stagedOverrides && stagedOverrides.size > 0) {
+      const rel = relPosix(repoRoot, filePath);
+      if (stagedOverrides.has(rel)) {
+        const val = stagedOverrides.get(rel);
+        return val === null ? null : String(val).replace(/^\uFEFF/, '');
+      }
+    }
+    return readTextIfExists(filePath);
+  };
+}
+
+function readJsonWithReader(reader, filePath) {
+  const txt = reader(filePath);
+  if (txt === null) return null;
+  try {
+    return JSON.parse(txt);
+  } catch {
+    return { __parseError: true };
+  }
+}
+
+export function loadDebtRegister(repoRoot, reader = readTextIfExists) {
   const regPath = path.join(repoRoot, 'config', 'remediation-debt-register.json');
-  const raw = readJsonIfExists(regPath);
+  const raw = readJsonWithReader(reader, regPath);
   if (raw === null) return { exists: false, data: null, entryMap: new Map(), error: null };
   if (raw.__parseError) return { exists: true, data: null, entryMap: new Map(), error: 'INVALID_JSON' };
   const entries = Array.isArray(raw.entries) ? raw.entries : [];
@@ -69,21 +92,78 @@ export function loadDebtRegister(repoRoot) {
   return { exists: true, data: raw, entryMap, error: null };
 }
 
+function stripCommentsAndLiterals(src) {
+  const s = String(src || '');
+  let out = '';
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    const next = s[i + 1];
+    if (ch === '/' && next === '/') {
+      while (i < s.length && s[i] !== '\n') i += 1;
+      out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < s.length && !(s[i] === '*' && s[i + 1] === '/')) {
+        if (s[i] === '\n') out += '\n';
+        i += 1;
+      }
+      i += 1;
+      out += ' ';
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const q = ch;
+      i += 1;
+      out += ' ';
+      while (i < s.length && s[i] !== q) {
+        if (s[i] === '\\') { i += 2; continue; }
+        if (s[i] === '\n') out += '\n';
+        i += 1;
+      }
+      out += ' ';
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function hasUnsafeInlineScriptCsp(html) {
+  for (const m of String(html || '').matchAll(/<meta\b[^>]*http-equiv\s*=\s*["']?Content-Security-Policy["']?[^>]*>/gi)) {
+    const tag = m[0];
+    const contentMatch = tag.match(/\bcontent\s*=\s*"([^"]*)"/i) || tag.match(/\bcontent\s*=\s*'([^']*)'/i);
+    if (!contentMatch) continue;
+    for (const dir of contentMatch[1].split(';')) {
+      const tokens = dir.trim().split(/\s+/);
+      if (tokens[0] && tokens[0].toLowerCase() === 'script-src') {
+        if (tokens.slice(1).some((t) => t.toLowerCase() === "'unsafe-inline'")) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function stripCommentsForScan(src) {
   return String(src || '')
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/(^|[^:\\])\/\/.*$/gm, '$1');
 }
 
-function checkImm08EntryPointTests(repoRoot, addFinding) {
+function checkImm08EntryPointTests(repoRoot, readFile, addFinding) {
   const testRoots = ['tests', 'control-center/test', 'orchestrator/test', 'desktop/test'];
   const entryPointRe = /\binvokeTool\s*\(|\/api\/ui\/tool|createControlCenterServer|createDesktopServer/;
   for (const rootRel of testRoots) {
     const files = listFiles(path.join(repoRoot, rootRel), (_p, n) => /\.(?:test|spec)\.mjs$/i.test(n));
     for (const f of files) {
       const rel = relPosix(repoRoot, f);
-      const src = stripCommentsForScan(readTextIfExists(f) || '');
-      if (/\.\s*handler\s*\(/.test(src) && !entryPointRe.test(src)) {
+      const raw = readFile(f);
+      if (raw === null) continue;
+      const src = stripCommentsAndLiterals(raw);
+      if (/\.\s*handler\s*\(/.test(src) && !entryPointRe.test(stripCommentsForScan(raw))) {
         addFinding(
           'IMM-08',
           rel,
@@ -95,14 +175,15 @@ function checkImm08EntryPointTests(repoRoot, addFinding) {
   }
 }
 
-function checkImm09ProbeAndExecutionPath(repoRoot, addFinding) {
+function checkImm09ProbeAndExecutionPath(repoRoot, readFile, addFinding) {
   const srcRoots = ['control-center/src', 'orchestrator/src', 'desktop/src'];
   const allSrcFiles = srcRoots.flatMap((r) => listFiles(path.join(repoRoot, r), (_p, n) => /\.(?:mjs|js)$/i.test(n)));
   const strippedByRel = new Map();
 
   for (const f of allSrcFiles) {
     const rel = relPosix(repoRoot, f);
-    const raw = readTextIfExists(f) || '';
+    const raw = readFile(f);
+    if (raw === null) continue;
     const src = stripCommentsForScan(raw);
     strippedByRel.set(rel, src);
 
@@ -179,7 +260,7 @@ function checkImm09ProbeAndExecutionPath(repoRoot, addFinding) {
   }
 }
 
-function checkImm10CrossLanguageSecurity(repoRoot, addFinding) {
+function checkImm10CrossLanguageSecurity(repoRoot, readFile, addFinding) {
   const roots = ['control-center/src', 'orchestrator/src', 'desktop/src', 'scripts'];
   const exts = new Set(['.ps1', '.psm1', '.mjs', '.js', '.html']);
   for (const r of roots) {
@@ -190,7 +271,8 @@ function checkImm10CrossLanguageSecurity(repoRoot, addFinding) {
       const rel = relPosix(repoRoot, f);
       if (IMM10_DETECTOR_ALLOWLIST.has(rel)) continue;
       const ext = path.extname(rel).toLowerCase();
-      const raw = readTextIfExists(f) || '';
+      const raw = readFile(f);
+      if (raw === null) continue;
 
       if ((ext === '.mjs' || ext === '.js') && /Add-Type\s+-TypeDefinition/i.test(raw)) {
         addFinding('IMM-10', rel, 'Inline Add-Type -TypeDefinition hidden inside JS/MJS string bypasses PS AST G04', 'ADD_TYPE_IN_JS');
@@ -207,17 +289,29 @@ function checkImm10CrossLanguageSecurity(repoRoot, addFinding) {
         if (cmdLines.length > 0) {
           addFinding('IMM-10', rel, 'Direct cmd /c shell invocation detected (prefer direct executable argv)', 'CMD_SLASH_C');
         }
+        if ((rel.startsWith('control-center/src/') || rel.startsWith('desktop/src/')) && (ext === '.mjs' || ext === '.js')) {
+          const codeOnly = stripCommentsAndLiterals(raw);
+          if (/\bAtomics\s*\.\s*wait\s*\(/.test(codeOnly)) {
+            addFinding('IMM-10', rel, 'Blocking Atomics.wait() forbidden in server/UI runtime code', 'BLOCKING_ATOMICS_WAIT');
+          }
+        }
+        if (ext === '.mjs' || ext === '.js') {
+          const codeOnly = stripCommentsForScan(raw);
+          if (/\bimport\s*\([^)]*\b(?:flags|argv)\b[^)]*(?:projectRoot|project-root|repoRoot)?/i.test(codeOnly)) {
+            addFinding('IMM-10', rel, 'Untrusted dynamic import() derived from CLI flags/argv is forbidden', 'UNTRUSTED_DYNAMIC_IMPORT');
+          }
+        }
       }
-      if (ext === '.html' && /script-src[^;\n"]*'unsafe-inline'/i.test(raw)) {
+      if (ext === '.html' && hasUnsafeInlineScriptCsp(raw)) {
         addFinding('IMM-10', rel, "HTML CSP allows script-src 'unsafe-inline'", 'CSP_UNSAFE_INLINE_SCRIPT');
       }
     }
   }
 }
 
-function checkImm11ZeroExclusionDiscovery(repoRoot, addFinding) {
+function checkImm11ZeroExclusionDiscovery(repoRoot, readFile, addFinding) {
   // 1. control-center/package.json ds:audit covers all src/ui/**/*.{mjs,css,html}
-  const ccPkg = readJsonIfExists(path.join(repoRoot, 'control-center', 'package.json'));
+  const ccPkg = readJsonWithReader(readFile, path.join(repoRoot, 'control-center', 'package.json'));
   if (ccPkg && !ccPkg.__parseError) {
     const dsAudit = String(ccPkg?.scripts?.['ds:audit'] || '');
     const uiDir = path.join(repoRoot, 'control-center', 'src', 'ui');
@@ -246,12 +340,12 @@ function checkImm11ZeroExclusionDiscovery(repoRoot, addFinding) {
   // 3. Every tests/*.ps1 is accounted for by quality-gate.ps1 or invoked by a registered suite or opt-in contract list
   const qgPath = path.join(repoRoot, 'scripts', 'quality-gate.ps1');
   const qgBatchPath = path.join(repoRoot, 'scripts', 'lib', 'QualityGateBatch.psm1');
-  const qgText = readTextIfExists(qgPath) || '';
-  const qgBatchText = readTextIfExists(qgBatchPath) || '';
+  const qgText = readFile(qgPath) || '';
+  const qgBatchText = readFile(qgBatchPath) || '';
   const testsDir = path.join(repoRoot, 'tests');
   if (fs.existsSync(testsDir) && qgText) {
     const psTests = listFiles(testsDir, (_p, n) => n.endsWith('.ps1'));
-    const allTestCorpus = psTests.map((f) => ({ rel: relPosix(repoRoot, f), name: path.basename(f), src: readTextIfExists(f) || '' }));
+    const allTestCorpus = psTests.map((f) => ({ rel: relPosix(repoRoot, f), name: path.basename(f), src: readFile(f) || '' }));
     const combinedQg = `${qgText}\n${qgBatchText}`;
     const hasAutoDiscovery = /Assert-AllPsTestsCovered/.test(qgText) || /uncovered checks script\(s\)/.test(qgText);
     const uncovered = [];
@@ -274,8 +368,8 @@ function checkImm11ZeroExclusionDiscovery(repoRoot, addFinding) {
   // 4. Desktop allowlist parity against control-center/capabilities.json
   const mainPath = path.join(repoRoot, 'desktop', 'src', 'main.mjs');
   const capsPath = path.join(repoRoot, 'control-center', 'capabilities.json');
-  const mainSrc = readTextIfExists(mainPath);
-  const caps = readJsonIfExists(capsPath);
+  const mainSrc = readFile(mainPath);
+  const caps = readJsonWithReader(readFile, capsPath);
   if (mainSrc && caps && !caps.__parseError) {
     const allowMatch = mainSrc.match(/export\s+const\s+DESKTOP_ALLOWED_UI_TOOLS\s*=\s*Object\.freeze\s*\(\s*\[([\s\S]*?)\]\s*\)/);
     const knownTools = new Set([
@@ -291,7 +385,7 @@ function checkImm11ZeroExclusionDiscovery(repoRoot, addFinding) {
       if (unknown.length > 0) {
         addFinding('IMM-11', 'desktop/src/main.mjs', `DESKTOP_ALLOWED_UI_TOOLS references unknown tools: ${unknown.join(', ')}`, 'DESKTOP_UNKNOWN_TOOL');
       }
-      const appMjsSrc = readTextIfExists(path.join(repoRoot, 'control-center', 'src', 'ui', 'app.mjs')) || '';
+      const appMjsSrc = readFile(path.join(repoRoot, 'control-center', 'src', 'ui', 'app.mjs')) || '';
       const createProjectAdvertised = /\bcanCreateProject\s*:\s*(?:!allowLan|true)\b/.test(mainSrc)
         || /const\s+canCreateProject\s*=.*app_workspace_action/.test(appMjsSrc);
       if (createProjectAdvertised) {
@@ -304,8 +398,8 @@ function checkImm11ZeroExclusionDiscovery(repoRoot, addFinding) {
   }
 }
 
-function checkImm12RatchetsAndDebtRegister(repoRoot, debtInfo, addFinding) {
-  const shelfBase = readJsonIfExists(path.join(repoRoot, 'config', 'shelfware-baseline.json'));
+function checkImm12RatchetsAndDebtRegister(repoRoot, debtInfo, readFile, addFinding) {
+  const shelfBase = readJsonWithReader(readFile, path.join(repoRoot, 'config', 'shelfware-baseline.json'));
   const debtCap = Number.isInteger(debtInfo?.data?.maxTestOnlyUnreferencedExports)
     ? debtInfo.data.maxTestOnlyUnreferencedExports
     : 27;
@@ -316,12 +410,12 @@ function checkImm12RatchetsAndDebtRegister(repoRoot, debtInfo, addFinding) {
     }
   }
 
-  const oraclesSrc = readTextIfExists(path.join(repoRoot, 'scripts', 'verify-test-oracles.mjs'));
+  const oraclesSrc = readFile(path.join(repoRoot, 'scripts', 'verify-test-oracles.mjs'));
   if (oraclesSrc !== null && !oraclesSrc.includes('vm\\.runIn(?:New)?Context')) {
     addFinding('IMM-12', 'scripts/verify-test-oracles.mjs', 'ORACLE011 lacks vm.runInContext / vm.runInNewContext execution recognition', 'ORACLE011_FIX_MISSING');
   }
 
-  const qgSrc = readTextIfExists(path.join(repoRoot, 'scripts', 'quality-gate.ps1'));
+  const qgSrc = readFile(path.join(repoRoot, 'scripts', 'quality-gate.ps1'));
   if (qgSrc !== null && /PASS-PARTIAL/.test(qgSrc)) {
     addFinding('IMM-12', 'scripts/quality-gate.ps1', 'QUALITY-GATE=PASS-PARTIAL is forbidden (must emit INCOMPLETE and fail closed in CI)', 'PASS_PARTIAL_FORBIDDEN');
   }
@@ -368,32 +462,38 @@ function checkImm12RatchetsAndDebtRegister(repoRoot, debtInfo, addFinding) {
   }
 }
 
-function checkImm13MutationGateWired(repoRoot, addFinding) {
+function checkImm13MutationGateWired(repoRoot, readFile, addFinding) {
   const mutPath = path.join(repoRoot, 'scripts', 'verify-targeted-mutation.mjs');
-  const mutSrc = readTextIfExists(mutPath);
-  if (mutSrc === null) {
+  const mutRaw = readFile(mutPath);
+  if (mutRaw === null) {
     addFinding('IMM-13', 'scripts/verify-targeted-mutation.mjs', 'Missing targeted mutation gate script', 'MUTATION_GATE_MISSING');
     return;
   }
-  const missingOwners = CRITICAL_MUTATION_OWNERS.filter((owner) => !mutSrc.includes(owner));
+  const mutCodeOnly = stripCommentsForScan(mutRaw);
+  const missingOwners = CRITICAL_MUTATION_OWNERS.filter((owner) => !mutCodeOnly.includes(owner));
   if (missingOwners.length > 0) {
     addFinding('IMM-13', 'scripts/verify-targeted-mutation.mjs', `Missing critical state owner(s): ${missingOwners.join(', ')}`, 'MUTATION_OWNER_MISSING');
   }
-  const rateMatch = mutSrc.match(/MIN_KILL_RATE_PCT\s*=\s*(\d+)/);
+  const rateMatch = mutCodeOnly.match(/export\s+const\s+MIN_KILL_RATE_PCT\s*=\s*(\d+)/)
+    || mutCodeOnly.match(/\bMIN_KILL_RATE_PCT\s*=\s*(\d+)/);
   if (!rateMatch || Number(rateMatch[1]) < 75) {
     addFinding('IMM-13', 'scripts/verify-targeted-mutation.mjs', 'MIN_KILL_RATE_PCT must be >= 75', 'MUTATION_THRESHOLD_TOO_LOW');
   }
-  const qgSrc = readTextIfExists(path.join(repoRoot, 'scripts', 'quality-gate.ps1')) || '';
+  const qgSrc = (readFile(path.join(repoRoot, 'scripts', 'quality-gate.ps1')) || '')
+    .split(/\r?\n/)
+    .filter((l) => !/^\s*#/.test(l))
+    .join('\n');
   if (!qgSrc.includes('verify-targeted-mutation.mjs') || !/verify-targeted-mutation\.mjs[^\n]*block/i.test(qgSrc)) {
     addFinding('IMM-13', 'scripts/quality-gate.ps1', 'verify-targeted-mutation.mjs must be wired in --mode block inside quality-gate.ps1', 'MUTATION_GATE_UNWIRED');
   }
 }
 
-export function runImmunityV2Rules({ repoRoot, addFinding, debtInfo }) {
-  checkImm08EntryPointTests(repoRoot, addFinding);
-  checkImm09ProbeAndExecutionPath(repoRoot, addFinding);
-  checkImm10CrossLanguageSecurity(repoRoot, addFinding);
-  checkImm11ZeroExclusionDiscovery(repoRoot, addFinding);
-  checkImm12RatchetsAndDebtRegister(repoRoot, debtInfo, addFinding);
-  checkImm13MutationGateWired(repoRoot, addFinding);
+export function runImmunityV2Rules({ repoRoot, addFinding, debtInfo, stagedOverrides = null }) {
+  const readFile = makeFileReader(repoRoot, stagedOverrides);
+  checkImm08EntryPointTests(repoRoot, readFile, addFinding);
+  checkImm09ProbeAndExecutionPath(repoRoot, readFile, addFinding);
+  checkImm10CrossLanguageSecurity(repoRoot, readFile, addFinding);
+  checkImm11ZeroExclusionDiscovery(repoRoot, readFile, addFinding);
+  checkImm12RatchetsAndDebtRegister(repoRoot, debtInfo, readFile, addFinding);
+  checkImm13MutationGateWired(repoRoot, readFile, addFinding);
 }

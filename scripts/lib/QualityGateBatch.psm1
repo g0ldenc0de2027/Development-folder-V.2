@@ -155,6 +155,13 @@ function Assert-AllPsTestsCovered {
                 }
             }
             foreach ($cmd in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $true)) {
+                $cmdName = $cmd.GetCommandName()
+                $isExecCall = (
+                    $cmd.InvocationOperator -in @([Management.Automation.Language.TokenKind]::Ampersand, [Management.Automation.Language.TokenKind]::Dot) -or
+                    ($null -ne $cmdName -and $cmdName -match '(?i)(?:^|[\\/])(?:pwsh|powershell)(?:\.exe)?$') -or
+                    ($null -ne $cmdName -and $cmdName -match '(?i)-checks\.ps1$')
+                )
+                if (-not $isExecCall) { continue }
                 foreach ($strAst in $cmd.FindAll({ param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] }, $true)) {
                     foreach ($c in $discoveredChecks) {
                         if ($strAst.Value.EndsWith($c, [StringComparison]::OrdinalIgnoreCase)) {

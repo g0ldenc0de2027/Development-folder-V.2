@@ -152,10 +152,11 @@ export function runCli(argv = process.argv.slice(2)) {
   }
   if (command === 'canary') {
     return {
-      exitCode: 0,
+      exitCode: 2,
       data: {
         command: 'canary',
-        ok: true,
+        ok: false,
+        error: 'ERR_ASYNC_REQUIRED',
         asyncRequired: true,
         note: 'Invoke via CLI entrypoint or await runOrchCanaryCommand() to execute the live ARBITER E2E canary.',
       },

@@ -5,7 +5,7 @@
   "policy": "strictly_decreasing_zero_new_debt",
   "targetFinalCount": 0,
   "targetZeroWave": "R2",
-  "maxEntries": 44,
+  "maxEntries": 47,
   "maxTestOnlyUnreferencedExports": 27,
   "allowedImpIds": [
     "IMP-0339",
@@ -73,6 +73,9 @@
     { "id": "DEBT-041", "ruleId": "IMM-13", "impId": "IMP-0350", "wave": "R0", "file": "orchestrator/src/ledger/state-machine.mjs", "code": "MUTATION_BELOW_75", "floorKillRatePct": 16.7, "reason": "Pre-existing targeted mutation kill rate 16.7% (1/6) on 2ac8e91; non-regressing floor ratchet until Phase 2 reaches >=75%" },
     { "id": "DEBT-042", "ruleId": "IMM-13", "impId": "IMP-0349", "wave": "R2", "file": "control-center/src/core/execution-intent-store.mjs", "code": "MUTATION_BELOW_75", "floorKillRatePct": 25, "reason": "Pre-existing targeted mutation kill rate 25.0% (2/8) on 2ac8e91; non-regressing floor ratchet until Phase 2 reaches >=75%" },
     { "id": "DEBT-043", "ruleId": "IMM-13", "impId": "IMP-0354", "wave": "R0", "file": "control-center/src/core/win-safe-io.mjs", "code": "MUTATION_BELOW_75", "floorKillRatePct": 12.5, "reason": "Pre-existing targeted mutation kill rate 12.5% (1/8) on 2ac8e91; non-regressing floor ratchet until Phase 2 reaches >=75%" },
-    { "id": "DEBT-044", "ruleId": "IMM-13", "impId": "IMP-0355", "wave": "R0", "file": "orchestrator/src/adapters/credential-broker.mjs", "code": "MUTATION_BELOW_75", "floorKillRatePct": 12.5, "reason": "Pre-existing targeted mutation kill rate 12.5% (1/8) on 2ac8e91; non-regressing floor ratchet until Phase 2 reaches >=75%" }
+    { "id": "DEBT-044", "ruleId": "IMM-13", "impId": "IMP-0355", "wave": "R0", "file": "orchestrator/src/adapters/credential-broker.mjs", "code": "MUTATION_BELOW_75", "floorKillRatePct": 12.5, "reason": "Pre-existing targeted mutation kill rate 12.5% (1/8) on 2ac8e91; non-regressing floor ratchet until Phase 2 reaches >=75%" },
+    { "id": "DEBT-045", "ruleId": "IMM-10", "impId": "IMP-0357", "wave": "R1", "file": "control-center/src/core/cache-engine.mjs", "code": "BLOCKING_ATOMICS_WAIT", "reason": "Pre-existing Atomics.wait() blocks event loop up to 5000ms on 2ac8e91 (DF-PRF01)" },
+    { "id": "DEBT-046", "ruleId": "IMM-10", "impId": "IMP-0352", "wave": "R1", "file": "control-center/src/core/llm-circuit-breaker-store.mjs", "code": "BLOCKING_ATOMICS_WAIT", "reason": "Pre-existing Atomics.wait() sleep in circuit breaker persistence on 2ac8e91 (DF-SYS08)" },
+    { "id": "DEBT-047", "ruleId": "IMM-10", "impId": "IMP-0354", "wave": "R0", "file": "control-center/src/core/win-safe-io.mjs", "code": "BLOCKING_ATOMICS_WAIT", "reason": "Pre-existing Atomics.wait() sync sleep helper in win-safe-io on 2ac8e91 (DF-SEC04)" }
   ]
 }
