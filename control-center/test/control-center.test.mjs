@@ -516,7 +516,7 @@ async function createDashboardProbe(t, prepare = async () => {}) {
     hasTool: name => name === 'app_test_update_label',
     invokeTool: async () => ({ updated: true }),
   };
-  const server = createControlCenterMcpServer({ registry });
+  const server = createControlCenterMcpServer({ registry }, { callerAudience: 'app' });
   const client = new Client({ name: 'snapshot-probe', version: '1' });
   const [a, b] = InMemoryTransport.createLinkedPair();
   t.after(async () => { await client.close(); await server.close(); });
@@ -945,18 +945,54 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   assert.equal(uiContent.mimeType, 'text/html;profile=mcp-app');
   assert.ok(uiContent.text.length > 8000 && Buffer.byteLength(uiContent.text, 'utf8') < 2 * 1024 * 1024);
 
-  const dashRes = await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
-  const dash = dashRes.structuredContent;
-  const sessionToken = dash.sessionToken;
-  assert.ok(typeof sessionToken === 'string' && sessionToken.length >= 32);
-  assert.equal(dash.modules.length, 19);
-  assert.equal(dash.groups.length, 5);
+  // Z2-001: Unauthenticated stdio model transport must deny app_get_dashboard & app_register_extension and never leak sessionToken.
+  const deniedDash = await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
+  assert.equal(deniedDash.isError, true);
+  assert.match(deniedDash.structuredContent.error, /TOOL_VISIBILITY_DENIED:app_get_dashboard/);
+  assert.equal(Object.hasOwn(deniedDash.structuredContent, 'sessionToken'), false);
+
+  const deniedExt = await rpc('tools/call', {
+    name: 'app_register_extension',
+    arguments: { id: 'model-blocked-ext', title: 'Blocked', subcommand: ['version'], confirmAction: true },
+  });
+  assert.equal(deniedExt.isError, true);
+  assert.match(deniedExt.structuredContent.error, /TOOL_VISIBILITY_DENIED:app_register_extension/);
 
   const openRes = await rpc('tools/call', { name: 'open_control_center', arguments: {} });
   assert.equal(openRes.structuredContent.dashboard.sessionToken, undefined);
 
+  // Authenticated app-surface workflow via InMemoryTransport with out-of-band ctx.sessionToken
+  const appCtx = createControlCenterContext({
+    pluginRoot: CC_ROOT,
+    dataDir: sb.dataDir,
+    hubRoot: sb.hubRoot,
+    v2Root: sb.dir,
+    kbRoot: sb.dir,
+    devRoot: sb.dir,
+  });
+  const appServer = createControlCenterMcpServer(appCtx, { callerAudience: 'app' });
+  const appClient = new Client({ name: 'test-app-harness', version: '1.0' });
+  const [appA, appB] = InMemoryTransport.createLinkedPair();
+  t.after(async () => {
+    await appClient.close();
+    await appServer.close();
+  });
+  await appServer.connect(appA);
+  await appClient.connect(appB);
+  const appRpc = async (method, params = {}) => {
+    if (method === 'tools/call') return appClient.callTool(params);
+    throw new Error(`Unsupported appRpc method: ${method}`);
+  };
+
+  const dashRes = await appRpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
+  const dash = dashRes.structuredContent;
+  const sessionToken = appCtx.sessionToken;
+  assert.equal(Object.hasOwn(dash, 'sessionToken'), false);
+  assert.equal(dash.modules.length, 19);
+  assert.equal(dash.groups.length, 5);
+
   // Write authorization & confirmation enforcement
-  const unauthRes = await rpc('tools/call', {
+  const unauthRes = await appRpc('tools/call', {
     name: 'app_register_extension',
     arguments: {
       id: 'unauth-ext',
@@ -968,7 +1004,7 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   assert.equal(unauthRes.isError, true);
   assert.match(unauthRes.structuredContent.error, /WRITE_ACTION_UNAUTHORIZED/);
 
-  const unconfirmedRes = await rpc('tools/call', {
+  const unconfirmedRes = await appRpc('tools/call', {
     name: 'app_register_extension',
     arguments: {
       id: 'unconfirmed-ext',
@@ -981,7 +1017,7 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   assert.match(unconfirmedRes.structuredContent.error, /CONFIRMATION_REQUIRED/);
 
   // Zero-code custom extension lifecycle
-  const extReg = await rpc('tools/call', {
+  const extReg = await appRpc('tools/call', {
     name: 'app_register_extension',
     arguments: {
       id: 'custom-version-check',
@@ -995,11 +1031,11 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   });
   assert.equal(extReg.structuredContent.ok, true);
 
-  const dashAfter = await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
+  const dashAfter = await appRpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
   assert.ok(dashAfter.structuredContent.summaries['extensions-system'].extensions.some((e) => e.id === 'custom-version-check'));
 
   // AI Task Ticket CRUD E2E (including CTRL-03 traversal, unsafe testCommand, and bad schema rejection)
-  const blockedRes = await rpc('tools/call', {
+  const blockedRes = await appRpc('tools/call', {
     name: 'app_create_ai_ticket',
     arguments: {
       id: 'BAD-CTRL03',
@@ -1011,7 +1047,7 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   assert.equal(blockedRes.isError, true);
   assert.match(blockedRes.structuredContent.error, /CTRL03_PROTECTED_PATH_VIOLATION/);
 
-  const unsafeTestCmdRes = await rpc('tools/call', {
+  const unsafeTestCmdRes = await appRpc('tools/call', {
     name: 'app_create_ai_ticket',
     arguments: {
       id: 'BAD-TESTCMD',
@@ -1024,21 +1060,21 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   assert.equal(unsafeTestCmdRes.isError, true);
   assert.match(unsafeTestCmdRes.structuredContent.error, /UNSAFE_TEST_COMMAND/);
 
-  const badArgsRes = await rpc('tools/call', {
+  const badArgsRes = await appRpc('tools/call', {
     name: 'app_backup_action',
     arguments: { action: 'invalid_action' },
   });
   assert.equal(badArgsRes.isError, true);
   assert.match(badArgsRes.structuredContent.error, /INVALID_TOOL_ARGS/);
 
-  const unconfirmedBackup = await rpc('tools/call', {
+  const unconfirmedBackup = await appRpc('tools/call', {
     name: 'app_backup_action',
     arguments: { action: 'backup_run', _appToken: sessionToken },
   });
   assert.equal(unconfirmedBackup.isError, true);
   assert.match(unconfirmedBackup.structuredContent.error, /CONFIRMATION_REQUIRED/);
 
-  const createTicketRes = await rpc('tools/call', {
+  const createTicketRes = await appRpc('tools/call', {
     name: 'app_create_ai_ticket',
     arguments: {
       id: 'V2-T900-SAMPLE',
@@ -1054,14 +1090,14 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   });
   assert.equal(createTicketRes.structuredContent.ok, true);
 
-  const unconfirmedDel = await rpc('tools/call', {
+  const unconfirmedDel = await appRpc('tools/call', {
     name: 'app_delete_ai_ticket',
     arguments: { ticketId: 'V2-T900-SAMPLE', manifestName: 'tickets-custom.json', _appToken: sessionToken },
   });
   assert.equal(unconfirmedDel.isError, true);
   assert.match(unconfirmedDel.structuredContent.error, /CONFIRMATION_REQUIRED/);
 
-  const delTicketRes = await rpc('tools/call', {
+  const delTicketRes = await appRpc('tools/call', {
     name: 'app_delete_ai_ticket',
     arguments: {
       ticketId: 'V2-T900-SAMPLE',
@@ -1072,13 +1108,13 @@ test('MCP stdio server v1.0.0 exposes 11 modules, provider CRUD, pricing CRUD, a
   });
   assert.equal(delTicketRes.structuredContent.ok, true);
 
-  const extRem = await rpc('tools/call', {
+  const extRem = await appRpc('tools/call', {
     name: 'app_remove_extension',
     arguments: { extensionId: 'custom-version-check', _appToken: sessionToken, confirmAction: true },
   });
   assert.equal(extRem.structuredContent.ok, true);
 
-  const pvRes = await rpc('tools/call', { name: 'app_project_viewer_action', arguments: { action: 'status' } });
+  const pvRes = await appRpc('tools/call', { name: 'app_project_viewer_action', arguments: { action: 'status' } });
   assert.equal(pvRes.structuredContent.ok, true);
   assert.equal(pvRes.structuredContent.projectViewer.configured, false);
 });
@@ -1289,13 +1325,35 @@ test('T-258: config CAS conflict detection, default-extensions fallback, Process
   const st1 = await rpc('tools/call', { name: 'get_control_center_status', arguments: {} });
   const st2 = await rpc('tools/call', { name: 'get_control_center_status', arguments: {} });
   assert.equal(st1.structuredContent.generatedAtUtc, st2.structuredContent.generatedAtUtc);
-  const dashTok = (await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } })).structuredContent.sessionToken;
-  await rpc('tools/call', {
+  const deniedDash = await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
+  assert.equal(deniedDash.isError, true);
+  assert.match(deniedDash.structuredContent.error, /TOOL_VISIBILITY_DENIED:app_get_dashboard/);
+
+  // Verify cache invalidation on authenticated app-surface server
+  const cacheCtx = createControlCenterContext({
+    pluginRoot: CC_ROOT,
+    dataDir: sb.dataDir,
+    hubRoot: sb.hubRoot,
+    v2Root: sb.dir,
+    kbRoot: sb.dir,
+    devRoot: sb.dir,
+  });
+  const cacheSrv = createControlCenterMcpServer(cacheCtx, { callerAudience: 'app' });
+  const cacheCli = new Client({ name: 't258-cache-app', version: '1.0' });
+  const [cA, cB] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await cacheCli.close(); await cacheSrv.close(); });
+  await cacheSrv.connect(cA);
+  await cacheCli.connect(cB);
+  const c1 = await cacheCli.callTool({ name: 'get_control_center_status', arguments: {} });
+  const c2 = await cacheCli.callTool({ name: 'get_control_center_status', arguments: {} });
+  assert.equal(c1.structuredContent.generatedAtUtc, c2.structuredContent.generatedAtUtc);
+  const dashTok = cacheCtx.sessionToken;
+  await cacheCli.callTool({
     name: 'app_register_extension',
     arguments: { id: 'cache-inv-test', title: 'Cache Inv', subcommand: ['version'], _appToken: dashTok, confirmAction: true },
   });
-  const st3 = await rpc('tools/call', { name: 'get_control_center_status', arguments: {} });
-  assert.notEqual(st3.structuredContent.generatedAtUtc, st1.structuredContent.generatedAtUtc);
+  const c3 = await cacheCli.callTool({ name: 'get_control_center_status', arguments: {} });
+  assert.notEqual(c3.structuredContent.generatedAtUtc, c1.structuredContent.generatedAtUtc);
 });
 
 test('T-267: mission-control validates real KB catalog/policy-lock and exposes templateInbox telemetry', async (t) => {
@@ -1483,12 +1541,31 @@ test('T-268: two-level 5-group/15-view navigation, embedded Project Analytics & 
   assert.ok(toolNames.has('app_project_analytics_query'));
   assert.ok(toolNames.has('app_template_action'));
 
-  const dashTok = (await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } })).structuredContent;
+  const deniedDash = await rpc('tools/call', { name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
+  assert.equal(deniedDash.isError, true);
+  assert.match(deniedDash.structuredContent.error, /TOOL_VISIBILITY_DENIED:app_get_dashboard/);
+
+  const appCtx = createControlCenterContext({
+    pluginRoot: CC_ROOT,
+    dataDir: sb.dataDir,
+    hubRoot: sb.hubRoot,
+    v2Root,
+    kbRoot: sb.dir,
+    devRoot: sb.dir,
+  });
+  const appSrv = createControlCenterMcpServer(appCtx, { callerAudience: 'app' });
+  const appCli = new Client({ name: 't268-app-test', version: '1.0' });
+  const [a1, b1] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await appCli.close(); await appSrv.close(); });
+  await appSrv.connect(a1);
+  await appCli.connect(b1);
+  const dashTok = (await appCli.callTool({ name: 'app_get_dashboard', arguments: { skipPrFetch: true } })).structuredContent;
+  assert.equal(Object.hasOwn(dashTok, 'sessionToken'), false);
   assert.equal(dashTok.summaries['template-evolution'].counts.pending, 1);
 
-  const unconfirmedUpgrade = await rpc('tools/call', {
+  const unconfirmedUpgrade = await appCli.callTool({
     name: 'app_template_action',
-    arguments: { action: 'upgrade_apply', _appToken: dashTok.sessionToken },
+    arguments: { action: 'upgrade_apply', _appToken: appCtx.sessionToken },
   });
   assert.equal(unconfirmedUpgrade.isError, true);
   assert.match(unconfirmedUpgrade.structuredContent.error, /CONFIRMATION_REQUIRED/);
@@ -6154,7 +6231,7 @@ async function planTransport(t, { projectViewer = null, onReply = (_, reply) => 
   const ctx = createControlCenterContext(roots);
   ctx.registry = createModuleRegistry([createProjectAnalyticsModule()]);
   ctx.projectViewer = projectViewer;
-  const server = createControlCenterMcpServer(ctx);
+  const server = createControlCenterMcpServer(ctx, { callerAudience: 'app' });
   const client = new Client({ name: 'plan-fixture', version: '1.0.0' }, { capabilities: {} });
   t.after(async () => {
     try { await client.close(); } finally {
@@ -6165,7 +6242,7 @@ async function planTransport(t, { projectViewer = null, onReply = (_, reply) => 
   await server.connect(callee);
   await client.connect(caller);
   t.mock.method(App.prototype, 'callServerTool', async (request) => onReply(request, await client.callTool(request)));
-  const ui = createAntigravityTransport();
+  const ui = createAntigravityTransport({ appSessionToken: ctx.sessionToken });
   const projects = path.join(sb.dir, 'Projects');
   const linked = path.join(projects, 'linked', 'plan');
   if (!projectViewer) await fs.mkdir(linked, { recursive: true });
@@ -6282,7 +6359,7 @@ for (const scenario of ['linked', 'profile', 'missing', 'wrong-id', 'unknown-pat
     const local = scenario === 'profile';
     const id = local ? 'standalone' : 'linked';
     let requests = 0;
-    const { linked, read, store } = await planTransport(t, {
+    const { ctx, linked, read, store } = await planTransport(t, {
       projectViewer: local ? { getStatus: async () => ({
         configured: true, running: false, lastFullProjects: [{ id, name: 'Standalone', sources: [] }],
       }) } : null,
@@ -6333,7 +6410,7 @@ for (const scenario of ['linked', 'profile', 'missing', 'wrong-id', 'unknown-pat
     };
     t.mock.method(App.prototype, 'connect', async () => {});
     t.mock.method(App.prototype, 'getHostCapabilities', () => ({}));
-    t.mock.method(App.prototype, 'getHostContext', () => ({}));
+    t.mock.method(App.prototype, 'getHostContext', () => ({ appSessionToken: ctx.sessionToken }));
     const ready = Promise.withResolvers();
     const interval = globalThis.setInterval;
     const timer = globalThis.setTimeout;
@@ -6633,7 +6710,7 @@ test('T-332: an unlinked profile and a Viewer-only baseline still work without a
 
 // T-333: keep the real form, transport and storage. Only the host DOM is
 // synthetic. Each imported window retains its own dashboard and draft.
-async function planWindows(t) {
+async function planWindows(t, appSessionToken = '') {
   const previous = Object.getOwnPropertyDescriptors(globalThis);
   t.after(() => {
     for (const name of ['window', 'document', 'DOMParser']) {
@@ -6651,7 +6728,7 @@ async function planWindows(t) {
     return null;
   });
   t.mock.method(App.prototype, 'connect', async () => {});
-  t.mock.method(App.prototype, 'getHostContext', () => ({}));
+  t.mock.method(App.prototype, 'getHostContext', () => (appSessionToken ? { appSessionToken } : {}));
   t.mock.method(App.prototype, 'getHostCapabilities', () => ({}));
   globalThis.DOMParser = class { parseFromString(markup) { return { body: { childNodes: [markup] } }; } };
   globalThis.window = { scrollY: 0, addEventListener: () => {} };
@@ -6718,7 +6795,7 @@ for (const order of ['hours-first', 'rate-first']) {
     const api = await planTransport(t);
     const file = path.join(api.linked, 'project-plan.json');
     await api.save('linked', 6);
-    const open = await planWindows(t);
+    const open = await planWindows(t, api.ctx.sessionToken);
     const hours = await open(order + '-a');
     const rate = await open(order + '-b');
     assert.deepEqual(hours.pair(), [6, 1500]);

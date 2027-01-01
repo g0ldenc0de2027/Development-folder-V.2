@@ -15,7 +15,12 @@ import { buildTokenWatchSummaryLine, collectTokenWatchSnapshot, readTokenWatchCo
 import { redactSecrets, resolveScopedPath } from '../core/redaction.mjs';
 import { attachProcessTeardown, startLivenessWatchdog, startPpidWatchdog } from '../core/mcp-hygiene.mjs';
 import { validateToolArgs } from '../modules/registry.mjs';
-import { isToolDestructiveByPolicy, resolveToolAuthClass } from '../core/tool-auth-policy.mjs';
+import {
+  assertToolVisibilityAllowed,
+  isToolDestructiveByPolicy,
+  resolveToolAuthClass,
+  timingSafeTokenMatch,
+} from '../core/tool-auth-policy.mjs';
 import { createRetainedEvidenceStore, paginateToolsCatalog } from '../core/mcp-economy.mjs';
 import { createControlCenterContext } from './engine-factory.mjs';
 
@@ -112,8 +117,9 @@ function buildCompactStatusText(dashboard) {
 
 function redactDashboardForModel(dashboard) {
   if (!dashboard || typeof dashboard !== 'object') return dashboard;
-  const summaries = dashboard.summaries;
-  if (!summaries || typeof summaries !== 'object') return dashboard;
+  const { sessionToken: _omittedSessionToken, ...withoutToken } = dashboard;
+  const summaries = withoutToken.summaries;
+  if (!summaries || typeof summaries !== 'object') return withoutToken;
 
   let nextSummaries = null;
   const ensureCopy = () => {
@@ -143,11 +149,17 @@ function redactDashboardForModel(dashboard) {
     };
   }
 
-  return nextSummaries ? { ...dashboard, summaries: nextSummaries } : dashboard;
+  return nextSummaries ? { ...withoutToken, summaries: nextSummaries } : withoutToken;
 }
 
-export function createControlCenterMcpServer(ctx) {
+export function createControlCenterMcpServer(ctx, options = {}) {
   const STATUS_CACHE_TTL_MS = 10_000;
+  const transportAudience = options?.callerAudience === 'app' ? 'app' : 'model';
+  const resolveMcpCallerAudience = (toolArgs) => (
+    transportAudience === 'app' || timingSafeTokenMatch(ctx?.sessionToken, toolArgs?._appToken)
+      ? 'app'
+      : 'model'
+  );
   const evidenceStore = createRetainedEvidenceStore();
   // A local-only request and one that includes external PRs are distinct
   // snapshots. Both maps have at most two entries per server.
@@ -488,6 +500,8 @@ export function createControlCenterMcpServer(ctx) {
       }
 
       if (name === 'app_get_dashboard') {
+        const callerAudience = resolveMcpCallerAudience(args);
+        assertToolVisibilityAllowed('app_get_dashboard', ['app'], callerAudience);
         const cleanArgs = validateToolArgs(name, {
           type: 'object',
           properties: {
@@ -499,17 +513,20 @@ export function createControlCenterMcpServer(ctx) {
           skipExternalPrFetch: cleanArgs?.skipPrFetch === true,
           forceRefresh: cleanArgs?.useCache !== true,
         });
+        const { sessionToken: _neverDiscloseSessionToken, ...safePayload } = dashboard && typeof dashboard === 'object' ? dashboard : {};
         return {
           content: [{ type: 'text', text: 'dashboard_ok' }],
-          structuredContent: {
-            ...dashboard,
-            sessionToken: ctx.sessionToken,
-          },
+          structuredContent: safePayload,
         };
       }
 
       if (ctx.registry.hasTool(name)) {
-        const result = await ctx.registry.invokeTool(name, args, ctx);
+        const callerAudience = resolveMcpCallerAudience(args);
+        const toolVisibility = typeof ctx.registry.getToolVisibility === 'function'
+          ? ctx.registry.getToolVisibility(name)
+          : ['app'];
+        assertToolVisibilityAllowed(name, toolVisibility, callerAudience);
+        const result = await ctx.registry.invokeTool(name, args, { ...ctx, callerAudience });
         const isReadOnly = typeof ctx.registry.isReadOnlyInvocation === 'function'
           ? ctx.registry.isReadOnlyInvocation(name, args)
           : false;

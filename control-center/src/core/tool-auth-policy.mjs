@@ -23,6 +23,25 @@ export function normalizeToolName(name) {
   return String(name ?? '').trim().toLowerCase();
 }
 
+export function normalizeCallerAudience(raw) {
+  return raw === 'app' ? 'app' : 'model';
+}
+
+function normalizeVisibilityList(visibility) {
+  if (!Array.isArray(visibility) || visibility.length === 0) return ['app'];
+  const normalized = visibility.filter((v) => v === 'app' || v === 'model');
+  return normalized.length > 0 ? normalized : ['app'];
+}
+
+export function assertToolVisibilityAllowed(toolName, visibility, callerAudience) {
+  const allowed = normalizeVisibilityList(visibility);
+  const audience = normalizeCallerAudience(callerAudience);
+  if (!allowed.includes(audience)) {
+    throw new Error(`TOOL_VISIBILITY_DENIED:${toolName}:audience=${audience}:allowed=${allowed.join(',')}`);
+  }
+  return true;
+}
+
 export function timingSafeTokenMatch(expectedToken, providedToken) {
   if (typeof expectedToken !== 'string' || !expectedToken || typeof providedToken !== 'string' || !providedToken) {
     return false;
@@ -384,8 +403,34 @@ export function evaluateToolPolicyKernel({
   projectId = 'v2:main',
   policy,
   nowMs = null,
+  visibility = null,
+  callerAudience = null,
 } = {}) {
   const normalizedName = normalizeToolName(toolName);
+  if (Array.isArray(visibility) && callerAudience !== null && callerAudience !== undefined) {
+    const allowed = normalizeVisibilityList(visibility);
+    const audience = normalizeCallerAudience(callerAudience);
+    if (!allowed.includes(audience)) {
+      const denyBody = {
+        schemaVersion: '1.0.0',
+        policyId: policy?.policyId || 'DF-CONTROL-CENTER-POLICY',
+        policyVersion: policy?.policyVersion || '1.0.0',
+        policyDigest: policyValueDigest(policy ?? null),
+        requestDigest: policyValueDigest({ toolName: normalizedName, args, visibility: allowed, callerAudience: audience }),
+        subjectDigest: policyValueDigest(subject ?? null),
+        resourceDigest: policyValueDigest({ resourceType: 'TOOL', resourceId: normalizedName || 'unknown', projectId }),
+        evidenceDigest: policyValueDigest(evidence ?? null),
+        approvalBindingDigest: policyValueDigest({ toolName: normalizedName, audience }),
+        decision: 'DENY',
+        reasons: ['TOOL_VISIBILITY_DENIED'],
+        obligations: [],
+      };
+      return {
+        ...denyBody,
+        decisionDigest: policyValueDigest(denyBody),
+      };
+    }
+  }
   const { authClass } = resolveToolAuthClass(normalizedName, args, declaredPolicy);
   if (!Object.hasOwn(AUTH_CLASS_TO_ACTION_EFFECT, authClass)) {
     throw new Error(`UNKNOWN_AUTH_CLASS:${authClass}`);

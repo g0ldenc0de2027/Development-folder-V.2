@@ -34,6 +34,11 @@ function readDesktopCsrfMeta(doc = typeof document !== 'undefined' ? document : 
   return String(meta?.getAttribute?.('content') || meta?.content || '').trim();
 }
 
+function readAppTokenMeta(doc = typeof document !== 'undefined' ? document : null) {
+  const meta = doc?.querySelector?.('meta[name="df-app-token"]');
+  return String(meta?.getAttribute?.('content') || meta?.content || '').trim();
+}
+
 /**
  * Returns true only for http:// or https:// external URLs.
  */
@@ -211,10 +216,12 @@ export function createDesktopHttpTransport({ baseUrl = '', fetchImpl = globalThi
 /**
  * IDE MCP App transport backed by @modelcontextprotocol/ext-apps.
  */
-export function createIdeExtAppsTransport(injectedApp = null) {
+export function createIdeExtAppsTransport(injectedApp = null, options = {}) {
   const app = injectedApp || new App({ name: 'DF Control Center', version: '1.0.0' }, {});
   let connected = false;
-  let sessionToken = '';
+  // Option A (Z2-001): never harvest sessionToken from app_get_dashboard over MCP.
+  // Accept out-of-band token only from explicit options, hostContext, or df-app-token meta tag.
+  let sessionToken = String(options?.appSessionToken || readAppTokenMeta() || '').trim();
   const listeners = {
     input: [],
     result: [],
@@ -226,12 +233,13 @@ export function createIdeExtAppsTransport(injectedApp = null) {
   };
 
   app.ontoolresult = (result) => {
-    const token = result?.structuredContent?.sessionToken;
-    if (typeof token === 'string' && token) sessionToken = token;
     for (const cb of listeners.result) cb(result);
   };
 
   app.onhostcontextchanged = (ctx) => {
+    if (typeof ctx?.appSessionToken === 'string' && ctx.appSessionToken.trim()) {
+      sessionToken = ctx.appSessionToken.trim();
+    }
     if (ctx?.theme) applyDocumentTheme(ctx.theme);
     if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
     for (const cb of listeners.theme) cb(ctx);
@@ -244,6 +252,9 @@ export function createIdeExtAppsTransport(injectedApp = null) {
       await withInitTimeout(app.connect(), INIT_TIMEOUT_MS, 'IDE host connect');
       connected = true;
       const ctx = app.getHostContext();
+      if (typeof ctx?.appSessionToken === 'string' && ctx.appSessionToken.trim()) {
+        sessionToken = ctx.appSessionToken.trim();
+      }
       if (ctx?.theme) applyDocumentTheme(ctx.theme);
       if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
       return this.getHostInfo();
@@ -270,22 +281,14 @@ export function createIdeExtAppsTransport(injectedApp = null) {
     },
 
     async callTool(name, args = {}) {
-      if (!sessionToken && name !== 'app_get_dashboard') {
-        const dashRes = await app.callServerTool({ name: 'app_get_dashboard', arguments: { skipPrFetch: true, useCache: true } });
-        const tok = dashRes?.structuredContent?.sessionToken;
-        if (typeof tok === 'string' && tok) sessionToken = tok;
-      }
       const payloadArgs = { ...(args && typeof args === 'object' ? args : {}) };
-      if (sessionToken && name !== 'app_get_dashboard' && !Object.prototype.hasOwnProperty.call(payloadArgs, '_appToken')) {
+      if (sessionToken && !Object.prototype.hasOwnProperty.call(payloadArgs, '_appToken')) {
         payloadArgs._appToken = sessionToken;
       }
       const res = await app.callServerTool({ name, arguments: payloadArgs });
       if (res?.isError) {
         const msg = res?.structuredContent?.error || res?.content?.[0]?.text || `Tool ${name} failed`;
         throw new Error(msg);
-      }
-      if (name === 'app_get_dashboard' && typeof res?.structuredContent?.sessionToken === 'string' && res.structuredContent.sessionToken) {
-        sessionToken = res.structuredContent.sessionToken;
       }
       return res?.structuredContent ?? null;
     },
@@ -334,10 +337,10 @@ export function createIdeExtAppsTransport(injectedApp = null) {
  * Transport factory selecting the explicit Desktop HTTP adapter when running
  * inside the standalone Desktop shell, or the IDE ext-apps adapter otherwise.
  */
-export function createAntigravityTransport() {
+export function createAntigravityTransport(options = {}) {
   return detectRuntimeMode() === 'desktop'
-    ? createDesktopHttpTransport()
-    : createIdeExtAppsTransport();
+    ? createDesktopHttpTransport(options)
+    : createIdeExtAppsTransport(null, options);
 }
 
 /**

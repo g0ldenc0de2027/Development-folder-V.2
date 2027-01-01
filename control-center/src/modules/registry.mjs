@@ -1,7 +1,9 @@
 import { discoverWorkspaceTargets } from '../core/df-runner.mjs';
 import { redactSecrets } from '../core/redaction.mjs';
 import {
+  assertToolVisibilityAllowed,
   evaluateToolPolicyKernel,
+  normalizeCallerAudience,
   normalizeToolName,
   requiresAppToken,
   requiresExtensionConfirmation,
@@ -192,17 +194,18 @@ export class ModuleRegistry {
       const inputSchema = tool.inputSchema || { type: 'object', properties: {} };
       checkSchemaPatterns(name, inputSchema);
       const visibility = tool.visibility;
+      const normalizedVisibility = Array.isArray(visibility) && visibility.length > 0 ? [...visibility] : ['app'];
       batchNamesNorm.add(normName);
       pending.set(name, {
         normName,
-        entry: { module: mod, handler, inputSchema, authPolicy: declaredAuthPolicy },
+        entry: { module: mod, handler, inputSchema, authPolicy: declaredAuthPolicy, visibility: normalizedVisibility },
         definition: {
           moduleId: id,
           name,
           title: tool.title || name,
           description: tool.description || '',
           inputSchema,
-          visibility: Array.isArray(visibility) ? visibility : ['app'],
+          visibility: [...normalizedVisibility],
         },
       });
     }
@@ -226,6 +229,11 @@ export class ModuleRegistry {
 
   getToolAuthPolicy(name) {
     return this.toolToHandler.get(name)?.authPolicy || null;
+  }
+
+  getToolVisibility(name) {
+    const vis = this.toolToHandler.get(name)?.visibility;
+    return Array.isArray(vis) && vis.length > 0 ? [...vis] : ['app'];
   }
 
   getAuthCoverageReport() {
@@ -263,6 +271,11 @@ export class ModuleRegistry {
     if (!entry) {
       throw new Error(`UNKNOWN_TOOL:${name}`);
     }
+    const effectiveAudience = ctx?.callerAudience !== undefined
+      ? normalizeCallerAudience(ctx.callerAudience)
+      : 'app';
+    const toolVisibility = Array.isArray(entry.visibility) && entry.visibility.length > 0 ? entry.visibility : ['app'];
+    assertToolVisibilityAllowed(name, toolVisibility, effectiveAudience);
     const cleanArgs = validateToolArgs(name, entry.inputSchema, args);
     const decision = resolveToolAuthClass(name, cleanArgs, entry.authPolicy || null);
     if (!decision.classified) {
@@ -301,6 +314,8 @@ export class ModuleRegistry {
         consumeApproval: Boolean(ctx?.approvalStore && ctx?.approval),
         projectId: resolvedProjectId,
         policy: ctx?.policy,
+        visibility: toolVisibility,
+        callerAudience: effectiveAudience,
       };
       let kernelDecision = evaluateToolPolicyKernel(kernelInput);
       if (

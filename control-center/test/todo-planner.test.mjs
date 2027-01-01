@@ -216,16 +216,20 @@ test('T-398/T-399 MCP & Security: filter/mutation isolation (P0 #1), confirmActi
   const openRes = await client.callTool({ name: 'open_control_center', arguments: { initialTab: 'todo-planner' } });
   assert.equal(openRes.structuredContent.initialTab, 'todo-planner');
 
+  // Z2-001: unauthenticated model caller must not harvest sessionToken or call visibility=['app'] tools
   const dashRes = await client.callTool({ name: 'app_get_dashboard', arguments: { skipPrFetch: true } });
-  const token = dashRes.structuredContent.sessionToken;
+  assert.equal(dashRes.isError, true);
+  assert.match(dashRes.structuredContent.error, /TOOL_VISIBILITY_DENIED:app_get_dashboard/);
+  assert.equal(Object.hasOwn(dashRes.structuredContent, 'sessionToken'), false);
 
-  // Reject unauth write
   const unauthRes = await client.callTool({
     name: 'app_todo_action',
     arguments: { action: 'create_task', rawInput: 'Unauthorized task' },
   });
   assert.equal(unauthRes.isError, true);
-  assert.match(unauthRes.structuredContent.error, /WRITE_ACTION_UNAUTHORIZED/);
+  assert.match(unauthRes.structuredContent.error, /TOOL_VISIBILITY_DENIED:app_todo_action/);
+
+  const token = ctx.sessionToken;
 
   // P0 #1: filterPriority: 0 must NOT override NLP !1, and update_task with filterListId: '' must NOT wipe task.listId
   const nlpCreate = await client.callTool({
