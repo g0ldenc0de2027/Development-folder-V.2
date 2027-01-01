@@ -35,7 +35,7 @@ function Get-DfTaskCardStatus {
             }
             if ($fence) { continue }
 
-            if ($line -match '^(?:[-*][ \t]+)?\*{0,2}Статус[ \t]*:\*{0,2}[ \t]*(?:\*\*|`)?([a-z0-9_-]+)') {
+            if ($line -match '^(?:[-*][ \t]+)?\*{0,2}Статус\*{0,2}[ \t]*:\*{0,2}[ \t]*(?:\*\*|`)?([a-z0-9_-]+)') {
                 return $Matches[1].ToLowerInvariant()
             }
             if ($afterHeading) {

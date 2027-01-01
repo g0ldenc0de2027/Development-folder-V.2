@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readTaskCardStatus } from '../src/core/task-card-status.mjs';
 import {
   canonicalJsonHash,
   createSafeClock,
@@ -166,4 +167,16 @@ test('HR-12 [CLS-FAKE-GREEN-ORACLE] Negative control rejects silent null/undefin
   assert.equal(validateSafePathInput('').ok, false);
   assert.equal(validateSafePathInput('a\0b').ok, false);
   assert.equal(isBlockedSsrfHostOrIp(''), true);
+});
+
+test('HR-13 [CLS-BOUNDARY-SCHEMA] readTaskCardStatus parses plain, bold, colon-outside-bold, and backticked statuses while ignoring fenced code', () => {
+  assert.equal(readTaskCardStatus('# T-1\n\nСтатус: done\n'), 'done');
+  assert.equal(readTaskCardStatus('# T-2\n\n**Статус:** done\n'), 'done');
+  assert.equal(readTaskCardStatus('# T-3\n\n- **Статус**: done\n'), 'done');
+  assert.equal(readTaskCardStatus('# T-4\n\n**Статус**: `in_progress`\n'), 'in_progress');
+  assert.equal(
+    readTaskCardStatus('# T-5\n\n```md\n- **Статус**: fake\n```\n\n- **Статус**: done\n'),
+    'done',
+  );
+  assert.equal(readTaskCardStatus('# T-6\n\n```md\nСтатус: fake\n```\n'), '');
 });
