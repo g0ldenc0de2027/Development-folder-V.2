@@ -10,7 +10,7 @@ import {
   planJsonMcpUpdate,
   planTomlMcpUpdate,
 } from './mcp-installer-plan.mjs';
-import { acquireTwoLayerWriterLock, writeFileAtomicAclSafe } from './win-safe-io.mjs';
+import { acquireTwoLayerWriterLockAsync, writeFileAtomicAclSafe } from './win-safe-io.mjs';
 
 function assertNoReparseInChain(targetPath, stopRoot) {
   const resolvedStop = path.resolve(stopRoot || path.parse(targetPath).root).toLowerCase();
@@ -39,7 +39,7 @@ async function readTextIfExists(filePath) {
 }
 
 async function writeFileAtomicWithBackup(filePath, content, existedBefore, expectedPrevHash = null) {
-  const lock = acquireTwoLayerWriterLock(filePath, { staleMs: 30_000, timeoutMs: 5_000 });
+  const lock = await acquireTwoLayerWriterLockAsync(filePath, { staleMs: 30_000, timeoutMs: 5_000 });
   try {
     const res = await writeFileAtomicAclSafe(filePath, content, {
       expectedPrevHash,

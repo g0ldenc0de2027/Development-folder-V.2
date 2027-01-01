@@ -342,7 +342,7 @@ export function createSpecStudioModule() {
             action: { type: 'string', enum: VALID_ACTIONS },
             projectDir: { type: 'string' },
             preset: { type: 'string', enum: ['lite', 'standard', 'max'] },
-            boosters: { type: 'object' },
+            boosters: { type: 'object', additionalProperties: true },
             specialists: { type: 'array', items: { type: 'string' } },
             productType: { type: 'string', enum: PRODUCT_TYPES.map((p) => p.id) },
             manualProfile: { type: 'string', enum: ['Lite', 'Standard', 'Full'] },

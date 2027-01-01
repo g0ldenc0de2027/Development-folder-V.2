@@ -121,3 +121,17 @@ test('T-522 CDX-006 / T-604 DF-AUD-03: SQLite CAS cache ignores legacy .lock fil
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('T-614 IMP-0339: registry.invokeTool exercises default-deny and returns handler result', async () => {
+  const registry = createModuleRegistry([{
+    id: 'v21-probe',
+    tools: [{
+      name: 'app_v21_read_probe',
+      authPolicy: 'public-read',
+      inputSchema: { type: 'object', properties: { tag: { type: 'string' } }, additionalProperties: false },
+      async handler(args) { return { ok: true, tag: args.tag }; },
+    }],
+  }]);
+  const res = await registry.invokeTool('app_v21_read_probe', { tag: 'green' }, {});
+  assert.deepEqual(res, { ok: true, tag: 'green' });
+});

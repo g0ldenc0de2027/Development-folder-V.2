@@ -31,7 +31,7 @@ function shannonEntropy(str) {
 }
 
 const VALID_DATA_CLASSES = Object.freeze(['PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'NDA', 'SECRET_LOCAL_ONLY']);
-const SENSITIVE_ENV_KEY_RE = /(?:KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL|AUTH|PAT|DSN|URI|SALT|COOKIE|SESSION|PRIVATE|CERT)$/i;
+const SENSITIVE_ENV_KEY_RE = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIAL|AUTH|PAT|DSN|URI|BEARER|HEADER|SALT|COOKIE|SESSION|PRIVATE|CERT|CONNSTR|CONNECTION_STRING)$|(?:^|_)(?:DATABASE_URL|REDIS_URL|MONGO(?:DB)?_URL|POSTGRES(?:QL)?_URL|MYSQL_URL|AMQP_URL|CONN(?:_|$))/i;
 
 /**
  * Checks if an IPv4 or IPv6 address falls inside private/loopback/link-local SSRF ranges.
@@ -67,6 +67,10 @@ export function isRestrictedIpAddress(ipRaw) {
       const v4 = Number(addr & 0xffffffffn);
       ip = `${(v4 >>> 24) & 255}.${(v4 >>> 16) & 255}.${(v4 >>> 8) & 255}.${v4 & 255}`;
     } else {
+      if ((addr >> 32n) === 0n) return true; // IPv4-compatible IPv6 ::/96
+      if ((addr >> 32n) === 0xffff0000n) return true; // IPv4-translated ::ffff:0:0:0/96
+      if ((addr >> 96n) === 0x20010000n) return true; // Teredo 2001:0000::/32
+      if ((addr >> 118n) === 0x3fbn) return true; // Site-local fec0::/10 (deprecated)
       if ((addr >> 96n) === 0x0064ff9bn) return true; // NAT64 64:ff9b::/96
       if ((addr >> 80n) === 0x0064ff9b0001n) return true; // NAT64 local-use
       if ((addr >> 112n) === 0x2002n) return true; // 6to4

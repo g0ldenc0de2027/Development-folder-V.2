@@ -214,3 +214,28 @@ test('extension confirmation follows the current ctrl03Safe flag after authentic
   await assert.rejects(registry.invokeTool(name, args, ctx), /CONFIRMATION_REQUIRED/);
   assert.equal(await registry.invokeTool(name, { ...args, confirmAction: true }, ctx), true);
 });
+
+test('T-614 registry mutation kills: pattern cache refresh on source change and cyclic/null schema guards', () => {
+  const dynSchema = {
+    type: 'object',
+    properties: {
+      code: { type: 'string', pattern: '^[a-z]+$' },
+    },
+    additionalProperties: false,
+  };
+  assert.deepEqual(validateToolArgs('t_pat', dynSchema, { code: 'abc' }), { code: 'abc' });
+  assert.throws(() => validateToolArgs('t_pat', dynSchema, { code: '123' }), /does not match pattern/);
+  // Mutating schema.pattern must invalidate cached RegExp instead of reusing stale match
+  dynSchema.properties.code.pattern = '^[0-9]+$';
+  assert.deepEqual(validateToolArgs('t_pat', dynSchema, { code: '123' }), { code: '123' });
+  assert.throws(() => validateToolArgs('t_pat', dynSchema, { code: 'abc' }), /does not match pattern/);
+
+  // Cyclic schema + null child schema must register without infinite recursion or crash
+  const cyclic = { type: 'object', properties: { empty: null }, additionalProperties: false };
+  cyclic.properties.self = cyclic;
+  const reg = createModuleRegistry([{
+    id: 'cyc-mod',
+    tools: [{ name: 'app_cyc_tool', authPolicy: 'public-read', inputSchema: cyclic, handler: async () => true }],
+  }]);
+  assert.equal(reg.hasTool('app_cyc_tool'), true);
+});

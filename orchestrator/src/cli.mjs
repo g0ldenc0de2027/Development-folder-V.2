@@ -20,10 +20,13 @@ import {
 } from './runtime/cli-subcommands.mjs';
 import {
   runAdaptersCommand,
+  runAdaptersCommandAsync,
   runContextMapCommand,
   runMergeTrainCommand,
+  runMergeTrainCommandAsync,
   runSandboxProbeCommand,
   runTelemetryAuditCommand,
+  runTelemetryAuditCommandAsync,
 } from './runtime/cli-subcommands-extra.mjs';
 
 import { runOrchCanaryCommand } from './runtime/canary.mjs';
@@ -342,7 +345,13 @@ if (isMainModule()) {
         ? await runSandboxProbeCommand({ flags }).then((data) => ({ exitCode: data.ok ? 0 : 2, data }))
         : command === 'canary'
           ? await runOrchCanaryCommand({ repoRoot: flags['project-root'] ? path.resolve(flags['project-root']) : '' }).then((data) => ({ exitCode: data.ok ? 0 : 2, data }))
-          : runCli(argv);
+          : command === 'adapters'
+            ? await runAdaptersCommandAsync().then((data) => ({ exitCode: data.ok ? 0 : 2, data }))
+            : command === 'merge-train'
+              ? await runMergeTrainCommandAsync().then((data) => ({ exitCode: data.ok ? 0 : 2, data }))
+              : command === 'telemetry-audit'
+                ? await runTelemetryAuditCommandAsync().then((data) => ({ exitCode: data.ok ? 0 : 2, data }))
+                : runCli(argv);
     process.stdout.write(`${JSON.stringify(res.data, null, 2)}\n`);
     process.exit(res.exitCode);
   } catch (err) {

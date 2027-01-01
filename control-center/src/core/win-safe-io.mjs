@@ -20,19 +20,20 @@ function sha256Hex(value) {
   return crypto.createHash('sha256').update(value).digest('hex');
 }
 
-function sleepSync(ms) {
-  const buf = new SharedArrayBuffer(4);
-  const arr = new Int32Array(buf);
-  Atomics.wait(arr, 0, 0, Math.max(1, ms));
-}
-
 let cachedCurrentUserSid = null;
 
 function resolveSystem32Binary(exeName) {
   if (process.platform !== 'win32') return exeName;
-  const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
-  const candidate = path.join(sysRoot, 'System32', exeName);
-  return fsSync.existsSync(candidate) ? candidate : exeName;
+  const sysCandidates = [process.env.SystemRoot, process.env.WINDIR, 'C:\\Windows'];
+  const sysRoot = sysCandidates.find((c) => typeof c === 'string' && c.trim() && path.isAbsolute(c.trim()));
+  if (!sysRoot) {
+    throw new Error(`NTFS_ACL_SYSTEM_ROOT_INVALID:${exeName}`);
+  }
+  const candidate = path.join(sysRoot.trim(), 'System32', exeName);
+  if (!fsSync.existsSync(candidate)) {
+    throw new Error(`NTFS_ACL_SYSTEM32_BINARY_MISSING:${candidate}`);
+  }
+  return candidate;
 }
 
 function resolveCurrentUserSidSync() {
@@ -51,6 +52,13 @@ function resolveCurrentUserSidSync() {
   return cachedCurrentUserSid;
 }
 
+function resolveValidatedAclPath(targetPath) {
+  if (typeof targetPath !== 'string') throw new Error('NTFS_ACL_EMPTY_PATH');
+  const trimmed = targetPath.trim();
+  if (!trimmed) throw new Error('NTFS_ACL_EMPTY_PATH');
+  return path.resolve(trimmed);
+}
+
 /**
  * Replace inherited NTFS ACLs with explicit FullControl grants limited to
  * the current user SID, SYSTEM (S-1-5-18), and Administrators (S-1-5-32-544).
@@ -60,14 +68,15 @@ export function hardenNtfsDaclSync(targetPath, { isDir = false, strict = true, f
   if (process.platform !== 'win32') {
     return { ok: true, skipped: true, reason: 'NON_WIN32' };
   }
-  const absPath = path.resolve(String(targetPath || ''));
+  const absPath = resolveValidatedAclPath(targetPath);
   try {
     const lst = fsSync.lstatSync(absPath);
     if (lst.isSymbolicLink()) {
       throw new Error(`SYMLINK_REFUSED:${absPath}`);
     }
     const sid = resolveCurrentUserSidSync();
-    const inheritFlags = isDir ? '(OI)(CI)F' : 'F';
+    const effectiveIsDir = Boolean(isDir) || lst.isDirectory();
+    const inheritFlags = effectiveIsDir ? '(OI)(CI)F' : 'F';
     if (fresh) {
       execFileSync(
         resolveSystem32Binary('icacls.exe'),
@@ -110,11 +119,11 @@ export function hardenNtfsDaclSync(targetPath, { isDir = false, strict = true, f
         `$me = [Security.Principal.SecurityIdentifier]::new('${sid}')`,
         '$sys = [Security.Principal.SecurityIdentifier]::new("S-1-5-18")',
         '$adm = [Security.Principal.SecurityIdentifier]::new("S-1-5-32-544")',
-        isDir
+        effectiveIsDir
           ? '$acl = [Security.AccessControl.DirectorySecurity]::new()'
           : '$acl = [Security.AccessControl.FileSecurity]::new()',
         '$acl.SetAccessRuleProtection($true, $false)',
-        isDir
+        effectiveIsDir
           ? '$inh = [Security.AccessControl.InheritanceFlags]"ContainerInherit, ObjectInherit"; $prop = [Security.AccessControl.PropagationFlags]"None"; foreach ($s in @($me,$sys,$adm)) { $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($s, "FullControl", $inh, $prop, "Allow")) }; [IO.FileSystemAclExtensions]::SetAccessControl([IO.DirectoryInfo]::new($t), $acl)'
           : 'foreach ($s in @($me,$sys,$adm)) { $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($s, "FullControl", "Allow")) }; [IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($t), $acl)',
       ].join('; ');
@@ -143,9 +152,9 @@ async function hardenNtfsDacl(targetPath, opts = {}) {
  */
 export function inspectNtfsDaclSync(targetPath) {
   if (process.platform !== 'win32') {
-    return { ok: true, skipped: true, path: path.resolve(String(targetPath || '')), inheritedCount: 0, entries: [], raw: '' };
+    return { ok: true, skipped: true, path: resolveValidatedAclPath(targetPath), inheritedCount: 0, entries: [], raw: '' };
   }
-  const absPath = path.resolve(String(targetPath || ''));
+  const absPath = resolveValidatedAclPath(targetPath);
   const raw = execFileSync(resolveSystem32Binary('icacls.exe'), [absPath], {
     encoding: 'utf8',
     timeout: 10_000,
@@ -193,7 +202,6 @@ function isPidAlive(pid) {
  */
 function probeProcessStartTime(pid) {
   const num = Number(pid);
-  if (!Number.isInteger(num) || num <= 0) return { alive: false, startTime: '' };
   if (!isPidAlive(num)) return { alive: false, startTime: '' };
   if (process.platform !== 'win32') {
     return { alive: true, startTime: '' };
@@ -235,25 +243,146 @@ function isLockStale(meta, staleMs) {
   if (!meta || typeof meta !== 'object') return false;
   const ageMs = Date.now() - Number(meta.createdAtMs || 0);
   if (ageMs < 0) return false;
-  const pid = Number(meta.pid || 0);
-  if (pid > 0) {
-    const probed = probeProcessStartTime(pid);
+  if (meta.pid !== undefined && meta.pid !== null) {
+    const probed = probeProcessStartTime(meta.pid);
     if (!probed.alive) return true;
     if (meta.startTime && probed.startTime && meta.startTime !== probed.startTime) {
       // PID was reused by a different OS process!
       return true;
     }
+    // Live process with matching StartTime (or unknown StartTime): NEVER reap.
+    return false;
   }
   return ageMs > staleMs;
 }
 
-/**
- * Acquire a crash-safe two-layer cross-process writer lock:
- * - Layer 1: staged lock directory
- * - Layer 2: exclusive `wx` `0o600` owner token file with PID + OS StartTime
- * - Release fences mtime to RETIRED_MTIME_SEC (FAT-safe sentinel) before unlink.
- */
-export function acquireTwoLayerWriterLock(lockBasePath, { staleMs = 30_000, timeoutMs = 5_000 } = {}) {
+function tryAcquireLockOnce(lockDir, tokenFile, reapFile, payload, staleMs) {
+  let dirCreated = false;
+  try {
+    fsSync.mkdirSync(lockDir);
+    dirCreated = true;
+  } catch (err) {
+    if (err?.code !== 'EEXIST') throw err;
+  }
+
+  if (dirCreated) {
+    const fd = fsSync.openSync(tokenFile, 'wx', 0o600);
+    try {
+      fsSync.writeFileSync(fd, `${JSON.stringify(payload)}\n`, 'utf8');
+    } finally {
+      fsSync.closeSync(fd);
+    }
+    let released = false;
+    return {
+      acquired: true,
+      handle: {
+        lockDir,
+        token: payload.token,
+        release() {
+          if (released) return;
+          released = true;
+          try {
+            if (fsSync.existsSync(tokenFile)) {
+              const cur = JSON.parse(fsSync.readFileSync(tokenFile, 'utf8'));
+              if (cur?.token !== payload.token) return;
+              // FAT-safe retired sentinel before unlinking
+              fsSync.utimesSync(tokenFile, RETIRED_MTIME_SEC, RETIRED_MTIME_SEC);
+              fsSync.rmSync(tokenFile, { force: true });
+            }
+            fsSync.rmdirSync(lockDir);
+          } catch {
+            // best-effort release
+          }
+        },
+      },
+    };
+  }
+
+  // Attempt stale reclamation behind ownership-verified `.reap` guard
+  let reapToken = '';
+  let reapOwned = false;
+  try {
+    try {
+      const rfd = fsSync.openSync(reapFile, 'wx', 0o600);
+      reapToken = crypto.randomBytes(12).toString('hex');
+      try {
+        fsSync.writeFileSync(rfd, `${JSON.stringify({ pid: process.pid, startTime: payload.startTime, token: reapToken, createdAtMs: Date.now() })}\n`, 'utf8');
+      } finally {
+        fsSync.closeSync(rfd);
+      }
+      reapOwned = true;
+    } catch (openErr) {
+      if (openErr?.code === 'EEXIST') {
+        try {
+          const rst = fsSync.statSync(reapFile);
+          let rmeta = null;
+          try { rmeta = JSON.parse(fsSync.readFileSync(reapFile, 'utf8')); } catch { rmeta = null; }
+          const reapDead = rmeta ? isLockStale(rmeta, staleMs) : (Date.now() - rst.mtimeMs > Math.min(staleMs, 5_000));
+          if (reapDead) {
+            fsSync.rmSync(reapFile, { force: true });
+          }
+        } catch {
+          // ignore concurrent reaper cleanup
+        }
+      }
+      return { acquired: false, retryNow: false };
+    }
+
+    let meta = null;
+    if (fsSync.existsSync(tokenFile)) {
+      const st = fsSync.statSync(tokenFile);
+      if (Math.floor(st.mtimeMs / 1000) === RETIRED_MTIME_SEC) {
+        fsSync.rmSync(tokenFile, { force: true });
+        try { fsSync.rmdirSync(lockDir); } catch { /* another owner may have recreated */ }
+        return { acquired: false, retryNow: true };
+      }
+      try {
+        meta = JSON.parse(fsSync.readFileSync(tokenFile, 'utf8'));
+      } catch {
+        meta = null;
+      }
+      if (!meta || typeof meta !== 'object') {
+        if (Date.now() - st.mtimeMs > Math.min(staleMs, 5_000)) {
+          fsSync.rmSync(tokenFile, { force: true });
+          try { fsSync.rmdirSync(lockDir); } catch { /* another owner may have recreated */ }
+          return { acquired: false, retryNow: true };
+        }
+      }
+    } else {
+      const dst = fsSync.statSync(lockDir);
+      if (Date.now() - dst.mtimeMs > Math.min(staleMs, 5_000)) {
+        try { fsSync.rmdirSync(lockDir); } catch { /* another owner may have written owner.json */ }
+        return { acquired: false, retryNow: true };
+      }
+    }
+    if (meta && isLockStale(meta, staleMs)) {
+      fsSync.rmSync(tokenFile, { force: true });
+      try { fsSync.rmdirSync(lockDir); } catch { /* another owner may have acquired */ }
+      return { acquired: false, retryNow: true };
+    }
+  } catch {
+    // another reaper or transient race
+  } finally {
+    if (reapOwned) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          if (fsSync.existsSync(reapFile)) {
+            const curReap = JSON.parse(fsSync.readFileSync(reapFile, 'utf8'));
+            if (curReap?.token !== reapToken) break;
+          }
+          fsSync.rmSync(reapFile, { force: true });
+          break;
+        } catch {
+          // never throw out of finally to avoid starving callers
+        }
+      }
+    }
+  }
+
+  return { acquired: false, retryNow: false };
+}
+
+function prepareWriterLock(lockBasePath, timeoutMs) {
   const lockDir = `${lockBasePath}.wlock`;
   const tokenFile = path.join(lockDir, 'owner.json');
   const reapFile = `${lockBasePath}.reap`;
@@ -270,83 +399,24 @@ export function acquireTwoLayerWriterLock(lockBasePath, { staleMs = 30_000, time
     token: myToken,
     createdAtMs: Date.now(),
   };
+  return { lockDir, tokenFile, reapFile, deadline, payload };
+}
 
+/**
+ * Acquire a crash-safe two-layer cross-process writer lock without blocking the event loop:
+ * - Layer 1: staged lock directory
+ * - Layer 2: exclusive `wx` `0o600` owner token file with PID + OS StartTime
+ * - Release fences mtime to RETIRED_MTIME_SEC (FAT-safe sentinel) before unlink.
+ */
+export async function acquireTwoLayerWriterLockAsync(lockBasePath, { staleMs = 30_000, timeoutMs = 5_000 } = {}) {
+  const { lockDir, tokenFile, reapFile, deadline, payload } = prepareWriterLock(lockBasePath, timeoutMs);
   while (true) {
-    let dirCreated = false;
-    try {
-      fsSync.mkdirSync(lockDir);
-      dirCreated = true;
-    } catch (err) {
-      if (err?.code !== 'EEXIST') throw err;
-    }
-
-    if (dirCreated) {
-      const fd = fsSync.openSync(tokenFile, 'wx', 0o600);
-      try {
-        fsSync.writeFileSync(fd, `${JSON.stringify(payload)}\n`, 'utf8');
-      } finally {
-        fsSync.closeSync(fd);
-      }
-      let released = false;
-      return {
-        lockDir,
-        token: myToken,
-        release() {
-          if (released) return;
-          released = true;
-          try {
-            if (fsSync.existsSync(tokenFile)) {
-              const cur = JSON.parse(fsSync.readFileSync(tokenFile, 'utf8'));
-              if (cur?.token !== myToken) return;
-              // FAT-safe retired sentinel before unlinking
-              fsSync.utimesSync(tokenFile, RETIRED_MTIME_SEC, RETIRED_MTIME_SEC);
-              fsSync.rmSync(tokenFile, { force: true });
-            }
-            fsSync.rmdirSync(lockDir);
-          } catch {
-            // best-effort release
-          }
-        },
-      };
-    }
-
-    // Attempt stale reclamation behind `.reap` guard
-    let reapFd = null;
-    try {
-      reapFd = fsSync.openSync(reapFile, 'wx', 0o600);
-      let meta = null;
-      if (fsSync.existsSync(tokenFile)) {
-        const st = fsSync.statSync(tokenFile);
-        if (Math.floor(st.mtimeMs / 1000) === RETIRED_MTIME_SEC) {
-          fsSync.rmSync(tokenFile, { force: true });
-          fsSync.rmSync(lockDir, { recursive: true, force: true });
-          continue;
-        }
-        try { meta = JSON.parse(fsSync.readFileSync(tokenFile, 'utf8')); } catch { meta = null; }
-      } else {
-        const dst = fsSync.statSync(lockDir);
-        if (Date.now() - dst.mtimeMs > Math.min(staleMs, 5_000)) {
-          fsSync.rmSync(lockDir, { recursive: true, force: true });
-          continue;
-        }
-      }
-      if (meta && isLockStale(meta, staleMs)) {
-        fsSync.rmSync(lockDir, { recursive: true, force: true });
-        continue;
-      }
-    } catch {
-      // another reaper or transient race
-    } finally {
-      if (reapFd !== null) {
-        try { fsSync.closeSync(reapFd); } catch { /* ignore */ }
-        fsSync.rmSync(reapFile, { force: true });
-      }
-    }
-
+    const step = tryAcquireLockOnce(lockDir, tokenFile, reapFile, payload, staleMs);
+    if (step.acquired) return step.handle;
+    if (step.retryNow) continue;
     if (Date.now() >= deadline) break;
-    sleepSync(30);
+    await new Promise((r) => setTimeout(r, 30));
   }
-
   throw new Error(`WRITER_LOCK_TIMEOUT:${lockDir}`);
 }
 
@@ -394,7 +464,33 @@ export async function writeFileAtomicAclSafe(filePath, content, {
   let backupPath = '';
   if (createBackup && existed) {
     backupPath = `${absPath}.df-bak`;
-    await fs.copyFile(absPath, backupPath);
+    try {
+      const blst = await fs.lstat(backupPath);
+      if (blst.isSymbolicLink()) throw new Error(`SYMLINK_REFUSED:${backupPath}`);
+      if (blst.nlink > 1) throw new Error(`HARDLINK_REFUSED:${backupPath}`);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    const tmpBak = `${backupPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    let createdTmpBak = false;
+    try {
+      await fs.copyFile(absPath, tmpBak, fsSync.constants.COPYFILE_EXCL);
+      createdTmpBak = true;
+      try {
+        const blstAfter = await fs.lstat(backupPath);
+        if (blstAfter.isSymbolicLink()) throw new Error(`SYMLINK_REFUSED:${backupPath}`);
+        if (blstAfter.nlink > 1) throw new Error(`HARDLINK_REFUSED:${backupPath}`);
+      } catch (err) {
+        if (err?.code !== 'ENOENT') throw err;
+      }
+      await fs.rename(tmpBak, backupPath);
+      createdTmpBak = false;
+    } catch (err) {
+      if (createdTmpBak) {
+        await fs.rm(tmpBak, { force: true }).catch(() => {});
+      }
+      throw err;
+    }
   }
 
   const tmp = `${absPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;

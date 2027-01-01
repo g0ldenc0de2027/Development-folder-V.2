@@ -304,3 +304,57 @@ test('A3-06 / A3-12: MRV scheduler preserves scarce specialists and job-object r
   const killRes = await spawned.terminate();
   assert.equal(killRes.killed, true);
 });
+
+test('T-614 IMP-0348: non-mutating MRV scan avoids splice index corruption, blocks non-write lead, enforces governorSlots & hook sandbox', async () => {
+  // 1. Backward splice regression: earlier task blocked by writeSet / incompat agent must NOT shift bestTask selection
+  const res = scheduleParallelDagWave({
+    tasks: [
+      { taskId: 'T-CONFLICT', writeSet: ['shared.js'], requiredCapabilities: [] },
+      { taskId: 'T-NO-AGENT', writeSet: ['x.js'], requiredCapabilities: ['quantum'] },
+      { taskId: 'T-OK-1', writeSet: ['a.js'], requiredCapabilities: ['js'] },
+      { taskId: 'T-OK-2', writeSet: ['b.js'], requiredCapabilities: [] },
+    ],
+    activeTasks: [{ taskId: 'T-ACT', writeSet: ['shared.js'] }],
+    agents: [
+      { providerId: 'p1', modelId: 'm1', enabled: true, healthLight: 'GREEN', capabilities: ['js'] },
+      { providerId: 'p2', modelId: 'm2', enabled: true, healthLight: 'GREEN', capabilities: [] },
+    ],
+    governorSlots: 4,
+  });
+  assert.deepEqual(res.assigned.map((a) => a.taskId).sort(), ['T-OK-1', 'T-OK-2']);
+  assert.equal(res.waiting.find((w) => w.taskId === 'T-CONFLICT')?.reason, 'WRITE_SET_CONFLICT');
+  assert.equal(res.waiting.find((w) => w.taskId === 'T-NO-AGENT')?.reason, 'NO_ELIGIBLE_GREEN_ENABLED_AGENT');
+
+  // 2. Lead agent with leadWriteCapable=false must be rejected
+  const leadRes = scheduleParallelDagWave({
+    tasks: [{ taskId: 'T-LEAD', writeSet: ['src/core.mjs'], requiredCapabilities: [] }],
+    agents: [{ providerId: 'lead', modelId: 'neon', enabled: true, healthLight: 'GREEN', isLead: true, leadWriteCapable: false, capabilities: [] }],
+  });
+  assert.equal(leadRes.assigned.length, 0);
+  assert.equal(leadRes.waiting[0]?.reason, 'NO_ELIGIBLE_GREEN_ENABLED_AGENT');
+
+  // 3. Exact governorSlots boundary (active + assigned === governorSlots blocks extra task)
+  const capRes = scheduleParallelDagWave({
+    tasks: [
+      { taskId: 'T-CAP-1', writeSet: ['c1.js'], requiredCapabilities: [] },
+      { taskId: 'T-CAP-2', writeSet: ['c2.js'], requiredCapabilities: [] },
+    ],
+    agents: [
+      { providerId: 'a1', modelId: 'm1', enabled: true, healthLight: 'GREEN', capabilities: [] },
+      { providerId: 'a2', modelId: 'm2', enabled: true, healthLight: 'GREEN', capabilities: [] },
+    ],
+    resourceGovernor: { computeAvailableSlots: () => ({ allowedSlots: 1 }) },
+  });
+  assert.equal(capRes.assigned.length, 1);
+  assert.equal(capRes.waiting[0]?.reason, 'RESOURCE_GOVERNOR_LIMIT');
+
+  // 4. before_run hook requires sandboxReady=true
+  await assert.rejects(
+    () => runWorkflowHooks('before_run', [], { sandboxReady: false }),
+    (err) => err.code === 'ERR_SANDBOX_REQUIRED_FOR_HOOK',
+  );
+  await assert.rejects(
+    () => runWorkflowHooks('after_create', [], { sandboxReady: false }),
+    (err) => err.code === 'ERR_SANDBOX_REQUIRED_FOR_HOOK',
+  );
+});

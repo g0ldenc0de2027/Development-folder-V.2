@@ -14,6 +14,7 @@ import {
   sanitizeDfStudioToolArgs,
 } from '../src/core/df-studio-mcp-catalog.mjs';
 import { resolveToolAuthClass } from '../src/core/tool-auth-policy.mjs';
+import { createModuleRegistry } from '../src/modules/registry.mjs';
 import { createSpecGateSecurityModule } from '../src/modules/spec-gate-security.mjs';
 import { buildCommandPaletteItems } from '../src/ui/command-palette.mjs';
 import { handleDfStudioMcpAction, renderDfStudioMcpPanel } from '../src/ui/views/df-studio-mcp-panel.mjs';
@@ -183,4 +184,67 @@ test('T-547: UI renders ARIA, zero style=, escapes XSS, gates kb_capture_draft, 
   ], { encoding: 'utf8' });
   assert.match(out, /10\.0\/10|10\/10/);
   assert.match(out, /PREMIUM/i);
+});
+
+test('T-614 IMP-0339 (DF-F01): registry.invokeTool accepts non-empty params and enforces additionalProperties map schemas', async () => {
+  const seenArgs = [];
+  const baseMod = createSpecGateSecurityModule();
+  const baseTool = baseMod.tools.find((t) => t.name === 'app_df_studio_mcp_action');
+  assert.ok(baseTool);
+
+  const registry = createModuleRegistry([
+    {
+      id: 'spec-gate-security',
+      tools: [
+        {
+          ...baseTool,
+          async handler(args) {
+            seenArgs.push(args);
+            return { ok: true, echoed: args };
+          },
+        },
+        {
+          name: 'app_map_schema_probe',
+          authPolicy: 'public-read',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              counts: {
+                type: 'object',
+                additionalProperties: { type: 'number', minimum: 0 },
+              },
+              openBag: {
+                type: 'object',
+                additionalProperties: true,
+              },
+            },
+            additionalProperties: false,
+          },
+          async handler(args) {
+            return { ok: true, args };
+          },
+        },
+      ],
+    },
+  ]);
+
+  const ctx = { sessionToken: 'tok-r0a' };
+  const invoked = await registry.invokeTool(
+    'app_df_studio_mcp_action',
+    { action: 'invoke_tool', tool: 'kb_recall', targetId: 'v2:main', params: { query: 'worktree', limit: 3 } },
+    ctx,
+  );
+  assert.equal(invoked.ok, true);
+  assert.deepEqual(seenArgs[0].params, { query: 'worktree', limit: 3 });
+
+  const mapOk = await registry.invokeTool('app_map_schema_probe', { counts: { a: 1, b: 2 }, openBag: { any: 'val' } }, ctx);
+  assert.equal(mapOk.ok, true);
+  await assert.rejects(
+    () => registry.invokeTool('app_map_schema_probe', { counts: { bad: 'nope' } }, ctx),
+    /INVALID_TOOL_ARGS:app_map_schema_probe:counts\.bad must be a finite number/,
+  );
+  await assert.rejects(
+    () => registry.invokeTool('app_map_schema_probe', { counts: { ok: 1 }, rogue: true }, ctx),
+    /UNKNOWN_PROPERTY:rogue/,
+  );
 });

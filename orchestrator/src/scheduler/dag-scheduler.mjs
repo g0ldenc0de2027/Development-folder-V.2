@@ -152,23 +152,22 @@ export function scheduleParallelDagWave({
 
   // MRV loop: always pick the remaining task with the fewest compatible remaining agents (> 0)
   // and pair it with the least-broad compatible agent so specialists are preserved for specialist tasks.
-  while (candidateQueue.length > 0) {
-    let bestTaskPos = -1;
+  let pendingQueue = candidateQueue;
+  while (pendingQueue.length > 0) {
+    let bestEntry = null;
     let bestAgentIdx = -1;
     let bestOptionCount = Number.POSITIVE_INFINITY;
-    let deferredReason = null;
+    const remaining = [];
 
-    for (let pos = candidateQueue.length - 1; pos >= 0; pos -= 1) {
-      const { task } = candidateQueue[pos];
+    for (const entry of pendingQueue) {
+      const { task } = entry;
       const collision = lockedWriteSets.find((l) => writeSetsOverlap(task.writeSet || [], l.writeSet));
       if (collision) {
         waiting.push({ taskId: task.taskId, reason: 'WRITE_SET_CONFLICT', blockedByTaskId: collision.taskId });
-        candidateQueue.splice(pos, 1);
         continue;
       }
       if (activeTasks.length + assigned.length >= governorSlots) {
         waiting.push({ taskId: task.taskId, reason: 'RESOURCE_GOVERNOR_LIMIT' });
-        candidateQueue.splice(pos, 1);
         continue;
       }
       const compatIndices = [];
@@ -177,15 +176,15 @@ export function scheduleParallelDagWave({
       }
       if (compatIndices.length === 0) {
         waiting.push({ taskId: task.taskId, reason: 'NO_ELIGIBLE_GREEN_ENABLED_AGENT' });
-        candidateQueue.splice(pos, 1);
         continue;
       }
+      remaining.push(entry);
       if (
         compatIndices.length < bestOptionCount ||
-        (compatIndices.length === bestOptionCount && bestTaskPos !== -1 && candidateQueue[pos].order < candidateQueue[bestTaskPos].order)
+        (compatIndices.length === bestOptionCount && bestEntry !== null && entry.order < bestEntry.order)
       ) {
         bestOptionCount = compatIndices.length;
-        bestTaskPos = pos;
+        bestEntry = entry;
         // Pick compatible agent with fewest total capabilities so generalists aren't wasted on narrow tasks or vice-versa
         bestAgentIdx = compatIndices.reduce((bestIdx, candIdx) => {
           const bestCaps = (eligibleAgents[bestIdx].capabilities || []).length;
@@ -195,8 +194,9 @@ export function scheduleParallelDagWave({
       }
     }
 
-    if (bestTaskPos === -1) break;
-    const { task } = candidateQueue.splice(bestTaskPos, 1)[0];
+    if (!bestEntry) break;
+    const { task } = bestEntry;
+    pendingQueue = remaining.filter((entry) => entry !== bestEntry);
     const [agent] = eligibleAgents.splice(bestAgentIdx, 1);
     lockedWriteSets.push({ taskId: task.taskId, writeSet: task.writeSet || [] });
     assigned.push({
@@ -206,7 +206,6 @@ export function scheduleParallelDagWave({
       writeSet: task.writeSet || [],
       isLeadSlice: Boolean(agent.isLead),
     });
-    void deferredReason;
   }
 
   return { assigned, waiting, eligibleAgentsRemaining: eligibleAgents.length };

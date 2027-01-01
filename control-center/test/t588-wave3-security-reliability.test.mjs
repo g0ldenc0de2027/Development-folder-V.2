@@ -32,12 +32,15 @@ import {
   validateTelemetryPayloadTier,
 } from '../src/core/redaction.mjs';
 import {
-  acquireTwoLayerWriterLock,
+  acquireTwoLayerWriterLockAsync,
   computeProjectStateKey,
+  hardenNtfsDaclSync,
+  inspectNtfsDaclSync,
   matchSubagentPatternSafe,
   RETIRED_MTIME_SEC,
   writeFileAtomicAclSafe,
 } from '../src/core/win-safe-io.mjs';
+import { createModuleRegistry } from '../src/modules/registry.mjs';
 import { createSpecGateSecurityModule } from '../src/modules/spec-gate-security.mjs';
 
 test('T-588 redaction: escaped PEM, data URI, raw base64 >=600c, sanitizeGitRemote & zero-echo privacy', () => {
@@ -162,13 +165,84 @@ test('T-588 win-safe-io, BOM-tolerant mcp_config merger & PID-reuse-safe process
     // 1. Project state key defeats /work/a/b vs /work/a_b aliasing
     assert.notEqual(computeProjectStateKey('/work/a/b'), computeProjectStateKey('/work/a_b'));
 
-    // 2. Two-layer writer lock acquire/release + RETIRED_MTIME_SEC
+    // 1b. Run hardenNtfsDaclSync BEFORE any prior SID lookup so cachedCurrentUserSid is still null
+    // while Git usr/bin is prepended and SystemRoot is unset (kills resolveSystem32Binary mutants).
+    if (process.platform === 'win32') {
+      const preCfg = path.join(tmpDir, 'pre-sid-pin.json');
+      await fs.writeFile(preCfg, '{"pin":true}\n', 'utf8');
+      const prevSysRoot = process.env.SystemRoot;
+      const prevWinDir = process.env.WINDIR;
+      const prevPath = process.env.PATH;
+      try {
+        delete process.env.SystemRoot;
+        process.env.WINDIR = 'C:\\Windows';
+        process.env.PATH = `C:\\Program Files\\Git\\usr\\bin;${prevPath || ''}`;
+        const hRes = hardenNtfsDaclSync(preCfg, { isDir: false, strict: true, fresh: true });
+        assert.equal(hRes.ok, true);
+        const dacl = inspectNtfsDaclSync(preCfg);
+        assert.equal(dacl.ok, true);
+        assert.ok(dacl.entries.length >= 2, `expected >=2 ACL entries, got ${dacl.raw}`);
+        assert.equal(dacl.entries.some((e) => e.raw.toLowerCase().startsWith(preCfg.toLowerCase())), false);
+
+        // Regression guard: empty/blank paths MUST throw NTFS_ACL_EMPTY_PATH and never touch process.cwd()
+        assert.throws(() => hardenNtfsDaclSync(''), /NTFS_ACL_EMPTY_PATH/);
+        assert.throws(() => hardenNtfsDaclSync('   '), /NTFS_ACL_EMPTY_PATH/);
+        assert.throws(() => inspectNtfsDaclSync(''), /NTFS_ACL_EMPTY_PATH/);
+
+        // Directories MUST always receive (OI)(CI) even when caller omits isDir=true
+        const autoDir = path.join(tmpDir, 'auto-dir-acl');
+        await fs.mkdir(autoDir, { recursive: true });
+        hardenNtfsDaclSync(autoDir, { isDir: false, strict: true, fresh: true });
+        const dirDacl = inspectNtfsDaclSync(autoDir);
+        assert.match(dirDacl.raw, /\(OI\)\(CI\)/i);
+      } finally {
+        if (prevSysRoot !== undefined) process.env.SystemRoot = prevSysRoot;
+        if (prevWinDir !== undefined) process.env.WINDIR = prevWinDir;
+        if (prevPath !== undefined) process.env.PATH = prevPath;
+      }
+    }
+
+    // 2. Two-layer writer lock acquire/release (async) + live PID never reaped + RETIRED_MTIME_SEC
     const lockBase = path.join(tmpDir, 'state.json');
     assert.equal(RETIRED_MTIME_SEC, 315532800);
-    const lock = acquireTwoLayerWriterLock(lockBase, { staleMs: 5000, timeoutMs: 2000 });
+    const lock = await acquireTwoLayerWriterLockAsync(lockBase, { staleMs: 5000, timeoutMs: 2000 });
+    await assert.rejects(
+      () => acquireTwoLayerWriterLockAsync(lockBase, { staleMs: 1, timeoutMs: 120 }),
+      /WRITER_LOCK_TIMEOUT/,
+    );
     lock.release();
 
-    // 3. Atomic write with displaced-writer race detection + backup
+    // Dead PID stale lock MUST be reclaimed
+    const deadDir = `${lockBase}.wlock`;
+    await fs.mkdir(deadDir, { recursive: true });
+    await fs.writeFile(
+      path.join(deadDir, 'owner.json'),
+      JSON.stringify({ pid: 99999999, startTime: '', token: 'dead', createdAtMs: Date.now() - 60_000 }),
+      'utf8',
+    );
+    const reclaimed = await acquireTwoLayerWriterLockAsync(lockBase, { staleMs: 1000, timeoutMs: 2000 });
+    reclaimed.release();
+
+    // Corrupt pid=0 lock MUST be treated as dead and reclaimed immediately (kills isPidAlive <= 0 mutants)
+    await fs.mkdir(deadDir, { recursive: true });
+    await fs.writeFile(
+      path.join(deadDir, 'owner.json'),
+      JSON.stringify({ pid: 0, startTime: '', token: 'zero', createdAtMs: Date.now() }),
+      'utf8',
+    );
+    const reclaimedZero = await acquireTwoLayerWriterLockAsync(lockBase, { staleMs: 60_000, timeoutMs: 500 });
+    reclaimedZero.release();
+
+    // Malformed owner.json older than recovery age MUST be reclaimed cleanly under ownership-checked .reap
+    await fs.mkdir(deadDir, { recursive: true });
+    const badOwner = path.join(deadDir, 'owner.json');
+    await fs.writeFile(badOwner, '{truncated', 'utf8');
+    const oldSec = Math.floor((Date.now() - 10_000) / 1000);
+    await fs.utimes(badOwner, oldSec, oldSec);
+    const reclaimedMalformed = await acquireTwoLayerWriterLockAsync(lockBase, { staleMs: 60_000, timeoutMs: 500 });
+    reclaimedMalformed.release();
+
+    // 3. Atomic write with displaced-writer race detection + backup + hardlink refusal on .df-bak
     const cfgFile = path.join(tmpDir, 'cfg.json');
     await fs.writeFile(cfgFile, '{"a":1}\n', 'utf8');
     const prevHash = crypto.createHash('sha256').update(Buffer.from('{"a":1}\n', 'utf8')).digest('hex');
@@ -179,6 +253,13 @@ test('T-588 win-safe-io, BOM-tolerant mcp_config merger & PID-reuse-safe process
     const okWrite = await writeFileAtomicAclSafe(cfgFile, '{"a":2}\n', { expectedPrevHash: prevHash, createBackup: true });
     assert.equal(okWrite.ok, true);
     assert.ok(okWrite.backupPath.endsWith('.df-bak'));
+    const hlTarget = path.join(tmpDir, 'hl-victim.json');
+    await fs.link(okWrite.backupPath, hlTarget);
+    await assert.rejects(
+      () => writeFileAtomicAclSafe(cfgFile, '{"a":3}\n', { createBackup: true }),
+      /HARDLINK_REFUSED/,
+    );
+    await fs.rm(hlTarget, { force: true });
 
     // 4. ReDoS-safe vm timeout matcher
     assert.equal(matchSubagentPatternSafe('^hello', 'hello world').matched, true);
@@ -216,10 +297,11 @@ test('T-588 win-safe-io, BOM-tolerant mcp_config merger & PID-reuse-safe process
     assert.deepEqual(killed, [300, 200, 100]);
     assert.equal(buildOrphanWatchdogSpec({ parentPid: 1, targetPid: 100, bornMs: 1000 }).token, '100@1000');
 
-    // 7. Live wiring check on spec-gate-security.mjs
+    // 7. Live wiring check on spec-gate-security.mjs via registry.invokeTool (IMM-08 entry-point parity)
     const mod = createSpecGateSecurityModule();
-    const tool = mod.tools.find((t) => t.name === 'app_engineering_check');
-    const out = await tool.handler({
+    const registry = createModuleRegistry([mod]);
+    const out = await registry.invokeTool('app_engineering_check', {
+      _appToken: 't588-session-token',
       check: 'security_wave3_audit',
       payload: { event: 'ping', count: 1 },
       tier: 'A',
@@ -230,6 +312,7 @@ test('T-588 win-safe-io, BOM-tolerant mcp_config merger & PID-reuse-safe process
       pattern: '^ok$',
       sampleText: 'ok',
     }, {
+      sessionToken: 't588-session-token',
       roots: { v2Root: tmpDir, devFolderRoot: tmpDir },
       store: { appendOperatorAudit: async () => {} },
       supervisor: {},

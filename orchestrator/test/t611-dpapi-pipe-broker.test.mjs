@@ -11,7 +11,7 @@ import {
   unsealSecretEnvelope,
   verifyDrSnapshotEd25519,
 } from '../src/adapters/credential-broker.mjs';
-import { runAdaptersCommand } from '../src/runtime/cli-subcommands-extra.mjs';
+import { runAdaptersCommand, runAdaptersCommandAsync } from '../src/runtime/cli-subcommands-extra.mjs';
 
 const VALID_USER_SID = 'S-1-5-21-111111111-222222222-333333333-1001';
 const VALID_PIPE = '\\\\.\\pipe\\df-control-t611';
@@ -159,10 +159,19 @@ test('T-611 IMP-0115: Ed25519 DR snapshot signer verifies canonical payloads and
 test('T-611 IMP-0115: runAdaptersCommand exposes live brokerSecurityControls self-check', () => {
   const out = runAdaptersCommand();
   assert.equal(out.ok, true);
+  assert.equal(out.conformanceProbeMode, 'requires_async');
   assert.equal(out.brokerSecurityControls.pipeMaxFrameBytes, 65536);
   assert.equal(out.brokerSecurityControls.pipeReplayWindow, 256);
   assert.equal(out.brokerSecurityControls.pipeGuardOk, true);
   assert.equal(out.brokerSecurityControls.casReconcileStatus, 'ALREADY_APPLIED');
   assert.equal(out.brokerSecurityControls.drEd25519Ok, true);
   assert.equal(out.brokerSecurityControls.envelopeSealOk, true);
+});
+
+test('T-614 IMP-0343 (DF-F13): runAdaptersCommandAsync genuinely awaits conformance probe fail-closed', async () => {
+  const out = await runAdaptersCommandAsync();
+  assert.equal(out.ok, true);
+  assert.equal(out.conformanceProbeMode, 'live_awaited');
+  assert.equal(out.conformanceFailClosedOk, true);
+  assert.equal(out.conformanceRunnerReady, true);
 });

@@ -960,3 +960,114 @@ test('T-600: listEventsPage supports taskId, runId, eventType, correlationId, be
     ledger.close();
   }
 });
+
+test('T-614 IMP-0350: markRunSpawned blocks PAUSED resurrection, strict eventId conflicts, lease/concurrency/SLA guards', () => {
+  const dir = makeTempDir('t614-fsm-');
+  const ledger = new ArbiterLedger(path.join(dir, 'fsm.sqlite'));
+  try {
+    // 1. Coordinator lease validation (principalId/bootId, held conflict, boot_id mismatch)
+    assert.throws(
+      () => ledger.acquireCoordinatorLease({ principalId: 'coord-1', bootId: '' }),
+      (e) => e.code === 'ERR_INVALID_LEASE_ARGS',
+    );
+    const l1 = ledger.acquireCoordinatorLease({ principalId: 'coord-1', bootId: 'boot-1', ttlMs: 60_000, nowUtc: '2027-01-01T00:00:00Z' });
+    assert.equal(l1.principal_id, 'coord-1');
+    assert.throws(
+      () => ledger.acquireCoordinatorLease({ principalId: 'coord-2', bootId: 'boot-2', ttlMs: 60_000, nowUtc: '2027-01-01T00:00:05Z' }),
+      (e) => e.code === 'ERR_COORDINATOR_LEASE_HELD',
+    );
+    assert.throws(
+      () => ledger.heartbeatCoordinatorLease({ principalId: 'coord-1', leaseEpoch: l1.lease_epoch, bootId: 'boot-wrong', ttlSec: 60, nowUtc: '2027-01-01T00:00:10Z' }),
+      (e) => e.code === 'ERR_STALE_LEASE_BOOT_ID',
+    );
+
+    // 2. Setup project with maxConcurrentRuns=1 and two tasks
+    ledger.setProjectBudget({ projectId: 'P-R0A', approvedCapUsd: 50, maxConcurrentRuns: 1 });
+    ledger.upsertProviderHealth({ providerId: 'codex', modelId: 'm1', channel: 'CLI', enabled: true, healthLight: 'GREEN' });
+    ledger.enqueueTask({ taskId: 'T-R0A-1', projectId: 'P-R0A', title: 'One', writeSet: ['a.js'], baseSha: '1'.repeat(40) });
+    ledger.enqueueTask({ taskId: 'T-R0A-2', projectId: 'P-R0A', title: 'Two', writeSet: ['b.js'], baseSha: '2'.repeat(40) });
+
+    const lease1 = ledger.leaseTask({ taskId: 'T-R0A-1', providerId: 'codex', modelId: 'm1', channel: 'CLI' });
+    const pre1 = ledger.beginPreSpawnRun({
+      runId: 'run-r0a-1', taskId: 'T-R0A-1', assignmentId: lease1.assignment.assignment_id,
+      fencingToken: lease1.fencingToken, stdoutLogPath: path.join(dir, '1.out'), stderrLogPath: path.join(dir, '1.err'), bootId: 'boot-1',
+    });
+
+    const p2 = ledger.issuePermit({
+      permitId: 'perm-r0a-2',
+      operationKey: 'op-perm-r0a-2',
+      taskId: 'T-R0A-2',
+      projectId: 'P-R0A',
+      specEpoch: 'v1',
+      mode: 'MANUAL',
+      allowedProviders: ['codex'],
+      maxBudgetUsd: 5,
+      issuedBy: 'owner',
+    });
+    assert.throws(
+      () => ledger.dispatchTaskWithPermit({
+        taskId: 'T-R0A-2',
+        permitId: p2.permit_id || p2.permit?.permit_id || 'perm-r0a-2',
+        operationKey: 'op-r0a-2-cap',
+        estimatedCapUsd: 1,
+        providerId: 'codex',
+        modelId: 'm1',
+        channel: 'CLI',
+        stdoutLogPath: path.join(dir, '2.out'),
+        stderrLogPath: path.join(dir, '2.err'),
+        bootId: 'boot-1',
+      }),
+      (e) => e.code === 'ERR_MAX_CONCURRENT_RUNS',
+    );
+
+    // 3. Pause run-r0a-1, verify markRunSpawned CANNOT resurrect PAUSED run
+    const paused = ledger.pauseRun({
+      runId: pre1.run.run_id, fencingToken: lease1.fencingToken,
+      activeToolCallId: 'tc-1', observation: 'hold', eventId: 'evt-pause-r0a-1',
+    });
+    assert.equal(paused.run.state, 'PAUSED');
+    assert.throws(
+      () => ledger.markRunSpawned({ runId: pre1.run.run_id, fencingToken: lease1.fencingToken, osPid: 12345, bootId: 'boot-1' }),
+      (e) => e.code === 'ERR_INVALID_TRANSITION',
+    );
+    assert.equal(ledger.getRun(pre1.run.run_id).state, 'PAUSED');
+    const lease2 = ledger.leaseTask({ taskId: 'T-R0A-2', providerId: 'codex', modelId: 'm1', channel: 'CLI' });
+
+    // 4. Reusing eventId with different semantics throws ERR_IDEMPOTENCY_CONFLICT
+    const dupOk = ledger.pauseRun({
+      runId: pre1.run.run_id, fencingToken: lease1.fencingToken,
+      activeToolCallId: 'tc-1', observation: 'hold', eventId: 'evt-pause-r0a-1',
+    });
+    assert.equal(dupOk.duplicate, true);
+    assert.throws(
+      () => ledger.pauseRun({
+        runId: pre1.run.run_id, fencingToken: lease1.fencingToken,
+        activeToolCallId: 'tc-DIFFERENT', observation: 'hold', eventId: 'evt-pause-r0a-1',
+      }),
+      (e) => e.code === 'ERR_IDEMPOTENCY_CONFLICT',
+    );
+    assert.throws(
+      () => ledger.transitionTask({ taskId: 'T-R0A-2', toState: 'CANCELLED', eventId: 'evt-pause-r0a-1' }),
+      (e) => e.code === 'ERR_IDEMPOTENCY_CONFLICT',
+    );
+
+    // 5. interruptRun withinSla boundary (5000 vs 5001)
+    const int1 = ledger.interruptRun({
+      runId: pre1.run.run_id, fencingToken: lease1.fencingToken,
+      toolCallId: 'tc-stop-1', elapsedMs: 5000, eventId: 'evt-int-5000',
+    });
+    assert.equal(int1.withinSla, true);
+
+    const pre2 = ledger.beginPreSpawnRun({
+      runId: 'run-r0a-2b', taskId: 'T-R0A-2', assignmentId: lease2.assignment.assignment_id,
+      fencingToken: lease2.fencingToken, stdoutLogPath: path.join(dir, '2b.out'), stderrLogPath: path.join(dir, '2b.err'), bootId: 'boot-1',
+    });
+    const int2 = ledger.interruptRun({
+      runId: pre2.run.run_id, fencingToken: lease2.fencingToken,
+      toolCallId: 'tc-stop-2', elapsedMs: 5001, eventId: 'evt-int-5001',
+    });
+    assert.equal(int2.withinSla, false);
+  } finally {
+    ledger.close();
+  }
+});

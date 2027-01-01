@@ -34,6 +34,9 @@ function checkSchemaPatterns(toolName, schema, seen = new WeakSet()) {
   seen.add(schema);
   if (Object.hasOwn(schema, 'pattern')) schemaPattern(toolName, schema);
   for (const child of Object.values(schema.properties ?? {})) checkSchemaPatterns(toolName, child, seen);
+  if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
+    checkSchemaPatterns(toolName, schema.additionalProperties, seen);
+  }
   checkSchemaPatterns(toolName, schema.items, seen);
 }
 
@@ -54,11 +57,15 @@ function validateSchemaValue(toolName, schema, value, propPath = '') {
       }
     }
     const props = schema.properties || {};
-    if (schema.additionalProperties !== true) {
-      for (const key of Object.keys(value)) {
-        if (!Object.prototype.hasOwnProperty.call(props, key)) {
-          throw new Error(`INVALID_TOOL_ARGS:${toolName}:UNKNOWN_PROPERTY:${propPath ? `${propPath}.${key}` : key}`);
-        }
+    const addProps = schema.additionalProperties;
+    for (const key of Object.keys(value)) {
+      if (Object.prototype.hasOwnProperty.call(props, key)) continue;
+      const keyPath = propPath ? `${propPath}.${key}` : key;
+      if (addProps === false || addProps === undefined) {
+        throw new Error(`INVALID_TOOL_ARGS:${toolName}:UNKNOWN_PROPERTY:${keyPath}`);
+      }
+      if (addProps && typeof addProps === 'object') {
+        validateSchemaValue(toolName, addProps, value[key], keyPath);
       }
     }
     for (const [key, propSchema] of Object.entries(props)) {
@@ -348,7 +355,7 @@ export class ModuleRegistry {
         descriptors.push({
           id: mod.id,
           group: capMeta.group || 'projects',
-          icon: capMeta.icon || '⚠',
+          icon: capMeta.icon || 'alert',
           title: capMeta.title || mod.id,
           shortTitle: capMeta.shortTitle || mod.id,
           description: capMeta.description || '',

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { A2aClient, signAgentCard, verifyAgentCard } from '../adapters/a2a-client.mjs';
@@ -91,8 +92,6 @@ export function runAdaptersCommand() {
 
   let acpValidatorReady = false;
   try { validateContractInterface('__probe__', null); } catch (err) { acpValidatorReady = err?.code === 'ERR_UNKNOWN_CONTRACT'; }
-  const confProbe = runSevenFixtureConformance({ providerId: '' });
-  confProbe.catch(() => {});
   const brokerProbe = new CredentialBroker();
   const pipeGuard = createNamedPipeBrokerGuard({
     pipeName: '\\\\.\\pipe\\df-control-probe',
@@ -111,9 +110,9 @@ export function runAdaptersCommand() {
   const drSnap = { kind: 'probe', v: 1 };
   const drSig = signDrSnapshotEd25519(drSnap, drKeys.privateKey);
   const drVerifyOk = verifyDrSnapshotEd25519(drSnap, drSig, drKeys.publicKey);
-  const probeKey = 'df-adapters-probe-key';
-  const sealed = sealSecretEnvelope('probe-token', { envelopeKey: probeKey });
-  const unsealOk = unsealSecretEnvelope(sealed, { envelopeKey: probeKey }) === 'probe-token' && JSON.stringify(sealed) === '"<dpapi-sealed>"';
+  const ephemeralEnvelopeKey = crypto.randomBytes(32).toString('hex');
+  const sealed = sealSecretEnvelope('ephemeral-token', { envelopeKey: ephemeralEnvelopeKey });
+  const unsealOk = unsealSecretEnvelope(sealed, { envelopeKey: ephemeralEnvelopeKey }) === 'ephemeral-token' && JSON.stringify(sealed) === '"<dpapi-sealed>"';
   const hubProbe = new McpHub();
   const probeTool = { name: 'probe', description: 'read-only', inputSchema: {} };
   hubProbe.pinTool('probe', probeTool);
@@ -129,7 +128,8 @@ export function runAdaptersCommand() {
     acpSchemasCount: Object.keys(CONTRACT_SCHEMAS || {}).length,
     acpValidatorReady,
     conformanceFixturesCount: SEVEN_CONFORMANCE_FIXTURES.length,
-    conformanceRunnerReady: Boolean(confProbe),
+    conformanceRunnerReady: false,
+    conformanceProbeMode: 'requires_async',
     instructionByteLimit: DEFAULT_INSTRUCTION_BYTE_LIMIT,
     instructionSampleOk: Boolean(instrSample),
     ssrfBlocksMetadata: isRestrictedIpAddress('169.254.169.254'),
@@ -145,6 +145,30 @@ export function runAdaptersCommand() {
     mcpHubReady: hubProbe.verifyToolIntegrity('probe', probeTool).ok === true,
     mcpHashSamplePrefix: String(hashSample || '').slice(0, 12),
     a2aReady: Boolean(a2aProbe) && cardOk,
+  };
+}
+
+/**
+ * Async adapters readiness check that genuinely awaits the conformance runner fail-closed probe.
+ */
+export async function runAdaptersCommandAsync() {
+  const base = runAdaptersCommand();
+  let conformanceFailClosedOk = false;
+  let conformanceRunnerReady = false;
+  try {
+    const res = await runSevenFixtureConformance({ providerId: '' });
+    conformanceFailClosedOk = res?.ok === false || res?.passed === false;
+    conformanceRunnerReady = conformanceFailClosedOk;
+  } catch (err) {
+    conformanceFailClosedOk = err?.code === 'ERR_INVALID_CONFORMANCE_ARGS';
+    conformanceRunnerReady = conformanceFailClosedOk;
+  }
+  return {
+    ...base,
+    ok: Boolean(base.ok && conformanceFailClosedOk),
+    conformanceRunnerReady,
+    conformanceProbeMode: 'live_awaited',
+    conformanceFailClosedOk,
   };
 }
 
@@ -192,8 +216,6 @@ export function runMergeTrainCommand() {
   });
 
   const permitRegistryProbe = new MergePermitRegistry();
-  const bisectProbe = runBisectingMergeTrain({ prs: [] });
-  bisectProbe.catch(() => {});
   const batchRunnerProbe = createDefaultBatchTestRunner(() => ({ ok: true }));
   const crEngineProbe = new CrEngine();
 
@@ -202,7 +224,8 @@ export function runMergeTrainCommand() {
     ok: trailerRoundtripOk,
     maxPrFilesCeiling: MAX_PR_FILES_GITHUB_CEILING,
     permitRegistryReady: Boolean(permitRegistryProbe),
-    bisectTrainReady: Boolean(bisectProbe),
+    bisectTrainReady: false,
+    bisectProbeMode: 'requires_async',
     defaultBatchRunnerReady: Boolean(batchRunnerProbe),
     trailerRoundtripOk,
     reactionSample,
@@ -212,6 +235,26 @@ export function runMergeTrainCommand() {
     sharedCasEnvKeys: SHARED_CAS_ENV_KEYS,
     stackEnvBuilderReady: Boolean(stackEnvSample && typeof stackEnvSample === 'object'),
     daemonCleanupHintsCount: Array.isArray(hints) ? hints.length : 0,
+  };
+}
+
+/**
+ * Async merge-train readiness probe awaiting runBisectingMergeTrain on an empty batch.
+ */
+export async function runMergeTrainCommandAsync() {
+  const base = runMergeTrainCommand();
+  let bisectTrainReady = false;
+  try {
+    const res = await runBisectingMergeTrain({ prs: [] });
+    bisectTrainReady = Boolean(res && typeof res === 'object' && Array.isArray(res.merged) && res.merged.length === 0);
+  } catch (err) {
+    bisectTrainReady = err?.code === 'ERR_INVALID_MERGE_TRAIN_ARGS';
+  }
+  return {
+    ...base,
+    ok: Boolean(base.ok && bisectTrainReady),
+    bisectTrainReady,
+    bisectProbeMode: 'live_awaited',
   };
 }
 
@@ -227,8 +270,6 @@ export function runTelemetryAuditCommand() {
   const skillRegProbe = new SkillLifecycleRegistry();
   let auditTailReady = false;
   try { new AuditTailLedger(''); } catch (err) { auditTailReady = err?.code === 'ERR_AUDIT_TAIL_PATH_REQUIRED'; }
-  const otelProbe = exportOtelSpan({ span, endpoint: '' });
-  otelProbe.catch(() => {});
   const watchdogProbe = new WatchdogSupervisor();
   const witnessProbe = watchdogProbe.runWitnessCycle({ runs: [{ runId: 'probe', probeFailed: true }] });
 
@@ -242,9 +283,32 @@ export function runTelemetryAuditCommand() {
     auditTailReady,
     correlationFieldsCount: SEVEN_CORRELATION_FIELDS.length,
     otelAllowlistCount: OTEL_ATTRIBUTE_ALLOWLIST.length,
-    otelHttpExporterReady: Boolean(otelProbe),
+    otelHttpExporterReady: false,
+    otelProbeMode: 'requires_async',
     watchdogReady: witnessProbe[0]?.presumedDead === false,
     governanceScopeSample: scope,
+  };
+}
+
+/**
+ * Async telemetry-audit readiness probe awaiting exportOtelSpan skip path (no external network call).
+ */
+export async function runTelemetryAuditCommandAsync() {
+  const base = runTelemetryAuditCommand();
+  const probeCorrelation = Object.fromEntries(SEVEN_CORRELATION_FIELDS.map((k) => [k, 'probe']));
+  const span = buildSanitizedGenAiSpan({ name: 'gen_ai.probe', correlation: probeCorrelation, attributes: {} });
+  let otelHttpExporterReady = false;
+  try {
+    const res = await exportOtelSpan({ span, endpoint: '' });
+    otelHttpExporterReady = res?.ok === false && res?.skipped === true;
+  } catch {
+    otelHttpExporterReady = false;
+  }
+  return {
+    ...base,
+    ok: Boolean(base.ok && otelHttpExporterReady),
+    otelHttpExporterReady,
+    otelProbeMode: 'live_awaited',
   };
 }
 
