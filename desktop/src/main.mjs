@@ -17,7 +17,19 @@ import {
   readDesktopJournalFromDisk as readJournalLite,
   sqliteTableExists,
 } from './lite-readers.mjs';
-import { applyDesktopNonceCsp, listenAvoidingBadPorts, openDesktopWorkspaceFile, resolveDesktopTokenWatchBundle } from './desktop-extras.mjs';
+import {
+  applyDesktopNonceCsp,
+  buildDesktopSessionCookie,
+  handleDesktopLiteFactoryAction,
+  handleDesktopLiteSaveProjectPlan,
+  isAllowedDesktopHostHeader,
+  isSecureDesktopRequest,
+  listenAvoidingBadPorts,
+  openDesktopWorkspaceFile,
+  renderFallbackShellHtml,
+  resolveDesktopTokenWatchBundle,
+} from './desktop-extras.mjs';
+export { renderFallbackShellHtml };
 import {
   MAX_SIDECAR_STREAM_BYTES,
   STRICT_SIDECAR_CSP,
@@ -41,6 +53,8 @@ export const DESKTOP_ALLOWED_UI_TOOLS = Object.freeze([
   'app_commercial_idea_action',
   'app_check_cli_freshness',
   'app_scan_free_models',
+  'app_factory_action',
+  'app_save_project_plan',
 ]);
 
 export const DESKTOP_SUPPORTED_MINIMAL_TABS = Object.freeze([
@@ -61,14 +75,6 @@ const minLaunchTokenLength = 32;
 const maxAuthFailureSources = 4096;
 const MAX_CACHED_CATALOGS = 16;
 const desktopCatalogCache = new Map();
-const loopbackHostHeaderPattern = /^(localhost|127\.0\.0\.1|\[::1\])(?::([1-9][0-9]{0,4}))?$/i;
-
-function isAllowedLoopbackHostHeader(value) {
-  if (typeof value !== 'string') return false;
-  const match = loopbackHostHeaderPattern.exec(value);
-  if (!match) return false;
-  return match[2] === undefined || Number(match[2]) <= 65535;
-}
 
 function isLoopbackAddress(address) {
   return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
@@ -338,48 +344,6 @@ function readBoundedTelemetryEvents(dataRoot, maxEvents = 100) {
     }
   }
   return { source: 'none', events: [] };
-}
-
-export function renderFallbackShellHtml({ arbiter = null, dataRootName = '', sharedKbStatus = 'disconnected' } = {}) {
-  const statusLabel = arbiter?.status || 'not_initialized';
-  const badgeText = statusLabel === 'ready' ? 'ARBITER Ready' : `ARBITER: ${statusLabel}`;
-  const safeName = String(dataRootName || 'DF-Studio-Desktop').replace(/[<>&"']/g, '');
-  const tasksCount = Number(arbiter?.tasks || 0);
-  const activeRuns = Number(arbiter?.activeRuns || 0);
-  const kbLine = sharedKbStatus === 'connected'
-    ? '<li><code>kb:search</code> — активен поверх проверенного переносного vault (<code>.kb-vault.json</code>)</li>'
-    : '<li><code>kb:search</code> — <code>501 KB_SEARCH_NOT_IMPLEMENTED</code>, пока общая БЗ не подключена в <code>workspace-roots.json</code></li>';
-
-  return [
-    '<!doctype html>',
-    '<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
-    '<title>DF Control Center Desktop · Shell-Only</title>',
-    '<style>',
-    ':root{--bg:#0b1120;--surface:#111827;--border:#1f2937;--ink:#f3f4f6;--muted:#9ca3af;--accent:#38bdf8;--ok:#34d399;--warn:#fbbf24;}',
-    '@media(prefers-color-scheme:light){:root{--bg:#f8fafc;--surface:#ffffff;--border:#e2e8f0;--ink:#0f172a;--muted:#475569;--accent:#0284c7;--ok:#059669;--warn:#d97706;}}',
-    '@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important;}}',
-    'body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--ink);line-height:1.5;padding:24px;}',
-    'main{max-width:860px;margin:0 auto;display:grid;gap:16px;}',
-    '.card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:18px;}',
-    '.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--border);color:var(--warn);}',
-    '.badge.ok{color:var(--ok);}',
-    'code{font-family:ui-monospace,Consolas,monospace;font-size:13px;background:rgba(148,163,184,0.14);padding:2px 6px;border-radius:6px;}',
-    'ul{margin:8px 0 0;padding-left:20px;} li{margin:4px 0;}',
-    '</style></head><body><main>',
-    '<section class="card">',
-    `<span class="badge ${statusLabel === 'ready' ? 'ok' : ''}">Shell-Only Mode · ${badgeText}</span>`,
-    '<h1>DF Control Center Desktop Shell</h1>',
-    `<p id="status">Локальный мост активен на <code>127.0.0.1</code> (профиль данных: <strong>${safeName}</strong>; задач в ARBITER: <strong>${tasksCount}</strong>, активных запусков: <strong>${activeRuns}</strong>).</p>`,
-    '</section>',
-    '<section class="card"><h2>Доступные каналы моста</h2><ul>',
-    '<li><code>cockpit:status</code>, <code>arbiter:summary</code>, <code>telemetry:read</code>, <code>control:ping</code> — активны (Bearer auth)</li>',
-    kbLine,
-    '<li><code>GET /api/health</code>, <code>GET /api/diagnostics</code> — диагностика состояния и целостности</li>',
-    '</ul></section>',
-    '<section class="card"><h2>Подключение полного Control Center UI</h2>',
-    '<p>Соберите <code>control-center/dist/app.html</code> командой <code>npm run build</code> в <code>control-center/</code> или передайте путь в <code>DF_DESKTOP_UI_BUNDLE</code>.</p>',
-    '</section></main></body></html>',
-  ].join('');
 }
 
 function resolveDesktopUiBundle(uiBundlePath = '', { dataRoot = '', arbiterDbPath = '', sharedKbStatus = 'disconnected' } = {}) {
@@ -861,7 +825,7 @@ async function buildDesktopDashboard({ dataRoot, arbiterDbPath, desktopState, kb
 }
 
 export function createDesktopServer({
-  dataRoot, host = '127.0.0.1', port = 0, allowLan = false,
+  dataRoot, host = '127.0.0.1', port = 0, allowLan = false, allowedHosts = [],
   launchToken = generateLaunchToken(), maxAuthFailures = 3, lockoutMs = 60000,
   arbiterDbPath = '', uiBundlePath = '', tokenWatchBundlePath = '', sharedKbRoot = '',
   v2Root = '', devFolderRoot = '', openFileImpl = null,
@@ -997,7 +961,7 @@ export function createDesktopServer({
         // Authentication still applies to malformed request targets.
       }
 
-      if (!allowLan && !isAllowedLoopbackHostHeader(request.headers.host)) {
+      if (!isAllowedDesktopHostHeader(request.headers.host, { allowLan, boundHost: host, allowedHosts })) {
         sendJson(response, 403, { ok: false, error: 'INVALID_HOST_HEADER' });
         return;
       }
@@ -1023,11 +987,15 @@ export function createDesktopServer({
           sendJson(response, code, { error: code === 429 ? 'SOURCE_LOCKED_OUT' : 'UNAUTHORIZED' });
           return;
         }
+        if (allowLan && !isLoopbackAddress(source) && !isSecureDesktopRequest(request)) {
+          sendJson(response, 403, { ok: false, error: 'LAN_TLS_REQUIRED_FOR_SESSION_COOKIE' });
+          return;
+        }
         launchCodeUsed = true;
         failures.delete(source);
         response.writeHead(303, {
           Location: '/',
-          'Set-Cookie': `${SESSION_COOKIE_NAME}=${sessionCookieValue}; HttpOnly; SameSite=Strict; Path=/`,
+          'Set-Cookie': buildDesktopSessionCookie(SESSION_COOKIE_NAME, sessionCookieValue, { allowLan, isSecureRequest: isSecureDesktopRequest(request) }),
           'Cache-Control': 'no-store',
           'Referrer-Policy': 'no-referrer',
           'X-Content-Type-Options': 'nosniff',
@@ -1062,8 +1030,9 @@ export function createDesktopServer({
           'X-Content-Type-Options': 'nosniff',
           'Content-Security-Policy': secured.csp,
         };
-        if (bundle.uiBundled) {
-          headers['Set-Cookie'] = `${SESSION_COOKIE_NAME}=${sessionCookieValue}; HttpOnly; SameSite=Strict; Path=/`;
+        const isSecureReq = isSecureDesktopRequest(request);
+        if (bundle.uiBundled && (!allowLan || isLoopbackAddress(request.socket?.remoteAddress) || isSecureReq)) {
+          headers['Set-Cookie'] = buildDesktopSessionCookie(SESSION_COOKIE_NAME, sessionCookieValue, { allowLan, isSecureRequest: isSecureReq });
         }
         response.writeHead(200, headers);
         response.end(secured.html);
@@ -1078,13 +1047,17 @@ export function createDesktopServer({
           return;
         }
         const secured = applyDesktopNonceCsp(tw.html, { csrfToken, isBundled: true });
-        response.writeHead(200, {
+        const twHeaders = {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',
           'Content-Security-Policy': secured.csp,
-          'Set-Cookie': `${SESSION_COOKIE_NAME}=${sessionCookieValue}; HttpOnly; SameSite=Strict; Path=/`,
-        });
+        };
+        const isSecureReq = isSecureDesktopRequest(request);
+        if (!allowLan || isLoopbackAddress(request.socket?.remoteAddress) || isSecureReq) {
+          twHeaders['Set-Cookie'] = buildDesktopSessionCookie(SESSION_COOKIE_NAME, sessionCookieValue, { allowLan, isSecureRequest: isSecureReq });
+        }
+        response.writeHead(200, twHeaders);
         response.end(secured.html);
         return;
       }
@@ -1364,6 +1337,16 @@ export function createDesktopServer({
               return;
             }
             sendJson(response, 403, { ok: false, isError: true, error: `DESKTOP_IDEAS_ACTION_NOT_ALLOWED:${action}` });
+            return;
+          }
+          if (toolName === 'app_factory_action') {
+            const res = handleDesktopLiteFactoryAction(args, { allowLan, v2Root: kbRuntime.getRoots().v2Root, validateSafeLocalFile, readBoundedJsonSync });
+            sendJson(response, res.status, res.body);
+            return;
+          }
+          if (toolName === 'app_save_project_plan') {
+            const res = handleDesktopLiteSaveProjectPlan(args, { allowLan, dataRoot });
+            sendJson(response, res.status, res.body);
             return;
           }
           if (toolName === 'app_check_cli_freshness' || toolName === 'app_scan_free_models') {

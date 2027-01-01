@@ -143,6 +143,8 @@ export function closeTransientAppModals(state) {
   state.workspaceModalOpen = false;
   state.quotaModalProviderId = '';
   state.backupFolderModalOpen = false;
+  state.sharedKbModalOpen = false;
+  state.signalsDrawerOpen = false;
   return true;
 }
 

@@ -486,3 +486,14 @@ test('Codex review regression locks: unrounded boundaries, overnight weekday, de
   assert.ok(wsBillingBypass.errors.includes('INVALID_BILLING_TYPE'));
   assert.ok(wsBillingBypass.errors.includes('TOS_SUBSCRIPTION_OFFICIAL_CLI_ONLY'));
 });
+
+test('T-615 IMM-08: t610 invokes app_estimate_project_effort through ModuleRegistry.invokeTool with schema validation', async () => {
+  const { ModuleRegistry } = await import('../src/modules/registry.mjs');
+  const reg = new ModuleRegistry([createUsageEconomicsModule()]);
+  const res = await reg.invokeTool('app_estimate_project_effort', { projectClass: 'C2', interfaceType: 'web', mandatoryRequirements: 8, optionalRequirements: 2 }, {});
+  assert.equal(res.ok, true);
+  await assert.rejects(
+    () => reg.invokeTool('app_estimate_project_effort', { projectClass: 'C2', __bogusKey: 1 }, {}),
+    /INVALID_TOOL_ARGS/,
+  );
+});

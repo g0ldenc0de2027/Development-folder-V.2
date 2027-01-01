@@ -290,3 +290,26 @@ test('T-608: live Chrome CDP visual gate passes on dist/app.html and dist/token-
     assert.equal(fallback.reason, 'CDP_BROWSER_NOT_FOUND');
   }
 });
+
+test('T-615 IMM-08: t608 invokes app_ai_dialog_action through ModuleRegistry.invokeTool with schema validation', async () => {
+  const { ModuleRegistry } = await import('../src/modules/registry.mjs');
+  const { createAiDialogModule } = await import('../src/modules/ai-dialog.mjs');
+  const reg = new ModuleRegistry([createAiDialogModule()]);
+  const cryptoMod = await import('node:crypto');
+  const token = cryptoMod.randomBytes(16).toString('hex');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'df-imm08-t608-'));
+  try {
+    const res = await reg.invokeTool(
+      'app_ai_dialog_action',
+      { action: 'list_threads', _appToken: token },
+      { roots: { dataDir: dir, v2Root: dir }, sessionToken: token },
+    );
+    assert.equal(res.ok, true);
+    await assert.rejects(
+      () => reg.invokeTool('app_ai_dialog_action', { action: 'list_threads', __bogusKey: 1, _appToken: token }, { roots: { dataDir: dir, v2Root: dir }, sessionToken: token }),
+      /INVALID_TOOL_ARGS/,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

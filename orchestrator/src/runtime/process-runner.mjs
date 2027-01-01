@@ -132,7 +132,7 @@ export async function runSandboxedCommand({
   permissionLevel = 'P0',
   sandboxActive = false,
   readOnlySafe = false,
-  useWin32JobObject = false,
+  useWin32JobObject = undefined,
   sandboxMode = 'job_object',
   workspaceDir = '',
   capabilities = null,
@@ -167,6 +167,11 @@ export async function runSandboxedCommand({
     throw new ArbiterError('ERR_UNSAFE_COMMAND', 400, `Command "${command}" contains invalid characters or is empty.`);
   }
 
+  const safeRunLabel = String(runLabel || 'run').trim();
+  if (!/^[A-Za-z0-9._-]{1,120}$/.test(safeRunLabel)) {
+    throw new Error('INVALID_RUN_LABEL');
+  }
+
   if (sandboxMode === 'appcontainer') {
     const startedAtAppC = Date.now();
     const resolvedCaps = resolveAppContainerCapabilities({
@@ -178,11 +183,22 @@ export async function runSandboxedCommand({
       args,
       cwd,
       workspaceDir: workspaceDir || cwd,
+      env,
+      stdinText,
       capabilities: resolvedCaps.effective,
       permissionLevel: perm.effectiveLevel,
       timeoutMs,
       maxOutputBytes: Math.max(1024, Number(maxBufferBytes) || DEFAULT_MAX_BUFFER_BYTES),
     });
+    let appcStdoutPath = null;
+    let appcStderrPath = null;
+    if (logDir) {
+      await fs.mkdir(logDir, { recursive: true });
+      appcStdoutPath = path.join(logDir, `${safeRunLabel}.stdout.log`);
+      appcStderrPath = path.join(logDir, `${safeRunLabel}.stderr.log`);
+      await fs.writeFile(appcStdoutPath, String(appcRes.stdout || ''), 'utf8');
+      await fs.writeFile(appcStderrPath, String(appcRes.stderr || ''), 'utf8');
+    }
     return {
       ok: appcRes.ok,
       supported: appcRes.supported,
@@ -190,20 +206,32 @@ export async function runSandboxedCommand({
       signal: appcRes.timedOut ? 'SIGKILL' : null,
       timedOut: appcRes.timedOut,
       sandboxMode: 'appcontainer',
+      osJobObjectBound: Boolean(appcRes.jobObjectUsed),
+      jobObjectUsed: Boolean(appcRes.jobObjectUsed),
+      cleanupMechanism: appcRes.jobObjectUsed ? 'win32_appcontainer_job_object' : (appcRes.supported ? 'win32_appcontainer_not_bound' : 'unsupported'),
+      jobStrategy: appcRes.jobObjectUsed ? 'win32_appcontainer_job_object' : (appcRes.supported ? 'win32_appcontainer_not_bound' : 'unsupported'),
       appContainerSid: appcRes.appContainerSid,
       capabilities: appcRes.capabilities,
+      aclRevoked: appcRes.aclRevoked !== false,
+      ...(appcRes.aclRevokeWarning ? { aclRevokeWarning: appcRes.aclRevokeWarning } : {}),
       durationMs: Date.now() - startedAtAppC,
       stdout: appcRes.stdout,
       stderr: appcRes.stderr,
       errorCode: appcRes.errorCode || '',
-      stdoutPath: null,
-      stderrPath: null,
+      stdoutPath: appcStdoutPath,
+      stderrPath: appcStderrPath,
       permissionLevel: perm.effectiveLevel,
       degradedToReadOnly: perm.degraded,
     };
   }
 
-  if (useWin32JobObject) {
+  const explicitWin32Job = useWin32JobObject === true;
+  const defaultWin32Job = useWin32JobObject === undefined
+    && sandboxMode === 'job_object'
+    && process.platform === 'win32'
+    && !stdinText
+    && !logDir;
+  if (explicitWin32Job || defaultWin32Job) {
     if (process.platform !== 'win32') {
       throw new ArbiterError('ERR_WIN32_JOB_OBJECT_UNSUPPORTED', 501, 'useWin32JobObject requires Windows.');
     }
@@ -233,7 +261,11 @@ export async function runSandboxedCommand({
       timedOut: jobRes.timedOut,
       outputLimitExceeded: jobRes.outputLimitExceeded,
       forcedDescendantsTerminated: jobRes.forcedDescendantsTerminated,
-      jobObjectUsed: jobRes.jobObjectUsed,
+      sandboxMode: 'job_object',
+      osJobObjectBound: Boolean(jobRes.jobObjectUsed),
+      jobObjectUsed: Boolean(jobRes.jobObjectUsed),
+      cleanupMechanism: 'win32_job_object',
+      jobStrategy: 'win32_job_object_kill_on_close',
       activeProcessesRemaining: jobRes.activeProcessesRemaining,
       durationMs: Date.now() - startedAtJob,
       stdout: jobRes.stdout,
@@ -259,10 +291,6 @@ export async function runSandboxedCommand({
     return stream;
   };
 
-  const safeRunLabel = String(runLabel || 'run').trim();
-  if (!/^[A-Za-z0-9._-]{1,120}$/.test(safeRunLabel)) {
-    throw new Error('INVALID_RUN_LABEL');
-  }
   if (logDir) {
     await fs.mkdir(logDir, { recursive: true });
     stdoutPath = path.join(logDir, `${safeRunLabel}.stdout.log`);
@@ -382,6 +410,12 @@ export async function runSandboxedCommand({
     exitCode: exitInfo.code ?? (timedOut ? 124 : 1),
     signal: exitInfo.signal || null,
     timedOut,
+    sandboxMode,
+    osJobObjectBound: Boolean(proc.osJobObjectBound),
+    jobObjectUsed: false,
+    fallbackReason: (stdinText || logDir) ? 'JOB_RUNNER_UNSUPPORTED_OPTIONS' : 'EXPLICIT_OPT_OUT',
+    cleanupMechanism: proc.cleanupMechanism,
+    jobStrategy: proc.jobStrategy,
     durationMs: Date.now() - startedAt,
     stdout: Buffer.concat(outChunks).toString('utf8'),
     stderr: Buffer.concat(errChunks).toString('utf8'),

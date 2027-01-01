@@ -18,7 +18,7 @@ export function createProjectsFactoryModule() {
         inputSchema: {
           type: 'object',
           properties: {
-            action: { type: 'string', enum: ['scaffold_preview', 'scaffold_create', 'agents_sync_preview', 'agents_sync_apply'] },
+            action: { type: 'string', enum: ['list_profiles', 'scaffold_preview', 'scaffold_create', 'agents_sync_preview', 'agents_sync_apply'] },
             name: { type: 'string' },
             profiles: { type: 'array', items: { type: 'string' } },
             tier: { type: 'string', enum: ['C1', 'C2', 'C3'] },
@@ -42,6 +42,19 @@ export function createProjectsFactoryModule() {
         async handler(args, ctx) {
           const { roots, store } = ctx;
           const action = String(args?.action || '');
+
+          if (action === 'list_profiles') {
+            const catalog = roots.v2Root
+              ? await readJsonSafe(path.join(roots.v2Root, 'config', 'project-profiles.json'), { profiles: [], tiers: {}, ndaLevels: [] })
+              : { profiles: [], tiers: {}, ndaLevels: [] };
+            return {
+              ok: true,
+              action: 'list_profiles',
+              profiles: Array.isArray(catalog?.profiles) ? catalog.profiles : [],
+              tiers: catalog?.tiers || {},
+              ndaLevels: Array.isArray(catalog?.ndaLevels) ? catalog.ndaLevels : ['public', 'private-cloud-ai-ok', 'strict-local-only'],
+            };
+          }
 
           if (action === 'scaffold_preview' || action === 'scaffold_create') {
             const name = String(args?.name || '').trim();

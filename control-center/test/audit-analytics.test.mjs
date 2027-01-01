@@ -402,3 +402,22 @@ test('T-564 Codex review guards: escaped quotes, missing snippetHash, nested evi
     store.close();
   }
 });
+
+test('T-615 IMM-08: audit-analytics invokes app_improvement_journal_action through ModuleRegistry.invokeTool with schema validation', async () => {
+  const { ModuleRegistry } = await import('../src/modules/registry.mjs');
+  const fsMod = await import('node:fs/promises');
+  const osMod = await import('node:os');
+  const pathMod = await import('node:path');
+  const dir = await fsMod.mkdtemp(pathMod.join(osMod.tmpdir(), 'df-imm08-aa-'));
+  try {
+    const reg = new ModuleRegistry([createImprovementJournalModule()]);
+    const res = await reg.invokeTool('app_improvement_journal_action', { action: 'list', projectId: 'v2:test' }, { roots: { dataDir: dir, v2Root: dir } });
+    assert.equal(res.ok, true);
+    await assert.rejects(
+      () => reg.invokeTool('app_improvement_journal_action', { action: 'list', __bogusKey: 1 }, { roots: { dataDir: dir, v2Root: dir } }),
+      /INVALID_TOOL_ARGS/,
+    );
+  } finally {
+    await fsMod.rm(dir, { recursive: true, force: true });
+  }
+});

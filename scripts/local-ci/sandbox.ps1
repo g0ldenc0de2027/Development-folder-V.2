@@ -55,7 +55,7 @@ try{
 <MappedFolder><HostFolder>$inputPath</HostFolder><SandboxFolder>C:\In</SandboxFolder><ReadOnly>true</ReadOnly></MappedFolder>
 <MappedFolder><HostFolder>$outputPath</HostFolder><SandboxFolder>C:\Out</SandboxFolder><ReadOnly>false</ReadOnly></MappedFolder>
 </MappedFolders>
-<LogonCommand><Command>cmd.exe /c C:\In\pwsh\pwsh.exe -NoProfile -File C:\In\guest.ps1 &gt; C:\Out\guest.log 2&gt;&amp;1</Command></LogonCommand>
+<LogonCommand><Command>C:\In\pwsh\pwsh.exe -NoProfile -Command "&amp; 'C:\In\guest.ps1' *&gt; 'C:\Out\guest.log'"</Command></LogonCommand>
 </Configuration>
 "@|Set-Content "$work/pilot.wsb" -Encoding utf8NoBOM
  Start-Process WindowsSandbox.exe -ArgumentList ('"'+$work+'\pilot.wsb"') -WindowStyle Hidden

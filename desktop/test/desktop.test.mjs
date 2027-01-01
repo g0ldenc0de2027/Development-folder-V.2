@@ -188,7 +188,7 @@ test('P0-04: non-loopback LAN auth lockout blocks even valid token during lockou
       const req = {
         method: 'GET',
         url: '/api/health',
-        headers: authHeader ? { authorization: authHeader } : {},
+        headers: authHeader ? { host: '127.0.0.1', authorization: authHeader } : { host: '127.0.0.1' },
         socket: { remoteAddress },
       };
       const res = {
@@ -1857,4 +1857,140 @@ test('T-608: listenAvoidingBadPorts retries past WHATWG Fetch bad ports for ephe
   assert.equal(explicitAddr.port, 6000);
   assert.equal(fakeExplicit.listenCount, 1);
   assert.equal(fakeExplicit.closeCount, 0);
+});
+
+test('T-615 IMP-0356: allowLan enforces Host validation, Secure session cookie, and refuses cleartext non-loopback LAN cookies', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desk-lan-sec-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const srv = createDesktopServer({ dataRoot: dir, host: '127.0.0.1', port: 0, allowLan: true, allowedHosts: ['workstation.local'] });
+  await srv.listen();
+  t.after(() => srv.close());
+  const port = srv.port;
+  const auth = { authorization: `Bearer ${srv.token}` };
+
+  // Reject missing Host, public domains, public IPs, arbitrary single-label, unallowed .local, malformed IPv6, and bad ports even when allowLan=true
+  for (const badHost of ['evil.com', '127.0.0.1.evil.com', '8.8.8.8', 'randomhost', 'other.local', '[::1::2]', `192.168.1.1:0`, `192.168.1.1:65536`, 'localhost@evil.com']) {
+    const res = await httpRequestWithHost({ port, hostHeader: badHost, urlPath: '/api/health', headers: auth });
+    assert.equal(res.status, 403, `Expected 403 for allowLan Host=${badHost}`);
+    assert.equal(JSON.parse(res.body).error, 'INVALID_HOST_HEADER');
+  }
+
+  // Accept loopback, private IPv4, and .local LAN hostnames
+  for (const goodHost of [`127.0.0.1:${port}`, `192.168.1.10:${port}`, `workstation.local:${port}`]) {
+    const res = await httpRequestWithHost({ port, hostHeader: goodHost, urlPath: '/api/health', headers: auth });
+    assert.equal(res.status, 200, `Expected 200 for allowLan Host=${goodHost}`);
+  }
+
+  // Missing Host header rejected via synthetic request
+  const missingHostRes = await new Promise((resolve) => {
+    let statusCode = 0;
+    let body = '';
+    srv.server.emit('request', {
+      method: 'GET',
+      url: '/api/health',
+      headers: { ...auth },
+      socket: { remoteAddress: '127.0.0.1', encrypted: false },
+    }, {
+      destroyed: false,
+      writeHead(code) { statusCode = code; },
+      end(chunk = '') { body += String(chunk); resolve({ status: statusCode, json: JSON.parse(body || '{}') }); },
+    });
+  });
+  assert.equal(missingHostRes.status, 403);
+  assert.equal(missingHostRes.json.error, 'INVALID_HOST_HEADER');
+
+  // Non-loopback cleartext /auth/launch refuses to issue session cookie
+  const cleartextLan = await new Promise((resolve) => {
+    let statusCode = 0;
+    let headersOut = {};
+    let body = '';
+    srv.server.emit('request', {
+      method: 'GET',
+      url: `/auth/launch?code=${srv.launchCode}`,
+      headers: { host: `192.168.1.10:${port}` },
+      socket: { remoteAddress: '192.168.1.55', encrypted: false },
+    }, {
+      destroyed: false,
+      writeHead(code, h = {}) { statusCode = code; headersOut = h; },
+      end(chunk = '') { body += String(chunk); resolve({ status: statusCode, headers: headersOut, json: JSON.parse(body || '{}') }); },
+    });
+  });
+  assert.equal(cleartextLan.status, 403);
+  assert.equal(cleartextLan.json.error, 'LAN_TLS_REQUIRED_FOR_SESSION_COOKIE');
+  assert.equal(cleartextLan.headers['Set-Cookie'], undefined);
+
+  // TLS (encrypted) LAN /auth/launch succeeds with HttpOnly; SameSite=Strict; Secure
+  const tlsLan = await new Promise((resolve) => {
+    let statusCode = 0;
+    let headersOut = {};
+    srv.server.emit('request', {
+      method: 'GET',
+      url: `/auth/launch?code=${srv.launchCode}`,
+      headers: { host: `192.168.1.10:${port}` },
+      socket: { remoteAddress: '192.168.1.55', encrypted: true },
+    }, {
+      destroyed: false,
+      writeHead(code, h = {}) { statusCode = code; headersOut = h; },
+      end() { resolve({ status: statusCode, headers: headersOut }); },
+    });
+  });
+  assert.equal(tlsLan.status, 303);
+  assert.match(String(tlsLan.headers['Set-Cookie'] || ''), /df_desktop_sid=/);
+  assert.match(String(tlsLan.headers['Set-Cookie'] || ''), /;\s*Secure\b/i);
+  assert.match(String(tlsLan.headers['Set-Cookie'] || ''), /HttpOnly/i);
+  assert.match(String(tlsLan.headers['Set-Cookie'] || ''), /SameSite=Strict/i);
+});
+
+test('T-615 IMP-0358: Desktop-lite handles app_factory_action list_profiles and app_save_project_plan parity', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-desk-parity-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const srv = createDesktopServer({ dataRoot: dir, port: 0, allowLan: false });
+  await srv.listen();
+  t.after(() => srv.close());
+  const headers = { Authorization: `Bearer ${srv.token}`, 'Content-Type': 'application/json' };
+
+  const facRes = await fetch(`http://${srv.host}:${srv.port}/api/ui/tool`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ name: 'app_factory_action', arguments: { action: 'list_profiles' } }),
+  });
+  assert.equal(facRes.status, 200);
+  const facJson = await facRes.json();
+  assert.equal(facJson.ok, true);
+  assert.ok(Array.isArray(facJson.structuredContent?.profiles) && facJson.structuredContent.profiles.length > 0);
+
+  const planRes = await fetch(`http://${srv.host}:${srv.port}/api/ui/tool`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      name: 'app_save_project_plan',
+      arguments: { projectId: 'demo-proj', plannedTasks: 10, plannedHours: 40, rateRub: 2000 },
+    }),
+  });
+  assert.equal(planRes.status, 200);
+  const planJson = await planRes.json();
+  assert.equal(planJson.ok, true);
+  assert.equal(planJson.structuredContent?.projectId, 'demo-proj');
+
+  const lanSrv = createDesktopServer({ dataRoot: dir, port: 0, allowLan: true });
+  await lanSrv.listen();
+  t.after(() => lanSrv.close());
+  const lanHeaders = { Authorization: `Bearer ${lanSrv.token}`, 'Content-Type': 'application/json' };
+  const lanPlan = await fetch(`http://${lanSrv.host}:${lanSrv.port}/api/ui/tool`, {
+    method: 'POST',
+    headers: lanHeaders,
+    body: JSON.stringify({ name: 'app_save_project_plan', arguments: { projectId: 'demo-proj' } }),
+  });
+  assert.equal(lanPlan.status, 403);
+  assert.equal((await lanPlan.json()).error, 'LAN_PLAN_WRITE_FORBIDDEN');
+
+  // Corrupt projects.json must fail closed (409) instead of silently resetting registry
+  await fs.writeFile(path.join(dir, 'config', 'projects.json'), '{not-valid-json', 'utf8');
+  const corruptPlan = await fetch(`http://${srv.host}:${srv.port}/api/ui/tool`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ name: 'app_save_project_plan', arguments: { projectId: 'demo-proj' } }),
+  });
+  assert.equal(corruptPlan.status, 409);
+  assert.equal((await corruptPlan.json()).error, 'PROJECTS_REGISTRY_UNREADABLE');
 });

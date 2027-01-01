@@ -203,3 +203,19 @@ test('T-565: Layer 0 facts, traversal-safe disk verifier, A2 partial recovery & 
   assert.equal(sb.ok, true);
   assert.equal(sb.recallEval.recallPct, 100);
 });
+
+test('T-615 IMM-08: audit-combine-wave2 invokes app_improvement_journal_action through ModuleRegistry.invokeTool with schema validation', async () => {
+  const { ModuleRegistry } = await import('../src/modules/registry.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'df-imm08-acw2-'));
+  try {
+    const reg = new ModuleRegistry([createImprovementJournalModule()]);
+    const res = await reg.invokeTool('app_improvement_journal_action', { action: 'get_vendor_scoreboard', projectId: 'v2:test' }, { roots: { dataDir: dir, v2Root: REPO_ROOT } });
+    assert.equal(res.ok, true);
+    await assert.rejects(
+      () => reg.invokeTool('app_improvement_journal_action', { action: 'get_vendor_scoreboard', __bogusKey: 1 }, { roots: { dataDir: dir, v2Root: REPO_ROOT } }),
+      /INVALID_TOOL_ARGS/,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

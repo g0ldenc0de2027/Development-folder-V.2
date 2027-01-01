@@ -845,9 +845,17 @@ export async function handleAppClickMiscAction(action, btn, ev, deps = {}) {
     return true;
   }
   if (action === 'remove-provider') {
-    await transport.callTool('app_remove_provider', { providerId: btn.dataset.provider });
-    await refreshDashboard(true);
-    addToast(`Провайдер ${btn.dataset.provider} удалён`);
+    const providerId = btn.dataset.provider;
+    state.confirmModal = {
+      title: `Удалить провайдер «${providerId}»?`,
+      message: 'Провайдер и его локальные настройки будут удалены из DF Control Center.',
+      onConfirm: async () => {
+        const res = await transport.callTool('app_remove_provider', { providerId });
+        await refreshDashboard(true);
+        tr(res, `Провайдер ${providerId} удалён`, 'Ошибка удаления провайдера');
+      },
+    };
+    render();
     return true;
   }
   if (action === 'filter-extended') {

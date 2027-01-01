@@ -198,3 +198,17 @@ test('T-578 pr-release-gate blocks drain on PUBLIC repos and permits drain on PR
   const orgSummary = await mod.getSummary({ roots: { v2Root: '/repo' }, options: { skipExternalPrFetch: true } });
   assert.equal(orgSummary.data.runnerManager.runners, null);
 });
+
+test('T-615 IMM-08: t578 invokes app_self_hosted_runner_action through ModuleRegistry.invokeTool with schema validation', async () => {
+  const { ModuleRegistry } = await import('../src/modules/registry.mjs');
+  const osMod = await import('node:os');
+  const reg = new ModuleRegistry([createPrReleaseGateModule()]);
+  const cryptoMod = await import('node:crypto');
+  const token = cryptoMod.randomBytes(16).toString('hex');
+  const res = await reg.invokeTool('app_self_hosted_runner_action', { action: 'status', repoSlug: 'owner/repo', _appToken: token }, { roots: { v2Root: osMod.tmpdir() }, sessionToken: token });
+  assert.equal(res.repoSlug, 'owner/repo');
+  await assert.rejects(
+    () => reg.invokeTool('app_self_hosted_runner_action', { action: 'status', __bogusKey: 1, _appToken: token }, { roots: { v2Root: osMod.tmpdir() }, sessionToken: token }),
+    /INVALID_TOOL_ARGS/,
+  );
+});

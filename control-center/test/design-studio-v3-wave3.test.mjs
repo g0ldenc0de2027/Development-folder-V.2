@@ -207,3 +207,14 @@ test('T-572: auth policy, module dispatch, UI XSS/style/emoji guards, and honest
   assert.equal(toasts[0]?.kind, 'err');
   assert.match(toasts[0]?.msg, /PHOTO_SUBJECT_REQUIRED/);
 });
+
+test('T-615 IMM-08: design-studio-v3-wave3 invokes app_design_system_action through ModuleRegistry.invokeTool with schema validation', async () => {
+  const { ModuleRegistry } = await import('../src/modules/registry.mjs');
+  const reg = new ModuleRegistry([createDesignSystemModule()]);
+  const res = await reg.invokeTool('app_design_system_action', { action: 'compile_photo_prompt', photoSubject: 'Флакон на камне' }, {});
+  assert.equal(res.ok, true);
+  await assert.rejects(
+    () => reg.invokeTool('app_design_system_action', { action: 'compile_photo_prompt', __bogusKey: 1 }, {}),
+    /INVALID_TOOL_ARGS/,
+  );
+});

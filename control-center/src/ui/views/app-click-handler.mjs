@@ -9,6 +9,7 @@ import { bindDualModeFormListeners, handleDualModeClickAction, handleDualModeCmd
 import { bindLocalKbBrainListeners, handleLocalKbBrainAction } from './local-kb-brain.mjs';
 import { openBackupFolderModalState } from './backup-folder-modal.mjs';
 import { handleAppClickMiscAction } from './app-click-misc.mjs';
+import { closeTransientAppModals } from '../app-helpers.mjs';
 
 // Extracted from app.mjs (Wave 12 / T-438): delegated click action handler.
 export function registerAppClickHandler({
@@ -376,18 +377,30 @@ export function registerAppClickHandler({
         return res?.ok !== false && !res?.isError ? addToast(paused ? 'Очередь возобновлена' : 'Очередь поставлена на паузу') : tr(res);
       }
       if (action === 'run-wave') {
-        const res = await transport.callTool('app_wave_action', {
-          action: 'run_wave',
-          manifestName: state.selectedManifest || 'tickets-manifest.json',
-          confirmAction: true,
-        });
-        await refreshDashboard(true);
-        return res?.ok !== false && !res?.isError ? addToast(`Волна запущена (${res?.job?.jobId || 'ok'})`) : tr(res);
+        const manifestName = state.selectedManifest || 'tickets-manifest.json';
+        state.confirmModal = {
+          title: `Запустить волну (${manifestName})?`,
+          message: 'Будут запущены воркеры согласно выбранному манифесту.',
+          onConfirm: async () => {
+            const res = await transport.callTool('app_wave_action', { action: 'run_wave', manifestName, confirmAction: true });
+            await refreshDashboard(true);
+            return res?.ok !== false && !res?.isError ? addToast(`Волна запущена (${res?.job?.jobId || 'ok'})`) : tr(res);
+          },
+        };
+        return render();
       }
       if (action === 'stop-job') {
-        const res = await transport.callTool('app_wave_action', { action: 'stop_process', jobId: btn.dataset.job, confirmAction: true });
-        await refreshDashboard(true);
-        return tr(res, 'Остановлен', 'Ошибка стопа');
+        const jobId = btn.dataset.job;
+        state.confirmModal = {
+          title: `Остановить процесс ${jobId}?`,
+          message: 'Выбранный фоновый процесс Control Center будет принудительно завершён.',
+          onConfirm: async () => {
+            const res = await transport.callTool('app_wave_action', { action: 'stop_process', jobId, confirmAction: true });
+            await refreshDashboard(true);
+            return tr(res, 'Остановлен', 'Ошибка стопа');
+          },
+        };
+        return render();
       }
       if (action === 'emergency-stop') {
         state.confirmModal = {
@@ -416,11 +429,7 @@ export function registerAppClickHandler({
       if (action === 'close-modal') {
         if (state.confirmModal) { state.confirmModal = null; return render(); }
         closeCmdPalette({ restoreFocus: true });
-        state.pricingModal = null; state.addProviderModal = false;
-        state.createAiTicketModal = false; state.newV2TaskModal = false; state.projectPlanModal = null;
-        state.addExtensionModal = false; state.todoImportModal = false; state.artifactModal = null;
-        state.workspaceModalOpen = false; state.quotaModalProviderId = ''; state.dsQuickModalOpen = false;
-        state.signalsDrawerOpen = false; state.sharedKbModalOpen = false;
+        closeTransientAppModals(state);
         return render();
       }
       if (action === 'set-tasks-mode') {
@@ -576,9 +585,16 @@ export function registerAppClickHandler({
       if (action === 'runner-drain') {
         const repoSlug = document.getElementById('runner-repo-slug')?.value?.trim() || '';
         if (!repoSlug) return addToast('Укажите репозиторий owner/repo', 'err');
-        const res = await transport.callTool('app_self_hosted_runner_action', { action: 'drain', repoSlug, confirmAction: true });
-        await refreshDashboard(true);
-        return tr(res, 'On-demand drain выполнен', res?.guidance || 'Запуск раннера заблокирован');
+        state.confirmModal = {
+          title: `Выполнить drain раннера (${repoSlug})?`,
+          message: 'On-demand раннер обработает очередь и завершит работу.',
+          onConfirm: async () => {
+            const res = await transport.callTool('app_self_hosted_runner_action', { action: 'drain', repoSlug, confirmAction: true });
+            await refreshDashboard(true);
+            return tr(res, 'On-demand drain выполнен', res?.guidance || 'Запуск раннера заблокирован');
+          },
+        };
+        return render();
       }
       if (action === 'open-link') { const ok = await transport.openExternalLink(btn.dataset.url); if (!ok) addToast('Ссылка недоступна', 'err'); return; }
       if (action === 'viewer-cmd') {

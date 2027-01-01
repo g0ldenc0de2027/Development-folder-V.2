@@ -214,3 +214,19 @@ test('T-566: Design Studio v2 UI renders cleanly, handles negative ok:false toas
   assert.equal(handleAuditKeyboardTriage({ code: 'KeyJ', key: 'о', target: { tagName: 'DIV' }, preventDefault() {} }, deps), true);
   assert.equal(state.impJournal.triageIdx, 0);
 });
+
+test('T-615 IMM-08: audit-combine-wave3 invokes app_improvement_journal_action through ModuleRegistry.invokeTool with schema validation', async () => {
+  const { ModuleRegistry } = await import('../src/modules/registry.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'df-imm08-acw3-'));
+  try {
+    const reg = new ModuleRegistry([createImprovementJournalModule()]);
+    const res = await reg.invokeTool('app_improvement_journal_action', { action: 'stats', projectId: 'v2:test' }, { roots: { dataDir: dir, v2Root: REPO_ROOT } });
+    assert.equal(res.ok, true);
+    await assert.rejects(
+      () => reg.invokeTool('app_improvement_journal_action', { action: 'stats', __bogusKey: 1 }, { roots: { dataDir: dir, v2Root: REPO_ROOT } }),
+      /INVALID_TOOL_ARGS/,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

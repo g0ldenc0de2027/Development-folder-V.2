@@ -307,3 +307,19 @@ test('T-570: resolveDesignRules rejects inaccessible supplied accent_hex and cat
   assert.equal(badContrast.ok, false);
   assert.ok(badContrast.blockers.some((b) => b.id === 'A11Y-ACCENT-CONTRAST'));
 });
+
+test('T-615 IMM-08: design-studio-v3-wave1 invokes app_design_system_action through ModuleRegistry.invokeTool with schema validation', async () => {
+  const { ModuleRegistry } = await import('../src/modules/registry.mjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-imm08-dsw1-'));
+  try {
+    const reg = new ModuleRegistry([createDesignSystemModule()]);
+    const res = await reg.invokeTool('app_design_system_action', { action: 'get_studio_v3_status' }, { roots: { dataDir: dir, v2Root: dir } });
+    assert.equal(res.ok, true);
+    await assert.rejects(
+      () => reg.invokeTool('app_design_system_action', { action: 'get_studio_v3_status', __bogusKey: 1 }, { roots: { dataDir: dir, v2Root: dir } }),
+      /INVALID_TOOL_ARGS/,
+    );
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

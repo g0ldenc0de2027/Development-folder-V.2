@@ -1,5 +1,6 @@
 import esbuild from 'esbuild';
 import { buildSkillsRules, readCatalogFrom } from './skills-rules.mjs';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -98,9 +99,12 @@ async function build() {
   const templateRaw = await fs.readFile(path.join(ROOT_DIR, 'src', 'ui', 'template.html'), 'utf8');
   const template = templateRaw.replace(/>\s+</g, '><').trim();
 
+  const escapedJs = jsCode.replace(/<\/script/gi, '<\\/script').replace(/\r\n/g, '\n');
+  const jsSha256 = crypto.createHash('sha256').update(escapedJs, 'utf8').digest('base64');
   const html = template
+    .replace('__INLINE_JS_SHA256__', () => jsSha256)
     .replace('/*__INLINE_CSS__*/', () => cssCode)
-    .replace('/*__INLINE_JS__*/', () => jsCode.replace(/<\/script/gi, '<\\/script'))
+    .replace('/*__INLINE_JS__*/', () => escapedJs)
     .replace(/\r\n/g, '\n');
 
   if (Buffer.byteLength(html, 'utf8') > 2 * 1024 * 1024) {
@@ -111,6 +115,9 @@ async function build() {
   }
   if (!html.includes('http-equiv="Content-Security-Policy"')) {
     throw new Error('MISSING_CSP_META_TAG');
+  }
+  if (html.includes('__INLINE_JS_SHA256__') || /script-src[^;]*'unsafe-inline'/i.test(html) || !html.includes(`'sha256-${jsSha256}'`)) {
+    throw new Error('INVALID_CSP_SCRIPT_HASH');
   }
 
   await fs.writeFile(OUT_HTML, html, 'utf8');
@@ -160,9 +167,12 @@ async function build() {
   })).code;
   const twTplRaw = await fs.readFile(path.join(ROOT_DIR, 'src', 'ui', 'token-watch-template.html'), 'utf8');
   const twTpl = twTplRaw.replace(/>\s+</g, '><').trim();
+  const escapedTwJs = twJs.replace(/<\/script/gi, '<\\/script').replace(/\r\n/g, '\n');
+  const twJsSha256 = crypto.createHash('sha256').update(escapedTwJs, 'utf8').digest('base64');
   const twHtml = twTpl
+    .replace('__INLINE_JS_SHA256__', () => twJsSha256)
     .replace('/*__INLINE_CSS__*/', () => twCss)
-    .replace('/*__INLINE_JS__*/', () => twJs.replace(/<\/script/gi, '<\\/script'))
+    .replace('/*__INLINE_JS__*/', () => escapedTwJs)
     .replace(/\r\n/g, '\n');
 
   if (Buffer.byteLength(twHtml, 'utf8') > 512 * 1024) {
@@ -173,6 +183,9 @@ async function build() {
   }
   if (!twHtml.includes('http-equiv="Content-Security-Policy"')) {
     throw new Error('TOKEN_WATCH_MISSING_CSP_META_TAG');
+  }
+  if (twHtml.includes('__INLINE_JS_SHA256__') || /script-src[^;]*'unsafe-inline'/i.test(twHtml) || !twHtml.includes(`'sha256-${twJsSha256}'`)) {
+    throw new Error('TOKEN_WATCH_INVALID_CSP_SCRIPT_HASH');
   }
   await fs.writeFile(OUT_TOKEN_WATCH_HTML, twHtml, 'utf8');
   console.log(`Built ${OUT_TOKEN_WATCH_HTML} (${Math.round(Buffer.byteLength(twHtml, 'utf8') / 1024)} KB)`);

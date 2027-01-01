@@ -733,3 +733,19 @@ test('T-598: openImprovementJournalStore refuses fallback to pluginRoot/cwd', ()
     if (prev !== undefined) process.env.DF_CONTROL_DATA_DIR = prev;
   }
 });
+
+test('T-615 IMM-08: improvement-journal invokes app_improvement_journal_action through ModuleRegistry.invokeTool with schema validation', async () => {
+  const { ModuleRegistry } = await import('../src/modules/registry.mjs');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-imm08-ij-'));
+  try {
+    const reg = new ModuleRegistry([createImprovementJournalModule()]);
+    const res = await reg.invokeTool('app_improvement_journal_action', { action: 'stats', projectId: 'v2:test' }, { roots: { dataDir: dir, v2Root: dir } });
+    assert.equal(res.ok, true);
+    await assert.rejects(
+      () => reg.invokeTool('app_improvement_journal_action', { action: 'stats', __bogusKey: 1 }, { roots: { dataDir: dir, v2Root: dir } }),
+      /INVALID_TOOL_ARGS/,
+    );
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
