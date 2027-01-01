@@ -333,7 +333,9 @@ test('T-618 IMP-0349: ExecutionIntent concurrent bootstrap, dual-rename crash re
   fs.writeFileSync(path.join(dir2, 'evidence.jsonl'), `${r2l1}\n`, 'utf8');
   fs.writeFileSync(path.join(dir2, 'evidence.manifest.json'), JSON.stringify({ schemaVersion: 1, lineCount: 1, byteLength: Buffer.byteLength(`${r2l1}\n`), headSha256: computeChain([r2l1]) }), 'utf8');
   assert.throws(() => s2.syncEvidenceLogFromDb(), (e) => e?.code === 'EVIDENCE_LOG_LENGTH_MISMATCH');
-  assert.ok(line1 && line2);
+  assert.equal(JSON.parse(line1).ordinal, 1);
+  assert.equal(JSON.parse(line2).ordinal, 2);
+  assert.equal(computeChain([line1, line2]), bootMan.headSha256);
   } finally {
     if (s2) s2.close();
     store.close();

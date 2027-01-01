@@ -2,7 +2,7 @@
   "schema_id": "coverage-matrix.v1",
   "schemaVersion": 1,
   "baseCommit": "16e7121",
-  "wave": "V5-1",
+  "wave": "V5-2A",
   "generatedAt": "2027-01-02T00:45:00Z",
   "findings": [
     {
@@ -229,21 +229,21 @@
       "id": "A3-011",
       "wave": "A8-f331873",
       "severity": "S1",
-      "status": "PLANNED_V5_2",
+      "status": "CLOSED",
       "filePath": "scripts/verify-test-oracles.mjs",
       "title": "ORACLE011: любой import (вкл. node:test) отключает детектор source-regex тестов",
       "mechanisms": [
         {
           "kind": "prevention",
           "stage": 2,
-          "ref": "scripts/verify.mjs",
-          "note": "Wave V5-2: unified gate-the-gates verification + ESLint rules"
+          "ref": "scripts/verify-test-oracles.mjs",
+          "note": "ORACLE011 requires relative module import, vm, or exec; stdlib node:test no longer bypasses"
         },
         {
           "kind": "verification",
           "stage": 3,
-          "ref": "scripts/lib/base-verifier.mjs",
-          "note": "Wave V5-2: isolated base-verifier + Gate-on-Gate mutation check"
+          "ref": "control-center/test/v5-2a-gates-honesty.test.mjs",
+          "note": "Adversarial GASS test verifies stdlib-only ESM readFileSync triggers ORACLE011"
         }
       ]
     },
@@ -251,21 +251,21 @@
       "id": "A3-012",
       "wave": "A8-f331873",
       "severity": "S1",
-      "status": "PLANNED_V5_2",
+      "status": "CLOSED",
       "filePath": "scripts/verify-diff-checkwash.mjs",
       "title": "CHECKWASH-BASELINE-RAISE блокирует новые ненулевые ключи только в 1 из 5 рэтчет-конфигов",
       "mechanisms": [
         {
           "kind": "prevention",
           "stage": 2,
-          "ref": "scripts/verify.mjs",
-          "note": "Wave V5-2: unified gate-the-gates verification + ESLint rules"
+          "ref": "scripts/verify-diff-checkwash.mjs",
+          "note": "New non-zero numeric keys blocked across all 5 ratchet configs"
         },
         {
           "kind": "verification",
           "stage": 3,
-          "ref": "scripts/lib/base-verifier.mjs",
-          "note": "Wave V5-2: isolated base-verifier + Gate-on-Gate mutation check"
+          "ref": "control-center/test/v5-2a-gates-honesty.test.mjs",
+          "note": "Negative test across all 5 ratchet configs verifies CHECKWASH-BASELINE-RAISE"
         }
       ]
     },
@@ -713,7 +713,7 @@
       "id": "A3-033",
       "wave": "A8-f331873",
       "severity": "S2",
-      "status": "PLANNED_V5_2",
+      "status": "CLOSED",
       "filePath": "control-center/design-system/validate.mjs",
       "title": "validate.mjs --audit-json жёстко зашивает contrastPass: true",
       "mechanisms": [
@@ -721,13 +721,13 @@
           "kind": "prevention",
           "stage": 2,
           "ref": "control-center/design-system/validate.mjs",
-          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+          "note": "Removed hardcoded contrastPass:true; loadContrastVerification fails closed with ERR_NO_CONTRAST_DATA"
         },
         {
           "kind": "verification",
           "stage": 3,
-          "ref": "scripts/verify.mjs",
-          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+          "ref": "control-center/test/v5-2a-gates-honesty.test.mjs",
+          "note": "Verifies missing and failing contrast reports emit blockers and exit 1"
         }
       ]
     },
@@ -779,21 +779,21 @@
       "id": "A3-036",
       "wave": "A8-f331873",
       "severity": "S2",
-      "status": "PLANNED_V5_2",
+      "status": "CLOSED",
       "filePath": "scripts/verify-targeted-mutation.mjs",
       "title": "INCONCLUSIVE входит в знаменатель killRatePct, смешивая сбой среды со слабостью тестов",
       "mechanisms": [
         {
           "kind": "prevention",
           "stage": 2,
-          "ref": "scripts/verify.mjs",
-          "note": "Wave V5-2: unified gate-the-gates verification + ESLint rules"
+          "ref": "scripts/verify-targeted-mutation.mjs",
+          "note": "Tracks effectiveScorePct, completionPct, killedByTimeout, infraErrors, notRun; timeouts fail closed"
         },
         {
           "kind": "verification",
           "stage": 3,
-          "ref": "scripts/lib/base-verifier.mjs",
-          "note": "Wave V5-2: isolated base-verifier + Gate-on-Gate mutation check"
+          "ref": "scripts/verify-targeted-mutation.mjs",
+          "note": "Self-test asserts exact v5.1 denominator and zero timeout/notRun"
         }
       ]
     },
@@ -845,21 +845,21 @@
       "id": "A3-039",
       "wave": "A8-f331873",
       "severity": "S3",
-      "status": "PLANNED_V5_2",
+      "status": "CLOSED",
       "filePath": "scripts/df-defect-immunity.mjs",
       "title": "IMM-05 проверяет regex t.skip текстовым includes вместо функционального вызова",
       "mechanisms": [
         {
           "kind": "prevention",
           "stage": 2,
-          "ref": "scripts/verify.mjs",
-          "note": "Wave V5-2: unified gate-the-gates verification + ESLint rules"
+          "ref": "scripts/df-defect-immunity.mjs",
+          "note": "IMM-05 functionally invokes scanOracleSource instead of substring includes"
         },
         {
           "kind": "verification",
           "stage": 3,
-          "ref": "scripts/lib/base-verifier.mjs",
-          "note": "Wave V5-2: isolated base-verifier + Gate-on-Gate mutation check"
+          "ref": "scripts/df-defect-immunity.mjs",
+          "note": "Live probes verify both ORACLE001 t.skip and ORACLE011 GASS bypass detection"
         }
       ]
     },
@@ -867,21 +867,21 @@
       "id": "A3-040",
       "wave": "A8-f331873",
       "severity": "S3",
-      "status": "PLANNED_V5_2",
+      "status": "CLOSED",
       "filePath": "scripts/verify-diff-checkwash.mjs",
       "title": "Fallback-регэксп не ловит floorKillRatePct в многострочном diff",
       "mechanisms": [
         {
           "kind": "prevention",
           "stage": 2,
-          "ref": "scripts/verify.mjs",
-          "note": "Wave V5-2: unified gate-the-gates verification + ESLint rules"
+          "ref": "scripts/verify-diff-checkwash.mjs",
+          "note": "Multiline floorKillRatePct fallback regex across joined hunk text"
         },
         {
           "kind": "verification",
           "stage": 3,
-          "ref": "scripts/lib/base-verifier.mjs",
-          "note": "Wave V5-2: isolated base-verifier + Gate-on-Gate mutation check"
+          "ref": "control-center/test/v5-2a-gates-honesty.test.mjs",
+          "note": "Pretty-printed multiline floor drop triggers CHECKWASH-BASELINE-RAISE"
         }
       ]
     },
@@ -1109,7 +1109,7 @@
       "id": "A3-051",
       "wave": "A8-f331873",
       "severity": "S3",
-      "status": "PLANNED_V5_2",
+      "status": "CLOSED",
       "filePath": "control-center/design-system/validate.mjs",
       "title": "Кросс-дисковый path.relative на Windows утекает абсолютным путём в SARIF",
       "mechanisms": [
@@ -1117,13 +1117,13 @@
           "kind": "prevention",
           "stage": 2,
           "ref": "control-center/design-system/validate.mjs",
-          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+          "note": "toSarif210 collapses cross-drive Windows paths to basename"
         },
         {
           "kind": "verification",
           "stage": 3,
-          "ref": "scripts/verify.mjs",
-          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+          "ref": "control-center/test/v5-2a-gates-honesty.test.mjs",
+          "note": "Cross-drive D:\\secret\\evil.css becomes evil.css with no drive letter"
         }
       ]
     },
@@ -1131,7 +1131,7 @@
       "id": "A3-052",
       "wave": "A8-f331873",
       "severity": "S3",
-      "status": "PLANNED_V5_2",
+      "status": "CLOSED",
       "filePath": "control-center/design-system/validate.mjs",
       "title": "--fix игнорирует --sarif/--audit-json/--score и всегда выходит с кодом 0",
       "mechanisms": [
@@ -1139,13 +1139,13 @@
           "kind": "prevention",
           "stage": 2,
           "ref": "control-center/design-system/validate.mjs",
-          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+          "note": "--fix honors --sarif/--audit-json/--score and exits with real post-fix status"
         },
         {
           "kind": "verification",
           "stage": 3,
-          "ref": "scripts/verify.mjs",
-          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+          "ref": "control-center/test/v5-2a-gates-honesty.test.mjs",
+          "note": "Invokes --fix --dry-run --audit-json on CSS with blocker and asserts exit 1"
         }
       ]
     },
@@ -1241,7 +1241,7 @@
       "id": "A3-055",
       "wave": "A8-f331873",
       "severity": "S3",
-      "status": "PLANNED_V5_2",
+      "status": "CLOSED",
       "filePath": "control-center/test/t618-p1-audit-closure.test.mjs",
       "title": "Тривиальные assert.ok(line1 && line2) и type-only typeof проверки без вызова",
       "mechanisms": [
@@ -1249,13 +1249,13 @@
           "kind": "prevention",
           "stage": 2,
           "ref": "control-center/test/t618-p1-audit-closure.test.mjs",
-          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+          "note": "Replaced trivial assert.ok(line1 && line2) with ordinal and hash-chain assertions"
         },
         {
           "kind": "verification",
           "stage": 3,
-          "ref": "scripts/verify.mjs",
-          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+          "ref": "scripts/verify-test-oracles.mjs",
+          "note": "Oracle audit passes with zero regressions"
         }
       ]
     },
@@ -1263,21 +1263,21 @@
       "id": "A3-056",
       "wave": "A8-f331873",
       "severity": "S3",
-      "status": "PLANNED_V5_2",
+      "status": "CLOSED",
       "filePath": "README.md",
       "title": "Исторические 27/17 рядом с актуальными 40/59 и сверхдлинная дублирующая строка README.md:5",
       "mechanisms": [
         {
           "kind": "prevention",
-          "stage": 2,
+          "stage": 0,
           "ref": "README.md",
-          "note": "Wave V5-2: fail-closed remediation enforcing invariant at source"
+          "note": "Split overlong status line and removed stale conflicting 27/17 KB counts"
         },
         {
           "kind": "verification",
           "stage": 3,
           "ref": "scripts/verify.mjs",
-          "note": "Wave V5-2: paired RED(base)->GREEN(fix) regression test"
+          "note": "Verified clean diff and doc consistency"
         }
       ]
     },

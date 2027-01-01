@@ -158,7 +158,9 @@ export function toSarif210(report, projectRoot = process.cwd()) {
       });
     }
     const relUri = path.relative(absRoot, path.resolve(f.file)).replace(/\\/g, '/');
-    const safeUri = relUri.startsWith('..') ? path.basename(f.file) : relUri;
+    const safeUri = (relUri.startsWith('..') || path.isAbsolute(relUri) || /^[A-Za-z]:/.test(relUri))
+      ? path.basename(f.file)
+      : relUri;
     return {
       ruleId: f.rule,
       level: f.blocker ? 'error' : 'warning',
@@ -185,17 +187,49 @@ export function toSarif210(report, projectRoot = process.cwd()) {
   };
 }
 
+export function loadContrastVerification(contrastReportPath) {
+  const target = contrastReportPath || path.join(HERE, 'dist', 'contrast-report.json');
+  if (!fs.existsSync(target)) {
+    return { contrastChecked: false, contrastPass: false, reason: 'ERR_NO_CONTRAST_DATA' };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(target, 'utf8').replace(/^\uFEFF/, ''));
+  } catch {
+    return { contrastChecked: false, contrastPass: false, reason: 'ERR_NO_CONTRAST_DATA' };
+  }
+  const summary = parsed?.summary;
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) {
+    return { contrastChecked: false, contrastPass: false, reason: 'ERR_NO_CONTRAST_DATA' };
+  }
+  const themes = Object.values(summary);
+  if (themes.length === 0) {
+    return { contrastChecked: false, contrastPass: false, reason: 'ERR_NO_CONTRAST_DATA' };
+  }
+  const allValidAndPassed = themes.every((t) => (
+    t && typeof t === 'object'
+    && Number.isFinite(Number(t.total)) && Number(t.total) > 0
+    && Number.isFinite(Number(t.failed)) && Number(t.failed) === 0
+  ));
+  return {
+    contrastChecked: true,
+    contrastPass: allValidAndPassed,
+    reason: allValidAndPassed ? null : 'CONTRAST_WCAG_APCA_FAILED',
+  };
+}
+
 /**
  * Builds structured design.audit.v1 report with independent 8-axis 0-4 rubric and non-compensable blockers.
  */
-export function buildAuditV1Report({ sourceSha = '0000000', lintReport, contrastPass = true } = {}) {
+export function buildAuditV1Report({ sourceSha = '0000000', lintReport, contrastPass = false, contrastChecked = true } = {}) {
   const blockers = [];
-  if (!contrastPass) blockers.push('CONTRAST_WCAG_APCA_FAILED');
+  if (!contrastChecked) blockers.push('ERR_NO_CONTRAST_DATA');
+  else if (!contrastPass) blockers.push('CONTRAST_WCAG_APCA_FAILED');
   for (const f of lintReport?.findings || []) {
     if (f.blocker && !blockers.includes(f.rule)) blockers.push(f.rule);
   }
   const score10 = Number(lintReport?.score ?? 10);
-  const rubric = computeIndependentRubric(lintReport?.findings || [], { contrastPass });
+  const rubric = computeIndependentRubric(lintReport?.findings || [], { contrastPass, contrastChecked });
 
   return {
     schema_id: 'design.audit.v1',
@@ -232,6 +266,7 @@ function main() {
   const dryRun = args.includes('--dry-run');
   const scanDir = parseArgValue(args, '--scan');
   const sha = parseArgValue(args, '--sha') || '0000000';
+  const contrastReportPath = parseArgValue(args, '--contrast-report');
 
   if (fixMode) {
     let targetFiles = [];
@@ -243,11 +278,11 @@ function main() {
       targetFiles = collectUiFiles(path.resolve(scanDir), []);
     } else {
       for (let i = 0; i < args.length; i++) {
-        if (args[i] === '--scan' || args[i] === '--sha') { i++; continue; }
+        if (args[i] === '--scan' || args[i] === '--sha' || args[i] === '--contrast-report') { i++; continue; }
         if (!args[i].startsWith('--')) targetFiles.push(path.resolve(args[i]));
       }
       if (targetFiles.length === 0) {
-        console.error('Usage: node validate.mjs --fix [--dry-run] [--json] [--scan <dir>] <files...>');
+        console.error('Usage: node validate.mjs --fix [--dry-run] [--json] [--sarif] [--audit-json] [--score] [--scan <dir>] <files...>');
         process.exit(2);
       }
       for (const f of targetFiles) {
@@ -258,6 +293,21 @@ function main() {
       }
     }
     const fixReport = fixFiles(targetFiles, { dryRun });
+    if (sarifOut || auditJson || scoreOnly) {
+      const postReport = lintFiles(targetFiles);
+      if (sarifOut) {
+        console.log(JSON.stringify(toSarif210(postReport, scanDir || process.cwd()), null, 2));
+        process.exit(postReport.pass ? 0 : 1);
+      }
+      if (auditJson) {
+        const cv = loadContrastVerification(contrastReportPath);
+        const audit = buildAuditV1Report({ sourceSha: sha, lintReport: postReport, contrastPass: cv.contrastPass, contrastChecked: cv.contrastChecked });
+        console.log(JSON.stringify(audit, null, 2));
+        process.exit(postReport.pass && audit.status === 'PASS' ? 0 : 1);
+      }
+      console.log(postReport.score.toFixed(1));
+      process.exit(postReport.pass ? 0 : 1);
+    }
     if (jsonOut) {
       console.log(JSON.stringify(fixReport, null, 2));
     } else {
@@ -276,7 +326,7 @@ function main() {
   } else {
     const files = [];
     for (let i = 0; i < args.length; i++) {
-      if (args[i] === '--scan' || args[i] === '--sha') { i++; continue; }
+      if (args[i] === '--scan' || args[i] === '--sha' || args[i] === '--contrast-report') { i++; continue; }
       if (!args[i].startsWith('--')) files.push(path.resolve(args[i]));
     }
     if (files.length === 0) {
@@ -297,8 +347,10 @@ function main() {
     process.exit(report.pass ? 0 : 1);
   }
   if (auditJson) {
-    console.log(JSON.stringify(buildAuditV1Report({ sourceSha: sha, lintReport: report, contrastPass: true }), null, 2));
-    process.exit(report.pass ? 0 : 1);
+    const cv = loadContrastVerification(contrastReportPath);
+    const audit = buildAuditV1Report({ sourceSha: sha, lintReport: report, contrastPass: cv.contrastPass, contrastChecked: cv.contrastChecked });
+    console.log(JSON.stringify(audit, null, 2));
+    process.exit(report.pass && audit.status === 'PASS' ? 0 : 1);
   }
   if (jsonOut) {
     console.log(JSON.stringify(report, null, 2));
