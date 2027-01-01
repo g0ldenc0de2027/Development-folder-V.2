@@ -10,7 +10,7 @@ import {
 } from './execution-intent.mjs';
 import { withImmediateTransaction } from './sqlite-wal-valve.mjs';
 
-const O_NOFOLLOW_FLAG = typeof fs.constants?.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+const O_NOFOLLOW_FLAG = Number.isInteger(fs.constants?.O_NOFOLLOW) ? fs.constants.O_NOFOLLOW : 0;
 
 function assertNoSymlinkAncestry(targetPath) {
   let cur = path.resolve(targetPath);
@@ -107,7 +107,6 @@ function computeEvidenceHashChain(lines) {
 }
 
 function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
@@ -119,10 +118,12 @@ function isPidAlive(pid) {
 /**
  * B4: Exclusive lock file with stale-lock recovery (dead PID or age >= staleMs).
  */
-function withEvidenceLock(lockPath, fn, { staleMs = 30_000 } = {}) {
+function withEvidenceLock(lockPath, fn, { staleMs = 30_000, nowFn = Date.now } = {}) {
   assertNoSymlinkAncestry(lockPath);
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-  const ownerToken = `${process.pid}:${Date.now()}:${crypto.randomBytes(8).toString('hex')}`;
+  const clock = typeof nowFn === 'function' ? nowFn : Date.now;
+  const nowMs = clock();
+  const ownerToken = `${process.pid}:${nowMs}:${crypto.randomBytes(8).toString('hex')}`;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     let fd;
     try {
@@ -138,11 +139,29 @@ function withEvidenceLock(lockPath, fn, { staleMs = 30_000 } = {}) {
             const tsMs = Number(tsStr);
             const isMalformedOrEmpty = !raw || !Number.isInteger(ownerPid) || ownerPid <= 0;
             const deadPid = Number.isInteger(ownerPid) && ownerPid > 0 && !isPidAlive(ownerPid);
-            const oldMalformed = isMalformedOrEmpty && (Date.now() - st.mtimeMs >= staleMs);
+            const oldMalformed = isMalformedOrEmpty && (nowMs - st.mtimeMs >= staleMs);
             // B1: NEVER steal a lock held by a live PID; only recover dead PIDs or stale empty/malformed locks
             if (deadPid || oldMalformed) {
-              fs.unlinkSync(lockPath);
-              continue;
+              const tombstone = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+              fs.renameSync(lockPath, tombstone);
+              try {
+                const tRaw = fs.readFileSync(tombstone, 'utf8').trim();
+                const [tPidStr] = tRaw.split(':');
+                const tPid = Number(tPidStr);
+                const tMalformed = !tRaw || !Number.isInteger(tPid) || tPid <= 0;
+                const tDead = Number.isInteger(tPid) && tPid > 0 && !isPidAlive(tPid);
+                if (!tDead && !tMalformed) {
+                  // A live writer raced between lstat/read and rename; restore it if slot is empty.
+                  if (!fs.existsSync(lockPath)) {
+                    fs.renameSync(tombstone, lockPath);
+                  }
+                } else {
+                  fs.unlinkSync(tombstone);
+                  continue;
+                }
+              } catch {
+                try { fs.unlinkSync(tombstone); } catch { /* ignore */ }
+              }
             }
           } catch { /* fall through to contended error */ }
         }
@@ -264,7 +283,7 @@ export function verifyExecutionIntentArtifactsReadOnly({ dbPath, evidenceLogPath
   const logExists = fs.existsSync(evidenceLogPath);
   const manExists = fs.existsSync(manifestPath);
   if (!dbExists && !logExists && !manExists) {
-    return { ok: true, code: 'NOT_INITIALIZED', lineCount: 0 };
+    return { ok: false, initialized: false, code: 'NOT_INITIALIZED', lineCount: 0 };
   }
   if (!dbExists && (logExists || manExists)) {
     return { ok: false, code: 'ORPHANED_EVIDENCE_WITHOUT_DB' };
@@ -284,7 +303,7 @@ export function verifyExecutionIntentArtifactsReadOnly({ dbPath, evidenceLogPath
   }
 }
 
-export function openExecutionIntentStore({ dbPath, evidenceLogPath, manifestPath }) {
+export function openExecutionIntentStore({ dbPath, evidenceLogPath, manifestPath, lockStaleMs = 30_000, nowFn = Date.now }) {
   if (!dbPath || !evidenceLogPath || !manifestPath) {
     throw new Error('EXECUTION_INTENT_PATHS_REQUIRED');
   }
@@ -406,7 +425,7 @@ export function openExecutionIntentStore({ dbPath, evidenceLogPath, manifestPath
       };
       writeAndFsyncFileAtomic(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
       return manifest;
-    });
+    }, { staleMs: lockStaleMs, nowFn });
   }
 
   function appendEvidenceLogSafe(entry, { dbEntriesForCheck = null } = {}) {
@@ -452,7 +471,7 @@ export function openExecutionIntentStore({ dbPath, evidenceLogPath, manifestPath
       };
       writeAndFsyncFileAtomic(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
       return manifest;
-    });
+    }, { staleMs: lockStaleMs, nowFn });
   }
 
   function admitExecutionIntent({

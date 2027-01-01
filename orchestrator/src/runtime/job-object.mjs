@@ -326,6 +326,7 @@ export async function runWithWin32JobObject({
   command,
   args = [],
   cwd = process.cwd(),
+  baseEnv = process.env,
   env = {},
   timeoutMs = 30_000,
   maxOutputBytes = 1024 * 1024,
@@ -345,7 +346,7 @@ export async function runWithWin32JobObject({
   const cmdLine = [appPath, ...args].map(quoteWin32Arg).join(' ');
   const safeTimeout = Math.max(100, Math.min(600_000, Math.floor(Number(timeoutMs) || 30_000)));
   const safeCap = Math.max(1024, Math.min(16 * 1024 * 1024, Math.floor(Number(maxOutputBytes) || 1024 * 1024)));
-  const cleanEnv = buildHygieneEnv(process.env, env);
+  const cleanEnv = buildHygieneEnv(baseEnv, env);
   const { stdout } = await execFileAsync(
     pwshExe,
     ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', WIN32_JOB_RUNNER_PS1],

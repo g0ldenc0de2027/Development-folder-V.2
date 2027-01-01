@@ -10,15 +10,7 @@ import {
   sanitizeDfStudioToolArgs,
 } from '../core/df-studio-mcp-catalog.mjs';
 import { buildProjectEvidenceReadModel } from '../core/evidence-read-model.mjs';
-import {
-  EXECUTION_INTENT_STATES,
-  evaluateIdempotentIntent,
-  resampleExecutionAdmission,
-  sanitizeFindingId,
-  sanitizeSessionName,
-  transitionExecutionIntent,
-  validateStartExecutionRequest,
-} from '../core/execution-intent.mjs';
+import { EXECUTION_INTENT_STATES } from '../core/execution-intent.mjs';
 import { openExecutionIntentStore, verifyExecutionIntentArtifactsReadOnly } from '../core/execution-intent-store.mjs';
 import {
   buildAgyAcpSpawnSpec,
@@ -746,6 +738,9 @@ export function createSpecGateSecurityModule({ mcpExecutor = null } = {}) {
 }
 
 export function runExecutionIntentAdmission(v2Root, admissionInput) {
+  if (!v2Root || typeof v2Root !== 'string') {
+    return { ok: false, code: 'V2_ROOT_NOT_CONFIGURED' };
+  }
   const dir = path.join(v2Root, '.work', 'execution-intent');
   const store = openExecutionIntentStore({
     dbPath: path.join(dir, 'intents.sqlite'),
@@ -760,39 +755,25 @@ export function runExecutionIntentAdmission(v2Root, admissionInput) {
 }
 
 export function evaluateExecutionIntentReadiness(v2Root = '') {
-  const probeStatesOk = Array.isArray(EXECUTION_INTENT_STATES) && EXECUTION_INTENT_STATES.includes('admitted');
-  const sampleReq = validateStartExecutionRequest({
-    idempotencyKey: 'probe-intent-0',
-    taskId: 'T-PROBE',
-    sessionName: 'probe-session',
-    imageDigest: `sha256:${'a'.repeat(64)}`,
-    candidateDigest: `sha256:${'b'.repeat(64)}`,
-    approvalId: 'apr-probe',
-    windowStartUtc: '2027-01-01T00:00:00Z',
-    windowEndUtc: '2027-01-01T01:00:00Z',
-    findingIds: ['IMP-0242'],
-  });
-  const sampleIdemp = evaluateIdempotentIntent(null, sampleReq.requestDigest || '');
-  const sampleResample = resampleExecutionAdmission({
-    nowUtc: '2027-01-01T00:30:00Z',
-    approval: { status: 'ACTIVE', revoked: false, expiresAtUtc: '2027-01-01T02:00:00Z', candidateDigest: `sha256:${'b'.repeat(64)}` },
-    expectedCandidateDigest: `sha256:${'b'.repeat(64)}`,
-    windowStartUtc: '2027-01-01T00:00:00Z',
-    windowEndUtc: '2027-01-01T01:00:00Z',
-  });
-  const transitionOk = transitionExecutionIntent('pending', 'reconciling').ok && transitionExecutionIntent('reconciling', 'admitted').ok;
-  const sanitizersOk = sanitizeFindingId('IMP-0242').ok && !sanitizeFindingId('../secret').ok && sanitizeSessionName('ok-1').ok;
-  let logIntegrity = { ok: true, code: 'NOT_INITIALIZED' };
-  if (v2Root) {
-    const dir = path.join(v2Root, '.work', 'execution-intent');
-    logIntegrity = verifyExecutionIntentArtifactsReadOnly({
-      dbPath: path.join(dir, 'intents.sqlite'),
-      evidenceLogPath: path.join(dir, 'evidence.jsonl'),
-      manifestPath: path.join(dir, 'evidence.manifest.json'),
-    });
+  if (!v2Root || typeof v2Root !== 'string') {
+    return {
+      ok: false,
+      initialized: false,
+      code: 'V2_ROOT_NOT_CONFIGURED',
+      states: EXECUTION_INTENT_STATES,
+      logIntegrity: { ok: false, initialized: false, code: 'NOT_INITIALIZED', lineCount: 0 },
+    };
   }
+  const dir = path.join(v2Root, '.work', 'execution-intent');
+  const logIntegrity = verifyExecutionIntentArtifactsReadOnly({
+    dbPath: path.join(dir, 'intents.sqlite'),
+    evidenceLogPath: path.join(dir, 'evidence.jsonl'),
+    manifestPath: path.join(dir, 'evidence.manifest.json'),
+  });
   return {
-    ok: Boolean(probeStatesOk && sampleReq.ok && sampleIdemp.outcome === 'NEW' && sampleResample.ok && transitionOk && sanitizersOk && logIntegrity.ok),
+    ok: Boolean(logIntegrity.ok),
+    initialized: logIntegrity.code !== 'NOT_INITIALIZED',
+    code: logIntegrity.code || (logIntegrity.ok ? 'OK' : 'EVIDENCE_CHECK_FAILED'),
     states: EXECUTION_INTENT_STATES,
     logIntegrity,
   };

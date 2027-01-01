@@ -35,3 +35,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-614 | done | T-614 — Wave R0a: MCP Registry, DAG/FSM, Broker SSRF, Win-Safe-IO & Targeted Mutation >=75% | [T-614-wave-r0a-core-state-registry-security.md](T-614-wave-r0a-core-state-registry-security.md) |
 | T-615 | done | T-615 — Wave R0b: Win32 Sandbox/JobObject, Desktop allowLan Security, UI Modals/CSP & IMM-08 Debt Closure | [T-615-wave-r0b-sandbox-desktop-ui-debt.md](T-615-wave-r0b-sandbox-desktop-ui-debt.md) |
 | T-616 | done | T-616 — Wave R1: FinOps budgetGate Choke-Point, Non-Blocking LocalCasCache & SQLite Circuit Breaker | [T-616-wave-r1-finops-cache-circuit-breaker.md](T-616-wave-r1-finops-cache-circuit-breaker.md) |
+| T-617 | done | T-617 — Wave R2: Zero-Debt Closure (Execution-Intent Fail-Closed, CredentialBroker Worker Wiring, PolicyKernel Live Enforcement & Mutation >=75%) | [T-617-wave-r2-zero-debt-closure.md](T-617-wave-r2-zero-debt-closure.md) |
