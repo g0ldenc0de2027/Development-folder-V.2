@@ -116,7 +116,7 @@ function computePortableAnchor(fullPath, devFolderRoot = '', extra = {}) {
     try {
       const devRes = path.resolve(devFolderRoot);
       const rel = path.relative(devRes, fullPath);
-      if (rel && !path.isAbsolute(rel)) {
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
         anchor.relativePath = rel.split(path.sep).join('/');
       }
     } catch {}
@@ -282,11 +282,32 @@ export function inspectSharedKbVault(candidatePath, { expectedProjectId = '', de
   if (!policyLockPresent) warnings.push('MISSING_OR_INVALID_POLICY_LOCK');
 
   const rebindPs1 = path.join(fullPath, 'scripts', 'rebind-vault.ps1');
-  const rebindScriptPresent = fsSync.existsSync(rebindPs1) && !fsSync.lstatSync(rebindPs1).isSymbolicLink();
+  let rebindScriptPresent = false;
+  try {
+    rebindScriptPresent = fsSync.existsSync(rebindPs1) && !fsSync.lstatSync(rebindPs1).isSymbolicLink();
+  } catch {
+    warnings.push('REBIND_SCRIPT_STAT_FAILED');
+  }
   const accessMode = checkDirectoryWritable(fullPath);
+  if (accessMode === 'unreadable') {
+    return {
+      ok: false,
+      status: 'unreadable',
+      reason: 'VAULT_UNREADABLE',
+      path: fullPath,
+      warnings: [...warnings, 'UNREADABLE_VAULT'],
+      vault: { vaultRole, projectId, engineRepo: String(manifest.engineRepo || ''), accessMode },
+      anchor: null,
+    };
+  }
   if (accessMode === 'read-only') warnings.push('READ_ONLY_VAULT');
 
-  const inboxPendingCount = scanSharedKbInboxSync(fullPath).totalMatching;
+  let inboxPendingCount = 0;
+  try {
+    inboxPendingCount = scanSharedKbInboxSync(fullPath).totalMatching;
+  } catch {
+    warnings.push('INBOX_SCAN_FAILED');
+  }
 
   const vault = {
     vaultRole,
@@ -314,12 +335,24 @@ export function inspectSharedKbVault(candidatePath, { expectedProjectId = '', de
 export function readWorkspaceRootsSync({ dataDir = '', pluginRoot = '' } = {}) {
   const target = dataDir ? path.join(dataDir, 'workspace-roots.json') : (pluginRoot ? path.join(pluginRoot, 'workspace-roots.json') : '');
   const runtimePath = pluginRoot ? path.join(pluginRoot, 'runtime-roots.json') : '';
-  const raw = readJsonSyncSafe(target, MAX_MANIFEST_BYTES);
-  const fromData = target ? raw : null;
-  const fromRuntime = runtimePath ? readJsonSyncSafe(runtimePath) : null;
+  let targetCorrupt = false;
+  let parseError = '';
+  let fromData = null;
+  if (target && fsSync.existsSync(target)) {
+    try {
+      const parsed = JSON.parse(fsSync.readFileSync(target, 'utf8').replace(/^\uFEFF/, ''));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) fromData = parsed;
+      else { targetCorrupt = true; parseError = 'WORKSPACE_ROOTS_NOT_OBJECT'; }
+    } catch (err) {
+      targetCorrupt = true;
+      parseError = String(err?.message || 'WORKSPACE_ROOTS_PARSE_FAILED');
+    }
+  }
+  const fromRuntime = !targetCorrupt && runtimePath ? readJsonSyncSafe(runtimePath) : null;
   return {
     filePath: target || runtimePath,
     data: fromData || fromRuntime || {},
+    ...(targetCorrupt ? { corrupt: true, parseError } : {}),
   };
 }
 
@@ -329,10 +362,13 @@ export function discoverCandidateSharedKbVaults({
   currentRoot = '',
   recent = [],
   driveLetters = null,
+  volumeIdentityFn = null,
 } = {}) {
   const seen = new Set();
   const candidates = [];
   const expectedProjectId = String(anchor?.expectedProjectId || '').trim();
+  const expectedSerial = String(anchor?.volumeSerial || '').trim().toUpperCase();
+  const expectedLabel = String(anchor?.volumeLabel || '').trim().toLowerCase();
   const normalizedCurrent = currentRoot ? normalizePathSafe(currentRoot).toLowerCase() : '';
 
   const tryCandidate = (candPath, source) => {
@@ -340,16 +376,21 @@ export function discoverCandidateSharedKbVaults({
     let resolved;
     try {
       resolved = normalizePathSafe(candPath);
-    } catch {
-      return;
-    }
-    const key = resolved.toLowerCase();
-    if (seen.has(key)) return;
-    seen.add(key);
-    if (normalizedCurrent && key === normalizedCurrent) return;
-    if (!fsSync.existsSync(path.join(resolved, SHARED_VAULT_MANIFEST))) return;
-    const inspected = inspectSharedKbVault(resolved, { expectedProjectId, devFolderRoot });
-    if (inspected.ok) {
+      const key = resolved.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      if (normalizedCurrent && key === normalizedCurrent) return;
+      if (!fsSync.existsSync(path.join(resolved, SHARED_VAULT_MANIFEST))) return;
+      const inspected = inspectSharedKbVault(resolved, { expectedProjectId, devFolderRoot });
+      if (!inspected.ok) return;
+      let volumeMatched = null;
+      if ((expectedSerial || expectedLabel) && typeof volumeIdentityFn === 'function') {
+        const vol = volumeIdentityFn(inspected.path) || {};
+        const serialMatch = !expectedSerial || String(vol.volumeSerial || '').trim().toUpperCase() === expectedSerial;
+        const labelMatch = !expectedLabel || String(vol.volumeLabel || '').trim().toLowerCase() === expectedLabel;
+        volumeMatched = serialMatch && labelMatch;
+        if (source === 'volume_path_match' && !volumeMatched) return;
+      }
       candidates.push({
         path: inspected.path,
         source,
@@ -357,11 +398,14 @@ export function discoverCandidateSharedKbVaults({
         recordsCount: inspected.vault.recordsCount,
         schemaVersion: inspected.vault.schemaVersion,
         accessMode: inspected.vault.accessMode,
+        ...(volumeMatched !== null ? { volumeMatched } : {}),
       });
+    } catch {
+      // A3-034: One unreadable/offline drive must never abort discovery across remaining drives.
     }
   };
 
-  if (anchor?.relativePath && devFolderRoot) {
+  if (anchor?.relativePath && devFolderRoot && !String(anchor.relativePath).startsWith('..')) {
     tryCandidate(path.join(devFolderRoot, anchor.relativePath), 'relative_anchor');
   }
   for (const item of Array.isArray(recent) ? recent : []) {
@@ -373,8 +417,12 @@ export function discoverCandidateSharedKbVaults({
       : 'CDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
     for (const letter of letters) {
       const drv = `${letter}:\\`;
-      if (fsSync.existsSync(drv)) {
-        tryCandidate(path.join(drv, anchor.pathOnVolume), 'volume_path_match');
+      try {
+        if (fsSync.existsSync(drv)) {
+          tryCandidate(path.join(drv, anchor.pathOnVolume), 'volume_path_match');
+        }
+      } catch {
+        // Skip offline or inaccessible volume
       }
     }
   }
@@ -408,7 +456,20 @@ export async function saveSharedKbBinding({
     throw new Error('WORKSPACE_ROOTS_DIR_REQUIRED');
   }
   const filePath = path.join(targetDir, 'workspace-roots.json');
-  const existing = readWorkspaceRootsSync({ dataDir, pluginRoot }).data || {};
+  const existingRes = readWorkspaceRootsSync({ dataDir, pluginRoot });
+  if (existingRes.corrupt) {
+    return {
+      ok: false,
+      status: 'corrupt_roots',
+      reason: 'WORKSPACE_ROOTS_CORRUPT',
+      parseError: existingRes.parseError,
+      path: existingRes.filePath,
+      warnings: ['WORKSPACE_ROOTS_CORRUPT'],
+      vault: inspected.vault,
+      anchor,
+    };
+  }
+  const existing = existingRes.data || {};
   const prevRecent = Array.isArray(existing.recentSharedKbs) ? existing.recentSharedKbs : [];
   const nextEntry = {
     path: inspected.path,
@@ -449,7 +510,20 @@ export async function clearSharedKbBinding({ dataDir = '', pluginRoot = '' } = {
   const targetDir = dataDir || pluginRoot;
   if (!targetDir) throw new Error('WORKSPACE_ROOTS_DIR_REQUIRED');
   const filePath = path.join(targetDir, 'workspace-roots.json');
-  const existing = readWorkspaceRootsSync({ dataDir, pluginRoot }).data || {};
+  const existingRes = readWorkspaceRootsSync({ dataDir, pluginRoot });
+  if (existingRes.corrupt) {
+    return {
+      ok: false,
+      status: 'corrupt_roots',
+      reason: 'WORKSPACE_ROOTS_CORRUPT',
+      parseError: existingRes.parseError,
+      path: existingRes.filePath,
+      warnings: ['WORKSPACE_ROOTS_CORRUPT'],
+      vault: inspected.vault,
+      anchor,
+    };
+  }
+  const existing = existingRes.data || {};
   const merged = {
     ...existing,
     schemaVersion: 1,

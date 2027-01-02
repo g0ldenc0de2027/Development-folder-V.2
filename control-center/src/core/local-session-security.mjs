@@ -7,7 +7,6 @@ const DEFAULT_TRUSTED_SERVER_ORIGIN = 'http://127.0.0.1:4300';
 const DEFAULT_ALLOWED_ORIGINS = Object.freeze([
   'http://127.0.0.1:4300',
   'http://127.0.0.1:5173',
-  'http://localhost:5173',
 ]);
 
 const CAPABILITY_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -89,7 +88,13 @@ export function createLocalSessionSecurity({
   const expiresAtMs = issuedAtMs + boundedTtlMs;
   const expiresAtIso = new Date(expiresAtMs).toISOString();
   const allowedOrigins = new Set(Array.isArray(allowedBrowserOrigins) ? allowedBrowserOrigins : DEFAULT_ALLOWED_ORIGINS);
-  let bootstrapAvailable = typeof bootstrapToken === 'string' && bootstrapToken.length > 0;
+  const hasStrongBootstrapEntropy = (tok) => {
+    if (typeof tok !== 'string' || tok.length < 32) return false;
+    const distinct = new Set(tok);
+    return distinct.size >= 8;
+  };
+  let bootstrapAvailable = hasStrongBootstrapEntropy(bootstrapToken);
+  let bootstrapRead = false;
 
   function isActiveTimestamp(nowMs) {
     const t = Number(nowMs);
@@ -132,7 +137,7 @@ export function createLocalSessionSecurity({
 
     const origin = originRes.value;
     const host = hostRes.value ? hostRes.value.trim().toLowerCase() : null;
-    if (host !== null && host !== canonicalServerHost) {
+    if (!host || host !== canonicalServerHost) {
       return { ok: false, status: 403, code: 'HOST_REJECTED' };
     }
     const sameOriginCookieRequest = cookieAuthorized
@@ -160,7 +165,9 @@ export function createLocalSessionSecurity({
     consumeBootstrapToken,
     authorizeLocalRequest,
     getBootstrapTokenOnce() {
-      return bootstrapAvailable ? bootstrapToken : null;
+      if (!bootstrapAvailable || bootstrapRead) return null;
+      bootstrapRead = true;
+      return bootstrapToken;
     },
     getCapabilityHeaderValue() {
       return capability;
@@ -182,11 +189,18 @@ export function validateSidecarBootstrapSecret({ stdinSecret = '', argv = [] } =
   if (!secret || (!isHex32 && !isB64Url32)) {
     return { ok: false, code: 'BOOTSTRAP_SECRET_TOO_WEAK' };
   }
+  const rawBytes = isHex32 ? Buffer.from(secret, 'hex') : Buffer.from(secret, 'base64url');
+  const counts = new Map();
+  for (const b of rawBytes) counts.set(b, (counts.get(b) || 0) + 1);
+  const maxFreq = Math.max(...counts.values());
+  if (rawBytes.length !== 32 || counts.size < 8 || maxFreq > 16) {
+    return { ok: false, code: 'BOOTSTRAP_SECRET_TOO_WEAK' };
+  }
   const byteLen = 32;
   const args = Array.isArray(argv) ? argv : [];
   for (const a of args) {
     const s = String(a ?? '');
-    if (s.includes(secret) || /--(?:bootstrap-)?secret\b|--launch-token\b/i.test(s)) {
+    if (s.includes(secret) || /--(?:bootstrap-)?secret\b|--launch-token\b|--auth-token\b|--api-key\b|--password\b|--token(?:=|$)/i.test(s)) {
       return { ok: false, code: 'CLI_ARG_SECRET_LEAK_BLOCKED' };
     }
   }

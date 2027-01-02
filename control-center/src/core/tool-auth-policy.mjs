@@ -129,13 +129,30 @@ const DESTRUCTIVE_POLICY_TOOLS = Object.freeze(new Set([
   'app_rebuild_panel',
 ]));
 
-export function isToolDestructiveByPolicy(toolName, declaredPolicy = null) {
+const ARG_GATED_CONFIRMED_TOOLS = Object.freeze(new Set([
+  'app_create_ai_ticket',
+  'app_wave_action',
+  'app_workspace_action',
+  'app_ai_dialog_action',
+  'app_spec_studio_action',
+  'app_df_studio_mcp_action',
+  'app_fleet_mcp_installer',
+  'app_commercial_idea_action',
+]));
+
+export function isToolDestructiveByPolicy(toolName, argsOrPolicy = null, maybePolicy = null) {
   const key = normalizeToolName(toolName);
-  const { authClass } = resolveToolAuthClass(key, {}, declaredPolicy);
-  if (authClass === 'public-read' || authClass === 'authenticated-read') return false;
+  const hasExplicitArgs = argsOrPolicy !== null && typeof argsOrPolicy === 'object' && !Array.isArray(argsOrPolicy);
+  const args = hasExplicitArgs ? argsOrPolicy : {};
+  const declaredPolicy = hasExplicitArgs ? maybePolicy : argsOrPolicy;
+  const { authClass } = resolveToolAuthClass(key, args, declaredPolicy);
   if (authClass === 'confirmed-write') return true;
   if (DESTRUCTIVE_POLICY_TOOLS.has(key)) return true;
-  return getToolConfirmedActions(key).length > 0;
+  if (!hasExplicitArgs && (getToolConfirmedActions(key).length > 0 || ARG_GATED_CONFIRMED_TOOLS.has(key))) {
+    return true;
+  }
+  if (authClass === 'public-read' || authClass === 'authenticated-read') return false;
+  return false;
 }
 
 export const BUILTIN_TOOL_AUTH_MANIFEST = Object.freeze({

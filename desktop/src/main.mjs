@@ -20,14 +20,19 @@ import {
 import {
   applyDesktopNonceCsp,
   buildDesktopSessionCookie,
+  checkDataPath,
   handleDesktopLiteFactoryAction,
   handleDesktopLiteSaveProjectPlan,
   isAllowedDesktopHostHeader,
   isSecureDesktopRequest,
   listenAvoidingBadPorts,
   openDesktopWorkspaceFile,
+  readBoundedJsonSync,
+  readBoundedTelemetryEvents,
   renderFallbackShellHtml,
   resolveDesktopTokenWatchBundle,
+  validateSafeLocalDir,
+  validateSafeLocalFile,
 } from './desktop-extras.mjs';
 export { renderFallbackShellHtml };
 import {
@@ -57,6 +62,10 @@ export const DESKTOP_ALLOWED_UI_TOOLS = Object.freeze([
   'app_save_project_plan',
 ]);
 
+export const DESKTOP_LITE_SUPPORTED_UI_TOOLS = Object.freeze(
+  DESKTOP_ALLOWED_UI_TOOLS.filter((t) => t !== 'app_check_cli_freshness' && t !== 'app_scan_free_models'),
+);
+
 export const DESKTOP_SUPPORTED_MINIMAL_TABS = Object.freeze([
   'today',
   'projects',
@@ -82,16 +91,6 @@ function isLoopbackAddress(address) {
 
 export function generateLaunchToken() {
   return randomBytes(32).toString('hex');
-}
-
-function checkDataPath(value) {
-  if (typeof value !== 'string' || !value.trim() || value.includes('\0') ||
-      /^[\\/]{2}/.test(value) || value.split(/[\\/]/).some((segment) => {
-        const trimmed = segment.trimEnd();
-        return trimmed === '..' || cloudFolder.test(trimmed.replace(/\.+$/, ''));
-      })) {
-    throw new Error('UNSAFE_CLOUD_SYNC_OR_UNC_DATA_ROOT');
-  }
 }
 
 function ensureDataDirectory(directory) {
@@ -131,32 +130,6 @@ function isRecord(value) {
 
 const MAX_JSON_CONFIG_BYTES = 2 * 1024 * 1024;
 const MAX_CATALOG_BYTES = 25 * 1024 * 1024;
-
-function validateSafeLocalFile(filePath) {
-  checkDataPath(filePath);
-  const lst = lstatSync(filePath);
-  if (lst.isSymbolicLink() || !lst.isFile()) return '';
-  const canonical = realpathSync.native(filePath);
-  checkDataPath(canonical);
-  return canonical;
-}
-
-function validateSafeLocalDir(dirPath) {
-  checkDataPath(dirPath);
-  const lst = lstatSync(dirPath);
-  if (lst.isSymbolicLink() || !lst.isDirectory()) return '';
-  const canonical = realpathSync.native(dirPath);
-  checkDataPath(canonical);
-  return canonical;
-}
-
-function readBoundedJsonSync(filePath, maxBytes = MAX_JSON_CONFIG_BYTES) {
-  const canonical = validateSafeLocalFile(filePath);
-  if (!canonical) return null;
-  const st = statSync(canonical);
-  if (st.size > maxBytes) return null;
-  return JSON.parse(readFileSync(canonical, 'utf8').replace(/^\uFEFF/, ''));
-}
 
 function deepFreeze(value, seen = new WeakSet()) {
   if (value === null || typeof value !== 'object') return value;
@@ -284,66 +257,6 @@ function readArbiterDetailsFromDisk(dataRoot, arbiterDbPath = '', v2Root = '') {
 function readArbiterSummaryFromDisk(dataRoot, arbiterDbPath = '', v2Root = '') {
   const { status, dbPresent, activeRuns, tasks, waves, eventsCount, telemetryModels } = readArbiterDetailsFromDisk(dataRoot, arbiterDbPath, v2Root);
   return { status, dbPresent, activeRuns, tasks, waves, eventsCount, telemetryModels };
-}
-
-function readBoundedTelemetryEvents(dataRoot, maxEvents = 100) {
-  if (!dataRoot) return { source: 'none', events: [] };
-  const logsDir = path.join(dataRoot, 'logs');
-  let safeLogsDir = '';
-  try {
-    if (!existsSync(logsDir)) return { source: 'none', events: [] };
-    safeLogsDir = validateSafeLocalDir(logsDir);
-  } catch {
-    return { source: 'unsafe_path_blocked', events: [] };
-  }
-  if (!safeLogsDir) return { source: 'unsafe_path_blocked', events: [] };
-  const baseWithSep = safeLogsDir.endsWith(path.sep) ? safeLogsDir : `${safeLogsDir}${path.sep}`;
-  const candidates = [
-    path.join(safeLogsDir, 'telemetry.jsonl'),
-    path.join(safeLogsDir, 'operator-audit.jsonl'),
-  ];
-  for (const filePath of candidates) {
-    if (!existsSync(filePath)) continue;
-    let safeFile = '';
-    try {
-      safeFile = validateSafeLocalFile(filePath);
-    } catch {
-      return { source: 'unsafe_path_blocked', events: [] };
-    }
-    if (!safeFile || !safeFile.toLowerCase().startsWith(baseWithSep.toLowerCase())) {
-      return { source: 'unsafe_path_blocked', events: [] };
-    }
-    let fd = null;
-    try {
-      const st = statSync(safeFile);
-      if (st.size <= 0) return { source: path.basename(safeFile), events: [] };
-      const readSize = Math.min(st.size, 64 * 1024);
-      const start = Math.max(0, st.size - readSize);
-      const buf = Buffer.allocUnsafe(readSize);
-      fd = openSync(safeFile, 'r');
-      const bytesRead = readSync(fd, buf, 0, readSize, start);
-      let raw = buf.subarray(0, bytesRead).toString('utf8');
-      if (start > 0) {
-        const nl = raw.indexOf('\n');
-        raw = nl >= 0 ? raw.slice(nl + 1) : '';
-      }
-      const lines = raw.replace(/\r\n/g, '\n').split('\n').filter((l) => l.trim().length > 0);
-      const events = [];
-      for (const line of lines.slice(-maxEvents)) {
-        try {
-          events.push(JSON.parse(line));
-        } catch {}
-      }
-      return { source: path.basename(safeFile), events };
-    } catch {
-      return { source: path.basename(safeFile), events: [] };
-    } finally {
-      if (fd !== null) {
-        try { closeSync(fd); } catch {}
-      }
-    }
-  }
-  return { source: 'none', events: [] };
 }
 
 function resolveDesktopUiBundle(uiBundlePath = '', { dataRoot = '', arbiterDbPath = '', sharedKbStatus = 'disconnected' } = {}) {
@@ -732,7 +645,7 @@ async function buildDesktopDashboard({ dataRoot, arbiterDbPath, desktopState, kb
       kbActions: kbSnap.kbActions,
       hasWorkspacePicker: wsSnap.hasWorkspacePicker,
       workspaceActions: wsSnap.workspaceActions,
-      allowedTools: DESKTOP_ALLOWED_UI_TOOLS,
+      allowedTools: DESKTOP_LITE_SUPPORTED_UI_TOOLS,
       supportedMinimalTabs: DESKTOP_SUPPORTED_MINIMAL_TABS,
       hasUsageEconomics: false,
       hasDesignSystem: false,
@@ -932,6 +845,9 @@ export function createDesktopServer({
 
     const bearer = /^Bearer ([^\s]+)$/i.exec(request.headers.authorization ?? '');
     if (bearer && timingSafeEqual(expectedHash, hash(bearer[1]))) {
+      if (allowLan && !loopback && !isSecureDesktopRequest(request)) {
+        return { status: 403, via: 'none', error: 'LAN_TLS_REQUIRED' };
+      }
       failures.delete(source);
       return { status: 200, via: 'bearer' };
     }
@@ -1007,7 +923,7 @@ export function createDesktopServer({
       const auth = authenticate(request);
       if (auth.status !== 200) {
         sendJson(response, auth.status, {
-          error: auth.status === 429 ? 'SOURCE_LOCKED_OUT' : 'UNAUTHORIZED',
+          error: auth.error || (auth.status === 429 ? 'SOURCE_LOCKED_OUT' : 'UNAUTHORIZED'),
         });
         return;
       }
@@ -1356,7 +1272,11 @@ export function createDesktopServer({
           sendJson(response, 403, { ok: false, isError: true, error: `DESKTOP_TOOL_NOT_ALLOWED:${toolName}` });
         } catch (error) {
           if (response.destroyed) return;
-          sendJson(response, error.message === 'BRIDGE_BODY_TOO_LARGE' ? 413 : 400, { ok: false, error: 'INVALID_TOOL_REQUEST' });
+          const msg = String(error?.message || '');
+          const status = msg === 'BRIDGE_BODY_TOO_LARGE'
+            ? 413
+            : (error?.statusCode === 400 || /^(INVALID_|BAD_)/.test(msg) ? 400 : 500);
+          sendJson(response, status, { ok: false, error: status === 500 ? 'INTERNAL_TOOL_ERROR' : 'INVALID_TOOL_REQUEST' });
         }
         return;
       }
@@ -1407,14 +1327,19 @@ export function createDesktopServer({
     listen() {
       return listenAvoidingBadPorts(server, host, port);
     },
-    close() {
-      return new Promise((resolve, reject) => {
+    close(timeoutMs = 5000) {
+      let timer;
+      const runClose = new Promise((resolve, reject) => {
         server.closeIdleConnections?.();
         server.close((error) => {
           if (error && error.code !== 'ERR_SERVER_NOT_RUNNING') reject(error);
           else resolve();
         });
-      }).then(() => fullEngine.close().catch(() => {}));
+      }).then(() => fullEngine.close());
+      return Promise.race([
+        runClose,
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('DESKTOP_SHUTDOWN_TIMEOUT')), timeoutMs); timer.unref?.(); }),
+      ]).finally(() => clearTimeout(timer));
     },
   };
 }
@@ -1449,7 +1374,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const shutdown = () => {
       if (shuttingDown) return;
       shuttingDown = true;
-      runtime.close().finally(() => process.exit(0));
+      runtime.close().then(() => process.exit(0), () => process.exit(1));
     };
     process.once('SIGINT', shutdown);
     process.once('SIGTERM', shutdown);

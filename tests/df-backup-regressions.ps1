@@ -744,4 +744,10 @@ try {
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }
+# Wave V5-2D Backup regressions (A3-029/030/031/054a)
+$v52dBakSrc = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/lib/StudioBackup.psm1'))
+Assert-That ($v52dBakSrc -match 'externalPath = if \(\$null -eq \$relSrc\)') 'V5-2D A3-029: external SQLite path preserved'
+Assert-That ($v52dBakSrc -match "state'\] = 'completed'") 'V5-2D A3-030: journal transitioned on delete failure'
+Assert-That ($v52dBakSrc -match 'Diff frame: relative to restored backup checkpoint') 'V5-2D A3-031: explicit drill diff frame contract'
+Assert-That ($v52dBakSrc -match 'if \(\$DryRun\) \{\s*if \(\(\$manifestFiles\.Count \+ 1\)') 'V5-2D A3-054a: DryRun enforces limits'
 & (Join-Path $PSScriptRoot 'df-signing-checks.ps1') -V2Root $repoRoot

@@ -20,7 +20,13 @@ import {
   recordFailureTelemetry,
   findUnresolvedEffectsForTask,
 } from './state-machine-helpers.mjs';
-import { assertIdempotentEvent } from './state-machine-guards.mjs';
+import {
+  assertIdempotentEvent,
+  assertMergeTrainTransitionGate,
+  assertReviewApprovalGate,
+  evaluateReviewValidityImpl,
+  hashCanonicalResultPayload,
+} from './state-machine-guards.mjs';
 import { buildOrchResultV1, buildOrchReviewV1 } from './orch-contracts.mjs';
 
 // Extracted from state-machine.mjs (Wave 12 / T-438): completion, transition, review, reconcile, and derived status.
@@ -63,6 +69,11 @@ export function attachArbiterLifecycleMethods(proto) {
 
       return withImmediateTx(this.db, () => {
         const validatedActualUsd = validateOptionalCostUsd(costUsdActual, 'costUsdActual');
+        const resultPayloadHash = hashCanonicalResultPayload(resultPayload);
+        const normTokensIn = Math.max(0, Number(tokensIn) || 0);
+        const normTokensCached = Math.max(0, Number(tokensCached) || 0);
+        const normTokensOut = Math.max(0, Number(tokensOut) || 0);
+        const normDurationSec = Math.max(0, Number(durationSec) || 0);
         const currentRunForCheck = this.getRun(runId);
         const dup = assertIdempotentEvent(this.db, {
           eventId,
@@ -74,6 +85,11 @@ export function attachArbiterLifecycleMethods(proto) {
             costUsdActual: validatedActualUsd,
             headSha: headSha ?? null,
             errorCode: errorCode ?? null,
+            resultPayloadHash,
+            tokensIn: normTokensIn,
+            tokensCached: normTokensCached,
+            tokensOut: normTokensOut,
+            durationSec: normDurationSec,
           },
         });
         if (dup) {
@@ -254,6 +270,11 @@ export function attachArbiterLifecycleMethods(proto) {
               costUsdActual: validatedActualUsd,
               headSha: headSha ?? null,
               errorCode: errorCode ?? null,
+              resultPayloadHash,
+              tokensIn: normTokensIn,
+              tokensCached: normTokensCached,
+              tokensOut: normTokensOut,
+              durationSec: normDurationSec,
               acceptedOutcome: false,
               requestedAcceptedOutcome: Boolean(acceptedOutcome),
               lateAfterCancel: true,
@@ -448,6 +469,11 @@ export function attachArbiterLifecycleMethods(proto) {
             costUsdActual: validatedActualUsd,
             headSha: headSha ?? null,
             errorCode: errorCode ?? null,
+            resultPayloadHash,
+            tokensIn: normTokensIn,
+            tokensCached: normTokensCached,
+            tokensOut: normTokensOut,
+            durationSec: normDurationSec,
             acceptedOutcome: Boolean(acceptedOutcome),
             requestedAcceptedOutcome: Boolean(acceptedOutcome),
             lateAfterCancel: false,
@@ -477,6 +503,7 @@ export function attachArbiterLifecycleMethods(proto) {
       effectState = null,
       cancelIntent = null,
       headSha = null,
+      ownerApproved = false,
       nowUtc = new Date().toISOString()
     }) {
       if (!TASK_STATES.includes(toState)) {
@@ -491,7 +518,13 @@ export function attachArbiterLifecycleMethods(proto) {
           eventId,
           expectedEventType: 'TASK_TRANSITIONED',
           expectedTaskId: taskId,
-          matchFields: { to: toState, reason },
+          matchFields: {
+            to: toState,
+            reason,
+            headSha: headSha ?? null,
+            effectState: effectState ?? null,
+            cancelIntent: cancelIntent ?? null,
+          },
         });
         if (dup) {
           return { duplicate: true, applied: false, task: this.getTask(taskId), eventSeq: dup.seq };
@@ -537,6 +570,7 @@ export function attachArbiterLifecycleMethods(proto) {
               { taskId, reason: reviewEval.reason, threshold: reviewEval.threshold }
             );
           }
+          assertMergeTrainTransitionGate(this.db, { taskId, toState, effectiveTask, ownerApproved });
         }
 
         const effectiveCancelIntent = toState === 'CANCELLED'
@@ -582,7 +616,14 @@ export function attachArbiterLifecycleMethods(proto) {
           correlationId: task.wave_id || taskId,
           taskId,
           eventType: 'TASK_TRANSITIONED',
-          payload: { from: task.lifecycle_state, to: toState, reason }
+          payload: {
+            from: task.lifecycle_state,
+            to: toState,
+            reason,
+            headSha: headSha ?? null,
+            effectState: effectState ?? null,
+            cancelIntent: cancelIntent ?? null,
+          }
         });
 
         return {
@@ -597,45 +638,8 @@ export function attachArbiterLifecycleMethods(proto) {
     /**
      * Canonical validator for whether an APPROVE review certifies the current task revision and assignment.
      */
-    evaluateReviewValidity(task, latestAssignment, review, { contextIsolated = true } = {}) {
-      const threshold = (task?.tier === 'C3' || task?.owner_role === 'LEAD_HYBRID' || task?.data_class === 'RESTRICTED') ? 0.85 : 0.65;
-      if (!review || review.verdict !== 'APPROVE') {
-        return { valid: false, reason: 'NOT_APPROVED', threshold };
-      }
-      if (!latestAssignment || review.assignment_id !== latestAssignment.assignment_id || ['EXPIRED', 'SUPERSEDED'].includes(latestAssignment.status)) {
-        return { valid: false, reason: 'STALE_OR_EXPIRED_ASSIGNMENT', threshold };
-      }
-      if (Number(latestAssignment.revision_no) !== Number(task?.revision_count)) {
-        return { valid: false, reason: 'REVISION_MISMATCH', threshold };
-      }
-      if (review.spec_epoch && task?.spec_epoch && review.spec_epoch !== task.spec_epoch) {
-        return { valid: false, reason: 'SPEC_EPOCH_MISMATCH', threshold };
-      }
-      if (!task?.head_sha || !review.head_sha || review.head_sha !== task.head_sha) {
-        return { valid: false, reason: 'HEAD_SHA_MISMATCH', threshold };
-      }
-      if (review.base_sha && task.base_sha && review.base_sha !== task.base_sha) {
-        return { valid: false, reason: 'BASE_SHA_MISMATCH', threshold };
-      }
-      if (!String(review.diff_digest || '').trim()) {
-        return { valid: false, reason: 'DIFF_DIGEST_MISSING', threshold };
-      }
-      const reviewerVendor = String(review.reviewer_vendor_family || '').trim().toLowerCase();
-      const authorVendor = String(review.author_vendor_family || '').trim().toLowerCase();
-      if (!reviewerVendor || !authorVendor || reviewerVendor === authorVendor) {
-        return { valid: false, reason: 'SELF_REVIEW_OR_SAME_VENDOR', threshold };
-      }
-      if (latestAssignment.provider_id && review.reviewer_provider_id === latestAssignment.provider_id) {
-        return { valid: false, reason: 'SAME_PROVIDER_REVIEW', threshold };
-      }
-      if (contextIsolated === false) {
-        return { valid: false, reason: 'CONTEXT_NOT_ISOLATED', threshold };
-      }
-      const score = Number(review.independence_score);
-      if (!Number.isFinite(score) || score < threshold) {
-        return { valid: false, reason: 'INDEPENDENCE_SCORE_TOO_LOW', threshold };
-      }
-      return { valid: true, reason: null, threshold };
+    evaluateReviewValidity(task, latestAssignment, review, opts) {
+      return evaluateReviewValidityImpl(task, latestAssignment, review, opts);
     },
 
     /**
@@ -657,6 +661,8 @@ export function attachArbiterLifecycleMethods(proto) {
       findings = [],
       disagreementNotes = null,
       contextIsolated = true,
+      specSha256 = null,
+      policySha256 = null,
       eventId = `review-${reviewId}`,
       nowUtc = new Date().toISOString()
     }) {
@@ -696,6 +702,7 @@ export function attachArbiterLifecycleMethods(proto) {
             existingEvent.event_type !== 'REVIEW_RECORDED' ||
             prevPayload.verdict !== verdict ||
             prevPayload.reviewerProviderId !== reviewerProviderId ||
+            ('reviewId' in prevPayload && prevPayload.reviewId !== reviewId) ||
             ('assignmentId' in prevPayload && prevPayload.assignmentId !== assignmentId) ||
             ('headSha' in prevPayload && prevPayload.headSha !== headSha) ||
             ('diffDigest' in prevPayload && prevPayload.diffDigest !== diffDigest) ||
@@ -710,7 +717,7 @@ export function attachArbiterLifecycleMethods(proto) {
           }
           const dupReview = this.db.prepare('SELECT * FROM reviews WHERE review_id = ?').get(reviewId); const dupRevTask = this.getTask(taskId);
           return { duplicate: true, applied: false, review: dupReview, task: dupRevTask,
-            orchReview: dupReview ? buildOrchReviewV1({ review: dupReview, task: dupRevTask, assignment: dupReview.assignment_id ? this.getAssignment(dupReview.assignment_id) : null, contextIsolated }) : null };
+            orchReview: dupReview ? buildOrchReviewV1({ review: dupReview, task: dupRevTask, assignment: dupReview.assignment_id ? this.getAssignment(dupReview.assignment_id) : null, contextIsolated, specSha256, policySha256 }) : null };
         }
 
         const task = this.getTask(taskId);
@@ -766,33 +773,11 @@ export function attachArbiterLifecycleMethods(proto) {
 
         const numericScore = Number(independenceScore);
         if (verdict === 'APPROVE') {
-          if (contextIsolated !== true) {
-            throw new ArbiterError(
-              'ERR_REVIEW_CONTEXT_NOT_ISOLATED',
-              403,
-              `APPROVE review for "${taskId}" requires isolated reviewer context.`
-            );
-          }
-          const validity = this.evaluateReviewValidity(task, latestAssignment, {
-            verdict,
-            assignment_id: assignmentId,
-            head_sha: headSha,
-            base_sha: storedBaseSha,
-            spec_epoch: task.spec_epoch,
-            diff_digest: diffDigest,
-            reviewer_vendor_family: reviewerVendorFamily,
-            author_vendor_family: authorVendorFamily,
-            reviewer_provider_id: reviewerProviderId,
-            independence_score: Number.isFinite(numericScore) ? numericScore : -1
-          }, { contextIsolated });
-          if (!validity.valid) {
-            throw new ArbiterError(
-              validity.reason === 'INDEPENDENCE_SCORE_TOO_LOW' ? 'ERR_INDEPENDENCE_SCORE_TOO_LOW' : 'ERR_REVIEW_INVALID',
-              403,
-              `Review cannot qualify for TRAIN_QUEUED (${validity.reason}; score=${numericScore}, threshold=${validity.threshold}).`,
-              { taskId, reason: validity.reason, independenceScore: numericScore, threshold: validity.threshold }
-            );
-          }
+          assertReviewApprovalGate({
+            task, taskId, assignment, latestAssignment, assignmentId, reviewerProviderId,
+            reviewerVendorFamily, authorVendorFamily, headSha, storedBaseSha, diffDigest,
+            numericScore, contextIsolated, specSha256, policySha256,
+          });
         }
 
         this.db.prepare(`
@@ -844,7 +829,7 @@ export function attachArbiterLifecycleMethods(proto) {
 
         const savedReview = this.db.prepare('SELECT * FROM reviews WHERE review_id = ?').get(reviewId); const savedTask = this.getTask(taskId);
         return { duplicate: false, applied: true, review: savedReview, task: savedTask,
-          orchReview: buildOrchReviewV1({ review: savedReview, task: savedTask, assignment, contextIsolated }) };
+          orchReview: buildOrchReviewV1({ review: savedReview, task: savedTask, assignment, contextIsolated, specSha256, policySha256 }) };
       });
     },
 
@@ -1012,7 +997,12 @@ export function attachArbiterLifecycleMethods(proto) {
               if (effect.noEffectProven) {
                 releaseReservationNoEffectInTx(this.db, { reservationId: outbox.reservation_id, nowUtc });
               } else {
-                recordIncrementalSpend(this.db, { reservationId: outbox.reservation_id, usageUnknown: true, nowUtc });
+                recordIncrementalSpend(this.db, {
+                  reservationId: outbox.reservation_id,
+                  spendEventId: `reconcile-unk-${run.run_id}`,
+                  usageUnknown: true,
+                  nowUtc,
+                });
               }
             }
           }
@@ -1098,15 +1088,15 @@ export function attachArbiterLifecycleMethods(proto) {
         : { valid: false, reason: 'NOT_APPROVED', threshold: null };
       let derivedState = task.lifecycle_state;
       if (latestTrain) {
-        if (latestTrain.status === 'MERGED') derivedState = 'MERGED';
-        else if (latestTrain.status === 'READY_FOR_OWNER') derivedState = 'READY_FOR_OWNER';
-        else if (latestTrain.status === 'FAILED_BISECTED') derivedState = 'REWORK';
-        else if (['WAITING', 'TESTING', 'PASSED'].includes(latestTrain.status)) {
-          derivedState = (
-            latestTrain.head_sha === task.head_sha
-            && latestTrain.spec_epoch === task.spec_epoch
-            && reviewEval.valid
-          )
+        const trainMatchesTask = latestTrain.head_sha === task.head_sha && latestTrain.spec_epoch === task.spec_epoch;
+        if (latestTrain.status === 'MERGED') {
+          derivedState = trainMatchesTask ? 'MERGED' : (reviewEval.valid ? 'TRAIN_QUEUED' : 'IN_REVIEW');
+        } else if (latestTrain.status === 'READY_FOR_OWNER') {
+          derivedState = trainMatchesTask ? 'READY_FOR_OWNER' : (reviewEval.valid ? 'TRAIN_QUEUED' : 'IN_REVIEW');
+        } else if (latestTrain.status === 'FAILED_BISECTED') {
+          derivedState = 'REWORK';
+        } else if (['WAITING', 'TESTING', 'PASSED'].includes(latestTrain.status)) {
+          derivedState = (trainMatchesTask && reviewEval.valid)
             ? 'TRAIN_QUEUED'
             : 'IN_REVIEW';
         }

@@ -414,6 +414,59 @@ function migrateLegacyLedgerIfNeeded(db) {
     });
   }
 
+  // V5-2 residual: Rebuild any legacy non-STRICT tables created before schema v4 while preserving rows and indexes.
+  const nonStrictTables = db
+    .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL")
+    .all()
+    .filter((row) => !/\bSTRICT\s*$/i.test(String(row.sql).trim()));
+  if (nonStrictTables.length > 0) {
+    const strictDdlByTable = new Map();
+    for (const match of SCHEMA_SQL.matchAll(/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z0-9_]+)\s*\([\s\S]*?\)\s*STRICT\s*;/gi)) {
+      strictDdlByTable.set(match[1], match[0]);
+    }
+    const indexDefs = db
+      .prepare("SELECT tbl_name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")
+      .all();
+    const rebuildTargets = nonStrictTables.filter((t) => strictDdlByTable.has(t.name));
+    if (rebuildTargets.length > 0) {
+      db.exec('PRAGMA foreign_keys = OFF;');
+      try {
+        withImmediateTx(db, () => {
+          for (const tbl of rebuildTargets) {
+            const tmpName = `${tbl.name}__v4_strict`;
+            const targetCols = db.prepare(`PRAGMA table_info(${tbl.name})`).all().map((c) => c.name);
+            const createSql = strictDdlByTable
+              .get(tbl.name)
+              .replace(new RegExp(`CREATE\\s+TABLE\\s+IF\\s+NOT\\s+EXISTS\\s+${tbl.name}\\b`, 'i'), `CREATE TABLE ${tmpName}`);
+            db.exec(`DROP TABLE IF EXISTS ${tmpName};`);
+            db.exec(createSql);
+            const newCols = new Set(db.prepare(`PRAGMA table_info(${tmpName})`).all().map((c) => c.name));
+            const commonCols = targetCols.filter((c) => newCols.has(c));
+            if (commonCols.length > 0) {
+              const colList = commonCols.map((c) => `"${c}"`).join(', ');
+              db.exec(`INSERT INTO ${tmpName} (${colList}) SELECT ${colList} FROM ${tbl.name};`);
+            }
+            db.exec(`DROP TABLE ${tbl.name};`);
+            db.exec(`ALTER TABLE ${tmpName} RENAME TO ${tbl.name};`);
+          }
+          for (const idx of indexDefs) {
+            if (rebuildTargets.some((t) => t.name === idx.tbl_name)) {
+              db.exec(idx.sql);
+            }
+          }
+          const fkViolations = db.prepare('PRAGMA foreign_key_check;').all();
+          if (fkViolations.length > 0) {
+            throw new ArbiterError('ERR_MIGRATION_FK_VIOLATION', 500, 'Foreign key check failed during v3->v4 STRICT migration.', {
+              violations: fkViolations,
+            });
+          }
+        });
+      } finally {
+        db.exec('PRAGMA foreign_keys = ON;');
+      }
+    }
+  }
+
   if (userVer < SCHEMA_VERSION) {
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
   }

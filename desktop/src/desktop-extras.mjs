@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -102,6 +102,9 @@ export function renderFallbackShellHtml({ arbiter = null, dataRootName = '', sha
 
 export function handleDesktopLiteFactoryAction(args = {}, { allowLan = false, v2Root = '', validateSafeLocalFile, readBoundedJsonSync } = {}) {
   const action = String(args?.action || '').trim();
+  if (allowLan) {
+    return { status: 403, body: { ok: false, isError: true, error: 'LAN_FACTORY_ACTION_FORBIDDEN' } };
+  }
   if (action === 'list_profiles') {
     const candidates = [];
     if (v2Root) candidates.push(path.join(v2Root, 'config', 'project-profiles.json'));
@@ -321,7 +324,8 @@ export async function openDesktopWorkspaceFile({
   let canonicalFile = '';
   try {
     canonicalFile = validateSafeLocalFile(path.resolve(value));
-  } catch {
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { ok: false, status: 404, error: 'FILE_NOT_FOUND' };
     return { ok: false, status: 403, error: 'UNSAFE_FILE_PATH' };
   }
   if (!canonicalFile) {
@@ -417,4 +421,98 @@ export async function listenAvoidingBadPorts(server, host, port, { maxRetries = 
     await closeOnce(server);
   }
   throw new Error('DESKTOP_EPHEMERAL_BAD_PORT_EXHAUSTED');
+}
+
+const EXTRAS_CLOUD_FOLDER_RE = /^(OneDrive|Dropbox|Google Drive|iCloudDrive|YandexDisk|Box|Nextcloud)$/i;
+const EXTRAS_MAX_JSON_CONFIG_BYTES = 2 * 1024 * 1024;
+
+export function checkDataPath(value) {
+  if (typeof value !== 'string' || !value.trim() || value.includes('\0') ||
+      /^[\\/]{2}/.test(value) || value.split(/[\\/]/).some((segment) => {
+        const trimmed = segment.trimEnd();
+        return trimmed === '..' || EXTRAS_CLOUD_FOLDER_RE.test(trimmed.replace(/\.+$/, ''));
+      })) {
+    throw new Error('UNSAFE_CLOUD_SYNC_OR_UNC_DATA_ROOT');
+  }
+}
+
+export function validateSafeLocalFile(filePath) {
+  checkDataPath(filePath);
+  const lst = lstatSync(filePath);
+  if (lst.isSymbolicLink() || !lst.isFile()) return '';
+  const canonical = realpathSync.native(filePath);
+  checkDataPath(canonical);
+  return canonical;
+}
+
+export function validateSafeLocalDir(dirPath) {
+  checkDataPath(dirPath);
+  const lst = lstatSync(dirPath);
+  if (lst.isSymbolicLink() || !lst.isDirectory()) return '';
+  const canonical = realpathSync.native(dirPath);
+  checkDataPath(canonical);
+  return canonical;
+}
+
+export function readBoundedJsonSync(filePath, maxBytes = EXTRAS_MAX_JSON_CONFIG_BYTES) {
+  const canonical = validateSafeLocalFile(filePath);
+  if (!canonical) return null;
+  const st = statSync(canonical);
+  if (st.size > maxBytes) return null;
+  return JSON.parse(readFileSync(canonical, 'utf8').replace(/^\uFEFF/, ''));
+}
+
+export function readBoundedTelemetryEvents(dataRoot, maxEvents = 100) {
+  if (!dataRoot) return { source: 'none', events: [] };
+  const logsDir = path.join(dataRoot, 'logs');
+  let safeLogsDir = '';
+  try {
+    if (!existsSync(logsDir)) return { source: 'none', events: [] };
+    safeLogsDir = validateSafeLocalDir(logsDir);
+  } catch (err) {
+    return { source: 'unsafe_path_blocked', events: [], readError: String(err?.message || err), degraded: true };
+  }
+  if (!safeLogsDir) return { source: 'unsafe_path_blocked', events: [], degraded: true };
+  const baseWithSep = safeLogsDir.endsWith(path.sep) ? safeLogsDir : `${safeLogsDir}${path.sep}`;
+  for (const name of ['telemetry.jsonl', 'operator-audit.jsonl']) {
+    const filePath = path.join(safeLogsDir, name);
+    if (!existsSync(filePath)) continue;
+    let safeFile = '';
+    try {
+      safeFile = validateSafeLocalFile(filePath);
+    } catch (err) {
+      return { source: 'unsafe_path_blocked', events: [], readError: String(err?.message || err), degraded: true };
+    }
+    if (!safeFile || !safeFile.toLowerCase().startsWith(baseWithSep.toLowerCase())) {
+      return { source: 'unsafe_path_blocked', events: [], degraded: true };
+    }
+    let fd = null;
+    try {
+      const st = statSync(safeFile);
+      if (st.size <= 0) return { source: path.basename(safeFile), events: [] };
+      const readSize = Math.min(st.size, 64 * 1024);
+      const start = Math.max(0, st.size - readSize);
+      const buf = Buffer.allocUnsafe(readSize);
+      fd = openSync(safeFile, 'r');
+      const bytesRead = readSync(fd, buf, 0, readSize, start);
+      let raw = buf.subarray(0, bytesRead).toString('utf8');
+      if (start > 0) {
+        const nl = raw.indexOf('\n');
+        raw = nl >= 0 ? raw.slice(nl + 1) : '';
+      }
+      const events = [];
+      let corruptLines = 0;
+      for (const line of raw.replace(/\r\n/g, '\n').split('\n').filter((l) => l.trim().length > 0).slice(-maxEvents)) {
+        try { events.push(JSON.parse(line)); } catch { corruptLines += 1; }
+      }
+      return { source: path.basename(safeFile), events, ...(corruptLines > 0 ? { corruptLines, degraded: true } : {}) };
+    } catch (err) {
+      return { source: path.basename(safeFile), events: [], readError: String(err?.message || err), degraded: true };
+    } finally {
+      if (fd !== null) {
+        try { closeSync(fd); } catch {}
+      }
+    }
+  }
+  return { source: 'none', events: [] };
 }

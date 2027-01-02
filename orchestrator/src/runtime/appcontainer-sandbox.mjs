@@ -36,6 +36,15 @@ export const APPCONTAINER_ENV_ALLOWLIST = Object.freeze([
 ]);
 
 const APPCONTAINER_ALLOWLIST_CANON = new Set(APPCONTAINER_ENV_ALLOWLIST.map((k) => k.toLowerCase()));
+const APPCONTAINER_IMMUTABLE_OS_KEYS = new Set([
+  'path',
+  'comspec',
+  'systemroot',
+  'windir',
+  'localappdata',
+  'pathext',
+  'systemdrive',
+]);
 const APPCONTAINER_BLOCKED_EXTRA_KEYS = new Set([
   'GIT_ASKPASS',
   'SSH_ASKPASS',
@@ -44,16 +53,23 @@ const APPCONTAINER_BLOCKED_EXTRA_KEYS = new Set([
   'GIT_DIR',
   'GIT_WORK_TREE',
   'GIT_INDEX_FILE',
+  'NODE_OPTIONS',
 ]);
 
 /**
  * Builds a minimal, strict allowlist child environment for AppContainer execution.
  * Host secrets (tokens, API keys, DB URLs, internal DF_APPC_ / DF_JOB_ vars) are never inherited.
+ * Extra keys must belong to APPCONTAINER_ALLOWLIST_CANON (or explicit allowedExtraKeys) and cannot override critical OS keys.
  */
-export function buildAppContainerEnv(baseEnv = process.env, extraEnv = {}) {
+export function buildAppContainerEnv(baseEnv = process.env, extraEnv = {}, { allowedExtraKeys = null } = {}) {
   const isWin = process.platform === 'win32';
   const clean = {};
   const keyMap = new Map();
+  const extraAllowedCanon = new Set(
+    Array.isArray(allowedExtraKeys)
+      ? allowedExtraKeys.map((k) => String(k || '').toLowerCase()).filter(Boolean)
+      : [],
+  );
   const isBlockedKey = (k) => {
     const upper = k.toUpperCase();
     return upper.startsWith('DF_APPC_') || upper.startsWith('DF_JOB_') || APPCONTAINER_BLOCKED_EXTRA_KEYS.has(upper);
@@ -86,9 +102,15 @@ export function buildAppContainerEnv(baseEnv = process.env, extraEnv = {}) {
   }
 
   for (const [k, v] of Object.entries(extraEnv || {})) {
+    const lk = k.toLowerCase();
     if (isBlockedKey(k)) continue;
-    if (v === undefined || v === null) delEnv(k);
-    else setEnv(k, v);
+    if (v === undefined || v === null) {
+      if (!APPCONTAINER_IMMUTABLE_OS_KEYS.has(lk)) delEnv(k);
+      continue;
+    }
+    if (APPCONTAINER_IMMUTABLE_OS_KEYS.has(lk)) continue;
+    if (!APPCONTAINER_ALLOWLIST_CANON.has(lk) && !extraAllowedCanon.has(lk)) continue;
+    setEnv(k, v);
   }
 
   setEnv('NoDefaultCurrentDirectoryInExePath', '1');
@@ -113,7 +135,7 @@ export const APPCONTAINER_CAPABILITY_KEYS = Object.freeze([
 
 const CAPABILITY_SIDS = Object.freeze({
   networkInternet: 'S-1-15-3-1', // internetClient
-  networkLoopback: 'S-1-15-3-3', // privateNetworkClientServer
+  // Z2-007: Do NOT map networkLoopback to S-1-15-3-3 (privateNetworkClientServer grants LAN access).
 });
 
 const DEFAULT_DENY_CAPS = Object.freeze({
@@ -129,6 +151,24 @@ function resolveSystem32Binary(exeName) {
   const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
   const candidate = path.join(sysRoot, 'System32', exeName);
   return fs.existsSync(candidate) ? candidate : exeName;
+}
+
+export function resolveTrustedPwshExe() {
+  if (process.platform !== 'win32') return 'pwsh';
+  const candidates = [];
+  for (const dir of String(process.env.PATH || process.env.Path || '').split(';')) {
+    const trimmed = dir.trim().replace(/^"+|"+$/g, '');
+    if (trimmed && path.isAbsolute(trimmed)) candidates.push(path.join(trimmed, 'pwsh.exe'));
+  }
+  const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  candidates.push(path.join(pf, 'PowerShell', '7', 'pwsh.exe'));
+  candidates.push(path.join(pf, 'PowerShell', '7-preview', 'pwsh.exe'));
+  for (const cand of candidates) {
+    try {
+      if (path.isAbsolute(cand) && fs.existsSync(cand) && fs.statSync(cand).isFile()) return cand;
+    } catch {}
+  }
+  throw new ArbiterError('ERR_PWSH_NOT_FOUND', 500, 'Absolute pwsh.exe executable not found.');
 }
 
 function normalizeCapMap(input) {
@@ -231,7 +271,8 @@ export function resolveAppContainerCapabilities({
 
   const capabilitySids = [];
   if (effective.networkInternet) capabilitySids.push(CAPABILITY_SIDS.networkInternet);
-  if (effective.networkLoopback) capabilitySids.push(CAPABILITY_SIDS.networkLoopback);
+  // Z2-007: networkLoopback intentionally never emits S-1-15-3-3 (LAN).
+  if (effective.networkLoopback) denied.push('networkLoopback_lan_sid_blocked');
 
   return {
     permissionLevel: Object.hasOwn(PERMISSION_CEILINGS, permissionLevel) ? permissionLevel : 'P0',
@@ -263,15 +304,19 @@ function quoteWin32Arg(arg) {
 }
 
 function sanitizeProfileName(raw, { ephemeralProfile = true } = {}) {
-  const clean = String(raw || '').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 48);
-  const nonce = `${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
-  if (clean && !ephemeralProfile) return clean;
-  if (clean && ephemeralProfile) return `${clean}.${nonce}`.slice(0, 64);
-  return `DfV2.AppC.${nonce}`;
+  const nonce = `${crypto.randomBytes(6).toString('hex')}.${process.pid}`;
+  const clean = String(raw || '').replace(/[^A-Za-z0-9._-]/g, '_');
+  if (clean && !ephemeralProfile) return clean.slice(0, 64);
+  if (ephemeralProfile) {
+    const prefix = `DfV2.${nonce}`;
+    const remaining = Math.max(0, 64 - prefix.length - 1);
+    return remaining > 0 && clean ? `${prefix}.${clean.slice(0, remaining)}` : prefix.slice(0, 64);
+  }
+  return `DfV2.AppC.${nonce}`.slice(0, 64);
 }
 
 async function runPwshAppContainerAction(action, envVars, timeoutMs) {
-  const pwshExe = 'pwsh';
+  const pwshExe = resolveTrustedPwshExe();
   const { stdout } = await execFileAsync(
     pwshExe,
     ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', WIN32_APPCONTAINER_RUNNER_PS1, '-Action', action],
@@ -320,9 +365,12 @@ export async function runInWindowsAppContainer({
   command,
   args = [],
   rawCommandLine = '',
+  allowUnsafeRawCommandLine = false,
   cwd = '',
   workspaceDir = '',
+  allowedWorkspaceRoot = '',
   env = {},
+  allowedExtraEnvKeys = null,
   stdinText = '',
   profileName = '',
   ephemeralProfile = true,
@@ -357,7 +405,7 @@ export async function runInWindowsAppContainer({
 
   const resolvedCaps = resolveAppContainerCapabilities({
     permissionLevel,
-    requested: capabilities || { workspaceRead: true, workspaceWrite: permissionLevel !== 'P0' },
+    requested: capabilities || { workspaceRead: true, workspaceWrite: permissionLevel !== 'P0', processSpawn: true },
     policy,
   });
   const effectiveProfile = sanitizeProfileName(profileName, { ephemeralProfile });
@@ -366,23 +414,49 @@ export async function runInWindowsAppContainer({
   const resolvedCommand = path.isAbsolute(command)
     ? command
     : resolveSystem32Binary(command);
+  if (rawCommandLine && allowUnsafeRawCommandLine !== true) {
+    throw new ArbiterError('ERR_RAW_CMDLINE_FORBIDDEN', 400, 'rawCommandLine bypasses quoteWin32Arg/resolvedCommand and is disabled by default.');
+  }
   const cmdLine = rawCommandLine
     ? String(rawCommandLine)
     : [resolvedCommand, ...args].map(quoteWin32Arg).join(' ');
   const safeTimeout = Math.max(100, Math.min(300_000, Math.floor(Number(timeoutMs) || 15_000)));
   const safeCap = Math.max(1024, Math.min(8 * 1024 * 1024, Math.floor(Number(maxOutputBytes) || 262_144)));
-  const childEnv = buildAppContainerEnv(process.env, env);
+  const childEnv = buildAppContainerEnv(process.env, env, { allowedExtraKeys: allowedExtraEnvKeys });
   const stdinB64 = stdinText ? Buffer.from(String(stdinText), 'utf8').toString('base64') : '';
 
-  const ensureFn = _deps?.ensureProfile || ((prof) => runPwshAppContainerAction('ensure', { DF_APPC_PROFILE: prof }, safeTimeout));
+  const ensureFn = _deps?.ensureProfile || ((prof) => runPwshAppContainerAction('ensure', {
+    DF_APPC_PROFILE: prof,
+    DF_APPC_EPHEMERAL: ephemeralProfile ? '1' : '0',
+  }, safeTimeout));
   const grantFn = _deps?.grantAcl || grantWorkspaceAcl;
   const revokeFn = _deps?.revokeAcl || revokeWorkspaceAcl;
   const runFn = _deps?.runProcess || ((vars) => runPwshAppContainerAction('run', vars, safeTimeout));
   const deleteFn = _deps?.deleteProfile || ((prof) => runPwshAppContainerAction('delete', { DF_APPC_PROFILE: prof }, 10_000));
 
+  if (absWorkspace && fs.existsSync(absWorkspace)) {
+    const wsLstat = fs.lstatSync(absWorkspace);
+    if (wsLstat.isSymbolicLink()) {
+      throw new ArbiterError('ERR_WORKSPACE_SYMLINK_REFUSED', 403, `AppContainer refuses symlink/reparse workspaceDir: ${absWorkspace}`);
+    }
+    const parsedWs = path.parse(absWorkspace);
+    if (absWorkspace.toLowerCase() === parsedWs.root.toLowerCase()) {
+      throw new ArbiterError('ERR_WORKSPACE_ROOT_REFUSED', 403, 'AppContainer refuses granting ACL on filesystem root.');
+    }
+    if (allowedWorkspaceRoot) {
+      const realRoot = fs.realpathSync(path.resolve(allowedWorkspaceRoot));
+      const realWs = fs.realpathSync(absWorkspace);
+      const rel = path.relative(realRoot, realWs);
+      if (rel.startsWith('..') || path.isAbsolute(rel)) {
+        throw new ArbiterError('ERR_WORKSPACE_OUTSIDE_ROOT', 403, 'AppContainer workspaceDir escapes allowedWorkspaceRoot.');
+      }
+    }
+  }
+
   let appContainerSid = '';
   let aclGrantAttempted = false;
   let aclRevokeWarning = '';
+  let profileDeleteWarning = '';
   let parsed = null;
   let primaryError = null;
   try {
@@ -400,6 +474,7 @@ export async function runInWindowsAppContainer({
         DF_APPC_CMD: cmdLine,
         DF_APPC_CWD: absCwd || '',
         DF_APPC_CAPS: resolvedCaps.capabilitySids.join(','),
+        DF_APPC_ALLOW_SPAWN: resolvedCaps.effective.processSpawn ? '1' : '0',
         DF_APPC_TIMEOUT: String(safeTimeout),
         DF_APPC_MAX_BYTES: String(safeCap),
         DF_APPC_ENV_JSON: JSON.stringify(childEnv),
@@ -425,7 +500,12 @@ export async function runInWindowsAppContainer({
     }
   } finally {
     if (ephemeralProfile) {
-      await Promise.resolve(deleteFn(effectiveProfile)).catch(() => {});
+      try {
+        await Promise.resolve(deleteFn(effectiveProfile));
+      } catch (delErr) {
+        profileDeleteWarning = String(delErr?.message || delErr || 'PROFILE_DELETE_FAILED').slice(0, 160);
+        if (primaryError) primaryError.profileDeleteWarning = profileDeleteWarning;
+      }
     }
   }
   return {
@@ -442,7 +522,9 @@ export async function runInWindowsAppContainer({
     stderr: String(parsed.Stderr || ''),
     errorCode: String(parsed.ErrorCode || ''),
     aclRevoked: !aclRevokeWarning,
+    profileDeleted: ephemeralProfile ? !profileDeleteWarning : true,
     ...(aclRevokeWarning ? { aclRevokeWarning } : {}),
+    ...(profileDeleteWarning ? { profileDeleteWarning } : {}),
   };
 }
 
@@ -487,10 +569,11 @@ export async function probeAppContainerSandbox({
     const outsideRes = await runInWindowsAppContainer({
       command: cmdExe,
       rawCommandLine: `"${cmdExe}" /d /s /c "echo probe > "${outsideTarget}""`,
+      allowUnsafeRawCommandLine: true,
       cwd: wsDir,
       workspaceDir: wsDir,
       permissionLevel: 'P1',
-      capabilities: { workspaceRead: true, workspaceWrite: true },
+      capabilities: { workspaceRead: true, workspaceWrite: true, processSpawn: true },
       timeoutMs,
     });
     const outsideFileExists = fs.existsSync(outsideTarget);
@@ -499,10 +582,11 @@ export async function probeAppContainerSandbox({
     const wsWriteRes = await runInWindowsAppContainer({
       command: cmdExe,
       rawCommandLine: `"${cmdExe}" /d /s /c "echo probe > "${wsWriteTarget}""`,
+      allowUnsafeRawCommandLine: true,
       cwd: wsDir,
       workspaceDir: wsDir,
       permissionLevel: 'P1',
-      capabilities: { workspaceRead: true, workspaceWrite: true },
+      capabilities: { workspaceRead: true, workspaceWrite: true, processSpawn: true },
       timeoutMs,
     });
     const workspaceWriteAllowed = fs.existsSync(wsWriteTarget) && wsWriteRes.ok;
@@ -510,10 +594,11 @@ export async function probeAppContainerSandbox({
     const wsRoRes = await runInWindowsAppContainer({
       command: cmdExe,
       rawCommandLine: `"${cmdExe}" /d /s /c "echo probe > "${wsRoTarget}""`,
+      allowUnsafeRawCommandLine: true,
       cwd: wsDir,
       workspaceDir: wsDir,
       permissionLevel: 'P0',
-      capabilities: { workspaceRead: true, workspaceWrite: false },
+      capabilities: { workspaceRead: true, workspaceWrite: false, processSpawn: true },
       timeoutMs,
     });
     const wsRoExists = fs.existsSync(wsRoTarget);

@@ -155,6 +155,8 @@ test('T-618 IMP-0345: ArbiterLedger completeRun().orchResult and recordReview().
     independenceScore: 0.96,
     headSha,
     diffDigest: '3333333333333333333333333333333333333333',
+    specSha256: '5555555555555555555555555555555555555555555555555555555555555555',
+    policySha256: '6666666666666666666666666666666666666666666666666666666666666666',
     verdict: 'APPROVE',
     findings: [{ requirement_id: 'IMP-0345', severity: 'minor', file: 'a.mjs', line: 10, evidence: 'clean' }],
     eventId: 'evt-618-rev',
@@ -175,6 +177,8 @@ test('T-618 IMP-0345: ArbiterLedger completeRun().orchResult and recordReview().
     independenceScore: 0.96,
     headSha,
     diffDigest: '3333333333333333333333333333333333333333',
+    specSha256: '5555555555555555555555555555555555555555555555555555555555555555',
+    policySha256: '6666666666666666666666666666666666666666666666666666666666666666',
     verdict: 'APPROVE',
     eventId: 'evt-618-rev',
   });

@@ -337,6 +337,10 @@ test('T-485 O03: post-review transitions validate headSha before any task mutati
     );
     assert.equal(ledger.getTask(taskId).head_sha, headSha);
 
+    ledger.db.prepare(`
+      INSERT INTO merge_train (train_id, task_id, head_sha, base_sha, spec_epoch, status, position, created_at_utc, updated_at_utc)
+      VALUES ('trn-o03-1', ?, ?, ?, 'v1', 'PASSED', 1, '2027-01-01T00:00:00Z', '2027-01-01T00:00:00Z')
+    `).run(taskId, headSha, '0'.repeat(40));
     const rfo = ledger.transitionTask({ taskId, toState: 'READY_FOR_OWNER', headSha, eventId: 'evt-o03-rfo-ok' });
     assert.equal(rfo.task.lifecycle_state, 'READY_FOR_OWNER');
 

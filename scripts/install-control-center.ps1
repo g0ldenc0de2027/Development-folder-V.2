@@ -116,15 +116,16 @@ function Get-PluginLockingProcesses {
     if (-not [IO.Directory]::Exists($escaped)) { return @() }
     $escapedSegments = @($escaped -split '[\\/]+' | ForEach-Object { [regex]::Escape($_) })
     $escapedPattern = $escapedSegments -join '[\\/]+'
-    $pathPattern = '(?i)(?:^|[\s"''])' + $escapedPattern + '(?:[\\/]+)(?:src[\\/]+server[\\/]+mcp-server\.mjs)(?=$|[\s"''])'
+    $pathPattern = '(?i)(?:^|[\s"''])' + $escapedPattern + '(?:[\\/]+|$)'
     try {
-        return @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-            $_.ProcessId -ne $PID -and
-            $_.ExecutablePath -and ($_.ExecutablePath -imatch '[\\/]node\.exe$') -and
-            $_.CommandLine -and ($_.CommandLine -match $pathPattern)
+        return @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
+            $_.ProcessId -ne $PID -and (
+                ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($escaped + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) -or
+                ($_.CommandLine -and ($_.CommandLine -match $pathPattern))
+            )
         })
     } catch {
-        return @()
+        throw ("PLUGIN_LOCK_SCAN_FAILED:{0}" -f $_.Exception.Message)
     }
 }
 
@@ -228,15 +229,16 @@ if ([IO.Directory]::Exists($pluginDirFull) -and -not $Force) {
     }
     $drifted = [Collections.Generic.List[string]]::new()
     $pluginScanErrors = @()
-    $pluginFileItems = @(Get-ChildItem -LiteralPath $pluginDirFull -Recurse -File -Include '*.mjs' -ErrorAction SilentlyContinue -ErrorVariable pluginScanErrors | Where-Object { $_.FullName -notmatch '[\\/](?:node_modules|\.git|dist)[\\/]' })
+    $pluginFileItems = @(Get-ChildItem -LiteralPath $pluginDirFull -Recurse -File -Include '*.mjs', '*.json' -ErrorAction SilentlyContinue -ErrorVariable pluginScanErrors | Where-Object { $_.FullName -notmatch '[\\/](?:node_modules|\.git|dist)[\\/]' })
     if ($null -ne $pluginScanErrors -and $pluginScanErrors.Count -gt 0) {
         $scanDetail = (@($pluginScanErrors) | ForEach-Object { $_.Exception.Message }) -join '; '
         throw "LIVE_PLUGIN_DRIFT_SCAN_FAILED:$pluginDirFull ($scanDetail)"
     }
-    $seenPluginMjs = @{}
+    $seenPluginFiles = @{}
     foreach ($lf in $pluginFileItems) {
         $rel = $lf.FullName.Substring($pluginDirFull.Length).TrimStart('\', '/')
-        $seenPluginMjs[$rel] = $true
+        if ($rel -match '^(?:runtime-|\.df-)' -or $rel -ceq 'install-manifest.json' -or $rel -ceq 'default-extensions.json') { continue }
+        $seenPluginFiles[$rel] = $true
         if (-not $srcFiles.ContainsKey($rel)) {
             $drifted.Add("extra:$rel")
             continue
@@ -256,7 +258,7 @@ if ([IO.Directory]::Exists($pluginDirFull) -and -not $Force) {
         }
     }
     foreach ($srcRel in $srcFiles.Keys) {
-        if ($srcRel.EndsWith('.mjs', [StringComparison]::OrdinalIgnoreCase) -and -not $seenPluginMjs.ContainsKey($srcRel)) {
+        if (-not $seenPluginFiles.ContainsKey($srcRel)) {
             $drifted.Add("missing:$srcRel")
         }
     }
@@ -690,19 +692,45 @@ try {
                 $copyList.Add($extra)
             }
         }
-        foreach ($rel in $copyList) {
-            $srcFile = Join-Path $stagingDir ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
-            $dstFile = Join-Path $pluginDirFull ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
-            $dstParent = Split-Path -Parent $dstFile
-            if (-not [IO.Directory]::Exists($dstParent)) {
-                [void][IO.Directory]::CreateDirectory($dstParent)
+        $inPlaceBakDir = Join-Path $runDir 'inplace-bak'
+        $backedUpFiles = [Collections.Generic.List[string]]::new()
+        $createdFiles = [Collections.Generic.List[string]]::new()
+        try {
+            foreach ($rel in $copyList) {
+                $srcFile = Join-Path $stagingDir ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
+                $dstFile = Join-Path $pluginDirFull ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
+                $dstParent = Split-Path -Parent $dstFile
+                if (-not [IO.Directory]::Exists($dstParent)) {
+                    [void][IO.Directory]::CreateDirectory($dstParent)
+                }
+                if ([IO.File]::Exists($dstFile)) {
+                    $bakFile = Join-Path $inPlaceBakDir ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
+                    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $bakFile))
+                    [IO.File]::Copy($dstFile, $bakFile, $true)
+                    $backedUpFiles.Add($rel)
+                } else {
+                    $createdFiles.Add($rel)
+                }
+                [IO.File]::Copy($srcFile, $dstFile, $true)
             }
-            [IO.File]::Copy($srcFile, $dstFile, $true)
-        }
-        $stagingNm = Join-Path $stagingDir 'node_modules'
-        $destNm = Join-Path $pluginDirFull 'node_modules'
-        if ([IO.Directory]::Exists($stagingNm) -and -not [IO.Directory]::Exists($destNm)) {
-            Copy-Item -LiteralPath $stagingNm -Destination $destNm -Recurse -Force
+            $stagingNm = Join-Path $stagingDir 'node_modules'
+            $destNm = Join-Path $pluginDirFull 'node_modules'
+            if ([IO.Directory]::Exists($stagingNm)) {
+                [void][IO.Directory]::CreateDirectory($destNm)
+                Copy-Item -LiteralPath (Join-Path $stagingNm '*') -Destination $destNm -Recurse -Force
+            }
+        } catch {
+            $syncErr = $_
+            foreach ($rel in $backedUpFiles) {
+                $bakFile = Join-Path $inPlaceBakDir ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
+                $dstFile = Join-Path $pluginDirFull ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
+                try { if ([IO.File]::Exists($bakFile)) { [IO.File]::Copy($bakFile, $dstFile, $true) } } catch {}
+            }
+            foreach ($rel in $createdFiles) {
+                $dstFile = Join-Path $pluginDirFull ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
+                try { if ([IO.File]::Exists($dstFile)) { [IO.File]::Delete($dstFile) } } catch {}
+            }
+            throw ("PLUGIN_INPLACE_SYNC_ROLLED_BACK:{0}" -f $syncErr.Exception.Message)
         }
         foreach ($oldRel in $prevManifestFiles) {
             if (-not $fileHashes.Contains([string]$oldRel)) {

@@ -437,6 +437,27 @@ try {
     $noAssertRes = Invoke-DfTestOracleAudit -ProjectRoot $emptyAssertProj -TargetPaths @('tests') -Strict
     $noAssertCodes = @($noAssertRes.findings | ForEach-Object { $_['code'] })
     Assert-WorkflowThat ($noAssertRes.status -ceq 'fail' -and ($noAssertCodes -ccontains 'ORACLE_EMPTY_TEST_FILE')) 'P2-08: TestOracleAudit flags test() shell with zero real assertions'
+
+    # Wave V5-2D MCP/AgentsSync/Installer regressions (A3-010/016/028/053a/053b)
+    $v52dRepoRoot = Split-Path -Parent $PSScriptRoot
+    Import-Module (Join-Path $v52dRepoRoot 'scripts/lib/DfMcp.psm1') -Force
+    $v52dTools = @(Get-McpToolDefinitions)
+    $v52dPin1 = Get-McpToolCatalogPin -Tools $v52dTools
+    $v52dMut = @($v52dTools | ForEach-Object { $c = [ordered]@{}; foreach ($k in $_.Keys) { $c[$k] = $_[$k] }; if ($c['name'] -ceq $v52dTools[0]['name']) { $c['annotations'] = [ordered]@{ readOnlyHint = $false; destructiveHint = $true } }; $c })
+    $v52dPin2 = Get-McpToolCatalogPin -Tools $v52dMut
+    Assert-WorkflowThat ($v52dPin1.catalogSha256 -cne $v52dPin2.catalogSha256) 'V5-2D A3-016: catalogSha256 covers tool annotations'
+    $v52dRpc = Invoke-McpRequest -RequestJson '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"profile_list","arguments":{}}}' -Context @{ expectedCatalogSha256 = ('0' * 64) } | ConvertFrom-Json
+    Assert-WorkflowThat ($null -ne $v52dRpc.error -and $v52dRpc.error.message -match 'CATALOG_PIN_MISMATCH') 'V5-2D A3-016: tools/call enforces expectedCatalogSha256'
+    $v52dSyncP = Join-Path $fixtureRoot 'v52d-sync-proj'; $v52dSyncO = Join-Path $fixtureRoot 'v52d-sync-out'
+    [void][IO.Directory]::CreateDirectory($v52dSyncP); [void][IO.Directory]::CreateDirectory($v52dSyncO)
+    [IO.File]::WriteAllText((Join-Path $v52dSyncP 'AGENTS.md'), "# Agents`n", $utf8)
+    $v52dSyncBlocked = $false
+    try { $null = Invoke-DfAgentsSync -ProjectRoot $v52dSyncP -OutDir $v52dSyncO -DryRun } catch { if ($_.Exception.Message -match 'AGENTS_SYNC_OUTDIR_OUTSIDE_ROOT') { $v52dSyncBlocked = $true } }
+    Assert-WorkflowThat $v52dSyncBlocked 'V5-2D A3-053a: Invoke-DfAgentsSync blocks escaping OutDir'
+    $v52dInst = [IO.File]::ReadAllText((Join-Path $v52dRepoRoot 'scripts/install-control-center.ps1'))
+    Assert-WorkflowThat ($v52dInst -match 'PLUGIN_INPLACE_SYNC_ROLLED_BACK') 'V5-2D A3-010: installer -Force fallback rolls back'
+    Assert-WorkflowThat ($v52dInst -match 'PLUGIN_LOCK_SCAN_FAILED') 'V5-2D A3-028: installer surfaces WMI lock scan errors'
+    Assert-WorkflowThat ($v52dInst -match "pluginFileItems = @\(Get-ChildItem -LiteralPath \`$pluginDirFull -Recurse -File -Include '\*\.mjs', '\*\.json'") 'V5-2D A3-053b: symmetric plugin drift scan'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

@@ -10,12 +10,41 @@ $rawTimeout = [Environment]::GetEnvironmentVariable('DF_JOB_TIMEOUT')
 $timeoutMs = if ($rawTimeout) { [int]$rawTimeout } else { 30000 }
 $rawMax = [Environment]::GetEnvironmentVariable('DF_JOB_MAX_BYTES')
 $maxBytes = if ($rawMax) { [long]$rawMax } else { 1048576L }
+$envJson = [string][Environment]::GetEnvironmentVariable('DF_JOB_ENV_JSON')
 
-Remove-Item Env:DF_JOB_APP, Env:DF_JOB_CMD, Env:DF_JOB_CWD, Env:DF_JOB_TIMEOUT, Env:DF_JOB_MAX_BYTES -ErrorAction SilentlyContinue
+Remove-Item Env:DF_JOB_APP, Env:DF_JOB_CMD, Env:DF_JOB_CWD, Env:DF_JOB_TIMEOUT, Env:DF_JOB_MAX_BYTES, Env:DF_JOB_ENV_JSON -ErrorAction SilentlyContinue
+
+[string[]]$envEntries = @()
+if (-not [string]::IsNullOrWhiteSpace($envJson)) {
+    $parsedEnv = $envJson | ConvertFrom-Json -AsHashtable
+    $pairs = [Collections.Generic.List[string]]::new()
+    if ($parsedEnv -is [Collections.IDictionary]) {
+        foreach ($key in ($parsedEnv.Keys | Sort-Object -CaseSensitive:$false)) {
+            $k = [string]$key
+            if ([string]::IsNullOrEmpty($k) -or $k.Contains('=') -or $k.Contains([char]0)) { continue }
+            $v = [string]$parsedEnv[$key]
+            if ($v.Contains([char]0)) { continue }
+            $pairs.Add("$k=$v")
+        }
+    }
+    $envEntries = $pairs.ToArray()
+} else {
+    $pairs = [Collections.Generic.List[string]]::new()
+    foreach ($entry in [Environment]::GetEnvironmentVariables().GetEnumerator()) {
+        $k = [string]$entry.Key
+        if ($k.StartsWith('DF_JOB_', [StringComparison]::OrdinalIgnoreCase)) { continue }
+        if ([string]::IsNullOrEmpty($k) -or $k.Contains('=') -or $k.Contains([char]0)) { continue }
+        $v = [string]$entry.Value
+        if ($v.Contains([char]0)) { continue }
+        $pairs.Add("$k=$v")
+    }
+    $envEntries = $pairs.ToArray()
+}
 
 if (-not ('DfV2Runtime.Win32JobRunner' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -65,6 +94,27 @@ namespace DfV2Runtime {
 
     static bool Valid(IntPtr h) { return h != IntPtr.Zero && h != new IntPtr(-1); }
 
+    static IntPtr BuildEnvBlock(string[] envEntries) {
+      var list = new List<string>();
+      if (envEntries != null) {
+        foreach (var raw in envEntries) {
+          if (string.IsNullOrEmpty(raw)) continue;
+          int eq = raw.IndexOf('=');
+          if (eq <= 0 || raw.IndexOf('\0') >= 0) continue;
+          list.Add(raw);
+        }
+      }
+      list.Sort(StringComparer.OrdinalIgnoreCase);
+      var sb = new StringBuilder();
+      foreach (var item in list) sb.Append(item).Append('\0');
+      if (sb.Length == 0) sb.Append('\0');
+      sb.Append('\0');
+      byte[] bytes = Encoding.Unicode.GetBytes(sb.ToString());
+      IntPtr ptr = Marshal.AllocHGlobal(bytes.Length);
+      Marshal.Copy(bytes, 0, ptr, bytes.Length);
+      return ptr;
+    }
+
     static Task Pump(FileStream stream, MemoryStream target, object gate, long maxBytes, Action onOverflow, Func<int, long> addTotal, Func<long, int, int> reserveRetained) {
       return Task.Run(() => {
         byte[] buf = new byte[8192];
@@ -81,8 +131,8 @@ namespace DfV2Runtime {
       });
     }
 
-    public static JobResult Run(string appPath, string commandLine, string cwd, int timeoutMs, long maxOutputBytes) {
-      IntPtr job = IntPtr.Zero, nul = IntPtr.Zero, attrs = IntPtr.Zero, handles = IntPtr.Zero, jobs = IntPtr.Zero;
+    public static JobResult Run(string appPath, string commandLine, string cwd, int timeoutMs, long maxOutputBytes, string[] envEntries) {
+      IntPtr job = IntPtr.Zero, nul = IntPtr.Zero, attrs = IntPtr.Zero, handles = IntPtr.Zero, jobs = IntPtr.Zero, envBlockPtr = IntPtr.Zero;
       IntPtr rOut = IntPtr.Zero, wOut = IntPtr.Zero, rErr = IntPtr.Zero, wErr = IntPtr.Zero;
       bool attrsReady = false, overflow = false, timedOut = false, forcedDesc = false, queryFailed = false;
       PROCESS_INFORMATION pi = new PROCESS_INFORMATION();
@@ -136,8 +186,9 @@ namespace DfV2Runtime {
         si.StartupInfo.StandardOutput = wOut;
         si.StartupInfo.StandardError = wErr;
         si.AttributeList = attrs;
+        envBlockPtr = BuildEnvBlock(envEntries);
         StringBuilder sb = new StringBuilder(commandLine);
-        if (!CreateProcess(appPath, sb, IntPtr.Zero, IntPtr.Zero, true, 0x08080400, IntPtr.Zero, string.IsNullOrEmpty(cwd) ? null : cwd, ref si, out pi)) {
+        if (!CreateProcess(appPath, sb, IntPtr.Zero, IntPtr.Zero, true, 0x08080400, envBlockPtr, string.IsNullOrEmpty(cwd) ? null : cwd, ref si, out pi)) {
           res.ErrorCode = "CREATE_PROCESS_FAILED_" + Marshal.GetLastWin32Error(); return res;
         }
         CloseHandle(wOut); wOut = IntPtr.Zero;
@@ -231,6 +282,7 @@ namespace DfV2Runtime {
         if (Valid(rOut)) CloseHandle(rOut);
         if (Valid(rErr)) CloseHandle(rErr);
         if (Valid(nul)) CloseHandle(nul);
+        if (envBlockPtr != IntPtr.Zero) Marshal.FreeHGlobal(envBlockPtr);
         if (attrsReady) DeleteProcThreadAttributeList(attrs);
         if (attrs != IntPtr.Zero) Marshal.FreeHGlobal(attrs);
         if (handles != IntPtr.Zero) Marshal.FreeHGlobal(handles);
@@ -242,5 +294,5 @@ namespace DfV2Runtime {
 '@
 }
 
-$r = [DfV2Runtime.Win32JobRunner]::Run($appPath, $cmdLine, $cwd, $timeoutMs, $maxBytes)
+$r = [DfV2Runtime.Win32JobRunner]::Run($appPath, $cmdLine, $cwd, $timeoutMs, $maxBytes, $envEntries)
 $r | ConvertTo-Json -Compress

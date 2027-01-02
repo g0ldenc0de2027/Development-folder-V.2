@@ -28,7 +28,7 @@ import {
   settleReservationInTx
 } from './budget-tx.mjs';
 import { recordPilotSubmission } from './pilot-parser.mjs';
-import { assertActiveRunFencing, assertIdempotentEvent } from './state-machine-guards.mjs';
+import { assertActiveRunFencing, assertIdempotentEvent, resolveDispatchCardHash } from './state-machine-guards.mjs';
 
 const LEASE_EXTEND_DRIFT_MS = 30_000;
 
@@ -480,14 +480,10 @@ export class ArbiterLedger {
       }
 
       const permitRow = getPermit(this.db, permitId);
-      const computedCardHash = computeCardHash({
-        taskId,
-        projectId: task.project_id,
-        specEpoch: task.spec_epoch,
-        baseSha: task.base_sha,
-        writeSet: parseJsonArrayStrict(task.write_set_json, `tasks(${taskId}).write_set_json`, { required: true })
+      const { computedCardHash, resolvedCardHash } = resolveDispatchCardHash({
+        task, taskId, operationKey, cardHash, permitRow,
+        writeSet: parseJsonArrayStrict(task.write_set_json, `tasks(${taskId}).write_set_json`, { required: true }),
       });
-      const resolvedCardHash = cardHash || permitRow?.card_hash || computedCardHash;
 
       const existingOutbox = this.db
         .prepare('SELECT * FROM dispatch_outbox WHERE operation_key = ?')
@@ -667,6 +663,7 @@ export class ArbiterLedger {
       const consumedPermit = consumePermitInTx(this.db, {
         permitId,
         operationKey,
+        projectId: task.project_id,
         target: 'DISPATCH',
         cardHash: resolvedCardHash,
         taskId,

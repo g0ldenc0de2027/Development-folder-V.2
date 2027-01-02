@@ -121,13 +121,18 @@ function initBreakerSchemaAndMigrate(db, legacyJsonPath, nowMs) {
       const key = String(rawKey || '').trim().toLowerCase();
       if (!key || !entry || typeof entry !== 'object') continue;
       const openUntilMs = Number(entry.openUntilMs || 0);
-      if (!Number.isFinite(openUntilMs) || openUntilMs <= nowMs) continue;
+      const fails = Math.max(0, Math.floor(Number(entry.fails) || 0));
+      const trips = Math.max(0, Math.floor(Number(entry.trips) || 0));
+      const generation = Math.max(0, Math.floor(Number(entry.generation) || 0));
+      const isOpen = Number.isFinite(openUntilMs) && openUntilMs > nowMs;
+      // A3-043: Preserve closed rows that carry historical fails/trips/generation counters.
+      if (!isOpen && fails === 0 && trips === 0 && generation === 0) continue;
       stmt.run(
         key,
-        Math.max(0, Math.floor(Number(entry.fails) || 0)),
-        Math.max(0, Math.floor(Number(entry.trips) || 0)),
-        openUntilMs,
-        Math.max(0, Math.floor(Number(entry.generation) || 0)) + 1,
+        fails,
+        trips,
+        isOpen ? openUntilMs : 0,
+        generation + 1,
         String(entry.lastKind || ''),
         String(entry.lastReason || ''),
         nowMs,
@@ -477,6 +482,10 @@ export function createPersistentLlmCircuitBreaker({
     const merged = res.ok ? res.value : {};
     for (const [k, v] of Object.entries(fbSnap)) {
       if (v.open && !merged[k]?.open) merged[k] = v;
+    }
+    if (!res.ok) {
+      Object.defineProperty(merged, '_storeError', { value: res.error || 'BREAKER_DB_READ_FAILED', enumerable: true });
+      Object.defineProperty(merged, 'degraded', { value: true, enumerable: true });
     }
     return merged;
   }
