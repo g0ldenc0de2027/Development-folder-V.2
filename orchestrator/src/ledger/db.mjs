@@ -434,11 +434,16 @@ function migrateLegacyLedgerIfNeeded(db) {
         withImmediateTx(db, () => {
           for (const tbl of rebuildTargets) {
             const tmpName = `${tbl.name}__v4_strict`;
+            const existingTmp = db
+              .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+              .get(tmpName);
+            if (existingTmp) {
+              throw new ArbiterError('ERR_MIGRATION_TEMP_TABLE_EXISTS', 500, `Temporary migration table "${tmpName}" already exists; aborting to avoid data loss.`);
+            }
             const targetCols = db.prepare(`PRAGMA table_info(${tbl.name})`).all().map((c) => c.name);
             const createSql = strictDdlByTable
               .get(tbl.name)
               .replace(new RegExp(`CREATE\\s+TABLE\\s+IF\\s+NOT\\s+EXISTS\\s+${tbl.name}\\b`, 'i'), `CREATE TABLE ${tmpName}`);
-            db.exec(`DROP TABLE IF EXISTS ${tmpName};`);
             db.exec(createSql);
             const newCols = new Set(db.prepare(`PRAGMA table_info(${tmpName})`).all().map((c) => c.name));
             const commonCols = targetCols.filter((c) => newCols.has(c));

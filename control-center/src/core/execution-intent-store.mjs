@@ -134,32 +134,24 @@ function withEvidenceLock(lockPath, fn, { staleMs = 30_000, nowFn = Date.now } =
           try {
             const st = fs.lstatSync(lockPath);
             const raw = fs.readFileSync(lockPath, 'utf8').trim();
-            const [pidStr, tsStr] = raw.split(':');
+            const [pidStr] = raw.split(':');
             const ownerPid = Number(pidStr);
-            const tsMs = Number(tsStr);
             const isMalformedOrEmpty = !raw || !Number.isInteger(ownerPid) || ownerPid <= 0;
             const deadPid = Number.isInteger(ownerPid) && ownerPid > 0 && !isPidAlive(ownerPid);
-            const hasValidTs = Number.isFinite(tsMs) && tsMs > 0;
-            const ageExpired = hasValidTs
-              ? (nowMs - tsMs >= staleMs)
-              : (Number.isFinite(nowMs - st.mtimeMs) && (nowMs - st.mtimeMs >= staleMs));
             const oldMalformed = isMalformedOrEmpty && (Number.isFinite(nowMs - st.mtimeMs) && (nowMs - st.mtimeMs >= staleMs));
-            // A3-041: Recover dead PIDs, malformed stale locks, or live locks whose payload timestamp exceeded staleMs.
-            if (deadPid || oldMalformed || (!isMalformedOrEmpty && hasValidTs && ageExpired)) {
+            // Never reclaim a live PID's lock based solely on age; recover only dead PIDs or stale malformed locks.
+            if (deadPid || oldMalformed) {
               const tombstone = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
               fs.renameSync(lockPath, tombstone);
               try {
                 const tRaw = fs.readFileSync(tombstone, 'utf8').trim();
-                const [tPidStr, tTsStr] = tRaw.split(':');
+                const [tPidStr] = tRaw.split(':');
                 const tPid = Number(tPidStr);
-                const tTs = Number(tTsStr);
                 const tMalformed = !tRaw || !Number.isInteger(tPid) || tPid <= 0;
                 const tDead = Number.isInteger(tPid) && tPid > 0 && !isPidAlive(tPid);
                 const tSt = fs.lstatSync(tombstone);
-                const tExpired = Number.isFinite(tTs) && tTs > 0
-                  ? (nowMs - tTs >= staleMs)
-                  : (Number.isFinite(nowMs - tSt.mtimeMs) && (nowMs - tSt.mtimeMs >= staleMs));
-                if (!tDead && !tMalformed && !tExpired) {
+                const tMalformedExpired = tMalformed && (Number.isFinite(nowMs - tSt.mtimeMs) && (nowMs - tSt.mtimeMs >= staleMs));
+                if (!tDead && !tMalformedExpired) {
                   // A3-017: Atomic non-clobbering restore via hardlink (never overwrites a new lock owner).
                   try {
                     fs.linkSync(tombstone, lockPath);

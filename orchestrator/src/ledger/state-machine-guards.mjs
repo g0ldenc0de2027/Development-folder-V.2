@@ -89,14 +89,16 @@ export function resolveDispatchCardHash({ task, taskId, operationKey, cardHash, 
     specEpoch: task.spec_epoch,
     target: 'DISPATCH',
   });
+  const legacyCardHash = computeCardHash({ taskId, writeSet, baseSha: task.base_sha });
+  const isAuthorizedSupplied = !cardHash || cardHash === computedCardHash || cardHash === permitDispatchHash || cardHash === legacyCardHash;
   const resolvedCardHash = cardHash
     || (permitRow && permitRow.card_hash === permitDispatchHash ? permitDispatchHash : computedCardHash);
-  return { computedCardHash, permitDispatchHash, resolvedCardHash };
+  return { computedCardHash, permitDispatchHash, legacyCardHash, isAuthorizedSupplied, resolvedCardHash };
 }
 
 export function hashCanonicalResultPayload(payload) {
   if (payload === null || payload === undefined) return null;
-  return crypto.createHash('sha256').update(JSON.stringify(payload), 'utf8').digest('hex');
+  return crypto.createHash('sha256').update(stableJson(payload), 'utf8').digest('hex');
 }
 
 export function evaluateReviewValidityImpl(task, latestAssignment, review, { contextIsolated = true } = {}) {
@@ -143,13 +145,13 @@ export function evaluateReviewValidityImpl(task, latestAssignment, review, { con
 export function assertMergeTrainTransitionGate(db, { taskId, toState, effectiveTask, ownerApproved }) {
   if (toState !== 'READY_FOR_OWNER' && toState !== 'MERGED') return;
   const trainRow = db
-    .prepare("SELECT * FROM merge_train WHERE task_id = ? AND head_sha = ? AND spec_epoch = ? AND status != 'SUPERSEDED' ORDER BY position DESC LIMIT 1")
+    .prepare("SELECT * FROM merge_train WHERE task_id = ? AND head_sha = ? AND spec_epoch = ? AND status IN ('PASSED', 'MERGED') ORDER BY position DESC LIMIT 1")
     .get(taskId, effectiveTask.head_sha, effectiveTask.spec_epoch);
   if (!trainRow) {
     throw new ArbiterError(
       'ERR_MERGE_TRAIN_REQUIRED',
       409,
-      `Cannot transition task "${taskId}" to ${toState} without a matching merge_train entry for head_sha/spec_epoch.`,
+      `Cannot transition task "${taskId}" to ${toState} without a PASSED/MERGED merge_train entry for head_sha/spec_epoch.`,
       { taskId, toState, headSha: effectiveTask.head_sha, specEpoch: effectiveTask.spec_epoch }
     );
   }

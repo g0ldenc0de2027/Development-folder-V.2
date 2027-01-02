@@ -32,8 +32,8 @@ function shannonEntropy(str) {
 }
 
 const VALID_DATA_CLASSES = Object.freeze(['PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'NDA', 'SECRET_LOCAL_ONLY']);
-// Z2-004: Match sensitive tokens anywhere with word/underscore boundaries (not just end-anchored).
-const SENSITIVE_ENV_KEY_RE = /(?:^|_)(?:KEY|API_KEY|ACCESS_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PASS|PWD|CREDENTIAL|CREDENTIALS|AUTH|AUTH_CONFIG|PAT|DSN|URI|BEARER|HEADER|SALT|COOKIE|SESSION|PRIVATE|CERT|CONNSTR|CONNECTION_STRING|DATABASE_URL|REDIS_URL|MONGO(?:DB)?_URL|POSTGRES(?:QL)?_URL|MYSQL_URL|AMQP_URL|CONN|NODE_OPTIONS)(?:_|$)/i;
+// Z2-004: Match sensitive tokens anywhere with word/underscore boundaries AND common glued suffixes (APIKEY, GITHUBTOKEN, DBPASSWORD).
+const SENSITIVE_ENV_KEY_RE = /(?:^|_)(?:KEY|API_KEY|ACCESS_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PASS|PWD|CREDENTIAL|CREDENTIALS|AUTH|AUTH_CONFIG|PAT|DSN|URI|BEARER|HEADER|SALT|COOKIE|SESSION|PRIVATE|CERT|CONNSTR|CONNECTION_STRING|DATABASE_URL|REDIS_URL|MONGO(?:DB)?_URL|POSTGRES(?:QL)?_URL|MYSQL_URL|AMQP_URL|CONN|NODE_OPTIONS)(?:_|$)|(?:APIKEY|ACCESSKEY|PRIVATEKEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|CREDENTIALS|AUTHCONFIG|CONNSTR)$/i;
 
 /**
  * Checks if an IPv4 or IPv6 address falls inside private/loopback/link-local SSRF ranges.
@@ -426,18 +426,26 @@ export class CredentialBroker {
           if (clientChannel && clientChannel !== serverChannel) {
             throw new ArbiterError('ERR_CLIENT_CHANNEL_OVERRIDE_FORBIDDEN', 403, `Client cannot override server-bound channel "${serverChannel}" with "${clientChannel}".`);
           }
-          const serverFloorClass = VALID_DATA_CLASSES.includes(bindDataClass)
-            ? bindDataClass
-            : (VALID_DATA_CLASSES.includes(defaultDataClass) ? defaultDataClass : 'INTERNAL');
-          const clientClassRaw = req.headers['x-df-data-class'] ? String(req.headers['x-df-data-class']).toUpperCase() : '';
+          const normalizedBindClass = bindDataClass === undefined || bindDataClass === null || bindDataClass === ''
+            ? ''
+            : String(bindDataClass).trim().toUpperCase();
+          if (normalizedBindClass && !VALID_DATA_CLASSES.includes(normalizedBindClass)) {
+            throw new ArbiterError('ERR_INVALID_DATA_CLASS', 400, `Invalid server bindDataClass "${bindDataClass}".`);
+          }
+          const normalizedDefaultClass = defaultDataClass === undefined || defaultDataClass === null || defaultDataClass === ''
+            ? ''
+            : String(defaultDataClass).trim().toUpperCase();
+          if (normalizedDefaultClass && !VALID_DATA_CLASSES.includes(normalizedDefaultClass)) {
+            throw new ArbiterError('ERR_INVALID_DATA_CLASS', 400, `Invalid server defaultDataClass "${defaultDataClass}".`);
+          }
+          const serverFloorClass = normalizedBindClass || normalizedDefaultClass || 'INTERNAL';
+          const clientClassRaw = req.headers['x-df-data-class'] ? String(req.headers['x-df-data-class']).trim().toUpperCase() : '';
           let effectiveDataClass = serverFloorClass;
           if (clientClassRaw) {
             const serverRank = VALID_DATA_CLASSES.indexOf(serverFloorClass);
             const clientRank = VALID_DATA_CLASSES.indexOf(clientClassRaw);
             if (clientRank < 0) {
               effectiveDataClass = 'SECRET_LOCAL_ONLY';
-            } else if (bindDataClass) {
-              if (clientRank > serverRank) effectiveDataClass = clientClassRaw;
             } else if (clientRank > serverRank) {
               effectiveDataClass = clientClassRaw;
             }

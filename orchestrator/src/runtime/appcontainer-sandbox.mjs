@@ -156,19 +156,20 @@ function resolveSystem32Binary(exeName) {
 export function resolveTrustedPwshExe() {
   if (process.platform !== 'win32') return 'pwsh';
   const candidates = [];
-  for (const dir of String(process.env.PATH || process.env.Path || '').split(';')) {
-    const trimmed = dir.trim().replace(/^"+|"+$/g, '');
-    if (trimmed && path.isAbsolute(trimmed)) candidates.push(path.join(trimmed, 'pwsh.exe'));
-  }
   const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  const pf64 = process.env.ProgramW6432 || '';
   candidates.push(path.join(pf, 'PowerShell', '7', 'pwsh.exe'));
   candidates.push(path.join(pf, 'PowerShell', '7-preview', 'pwsh.exe'));
+  if (pf64 && pf64.toLowerCase() !== pf.toLowerCase()) {
+    candidates.push(path.join(pf64, 'PowerShell', '7', 'pwsh.exe'));
+    candidates.push(path.join(pf64, 'PowerShell', '7-preview', 'pwsh.exe'));
+  }
   for (const cand of candidates) {
     try {
       if (path.isAbsolute(cand) && fs.existsSync(cand) && fs.statSync(cand).isFile()) return cand;
     } catch {}
   }
-  throw new ArbiterError('ERR_PWSH_NOT_FOUND', 500, 'Absolute pwsh.exe executable not found.');
+  throw new ArbiterError('ERR_PWSH_NOT_FOUND', 500, 'Verified pwsh.exe executable not found under Program Files.');
 }
 
 function normalizeCapMap(input) {
@@ -454,6 +455,7 @@ export async function runInWindowsAppContainer({
   }
 
   let appContainerSid = '';
+  let profileCreated = false;
   let aclGrantAttempted = false;
   let aclRevokeWarning = '';
   let profileDeleteWarning = '';
@@ -462,6 +464,7 @@ export async function runInWindowsAppContainer({
   try {
     try {
       appContainerSid = await ensureFn(effectiveProfile);
+      profileCreated = true;
 
       if (absWorkspace && fs.existsSync(absWorkspace) && (resolvedCaps.effective.workspaceRead || resolvedCaps.effective.workspaceWrite)) {
         aclGrantAttempted = true;
@@ -499,7 +502,7 @@ export async function runInWindowsAppContainer({
       }
     }
   } finally {
-    if (ephemeralProfile) {
+    if (ephemeralProfile && profileCreated) {
       try {
         await Promise.resolve(deleteFn(effectiveProfile));
       } catch (delErr) {

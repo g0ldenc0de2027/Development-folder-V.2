@@ -25,13 +25,19 @@ test('A3-009, A3-017, A3-041: execution-intent-store blocks direct JSONL append 
   const dbPath = path.join(dir, 'intent.sqlite');
   const logPath = path.join(dir, 'evidence.jsonl');
   const manPath = path.join(dir, 'evidence.manifest.json');
-  const store = openExecutionIntentStore({ dbPath, evidenceLogPath: logPath, manifestPath: manPath });
+  let nowMs = 1_800_000_100_000;
+  const store = openExecutionIntentStore({ dbPath, evidenceLogPath: logPath, manifestPath: manPath, lockStaleMs: 5_000, nowFn: () => nowMs });
   try {
     assert.throws(() => store.appendEvidenceLogSafe({ a: 1 }), (err) => err?.code === 'ERR_EVIDENCE_DB_REQUIRED');
+    // Live PID lock must NOT be stolen even when payload timestamp is well past staleMs.
+    fs.writeFileSync(`${logPath}.lock`, `${process.pid}:${nowMs - 60_000}:live\n`, 'utf8');
+    assert.throws(() => store.syncEvidenceLogFromDb(), (err) => err?.code === 'EVIDENCE_LOCK_CONTENDED');
+    assert.equal(fs.existsSync(`${logPath}.lock`), true);
+    fs.unlinkSync(`${logPath}.lock`);
     const src = fs.readFileSync(path.resolve(import.meta.dirname, '../src/core/execution-intent-store.mjs'), 'utf8');
     assert.match(src, /fs\.linkSync\(tombstone, lockPath\)/);
     assert.match(src, /EVIDENCE_MANIFEST_CORRUPT/);
-    assert.match(src, /deadPid \|\| oldMalformed \|\| \(!isMalformedOrEmpty && hasValidTs && ageExpired\)/);
+    assert.match(src, /if \(deadPid \|\| oldMalformed\)/);
   } finally {
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });

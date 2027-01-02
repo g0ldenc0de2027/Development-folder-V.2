@@ -480,7 +480,7 @@ export class ArbiterLedger {
       }
 
       const permitRow = getPermit(this.db, permitId);
-      const { computedCardHash, resolvedCardHash } = resolveDispatchCardHash({
+      const { computedCardHash, isAuthorizedSupplied, resolvedCardHash } = resolveDispatchCardHash({
         task, taskId, operationKey, cardHash, permitRow,
         writeSet: parseJsonArrayStrict(task.write_set_json, `tasks(${taskId}).write_set_json`, { required: true }),
       });
@@ -530,12 +530,8 @@ export class ArbiterLedger {
         };
       }
 
-      if (cardHash) {
-        const matchesPermit = Boolean(permitRow?.card_hash && cardHash === permitRow.card_hash);
-        const matchesComputed = cardHash === computedCardHash;
-        if (!matchesPermit && !matchesComputed) {
-          throw new ArbiterError('ERR_PERMIT_CARD_HASH_MISMATCH', 409, 'Supplied cardHash does not match permit or computed task card hash.');
-        }
+      if (cardHash && !isAuthorizedSupplied) {
+        throw new ArbiterError('ERR_PERMIT_CARD_HASH_MISMATCH', 409, 'Supplied cardHash does not match computed task card hash.');
       }
 
       if (expectedVersion !== undefined && Number(task.expected_version) !== Number(expectedVersion)) {

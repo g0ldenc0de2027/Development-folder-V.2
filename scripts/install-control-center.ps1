@@ -119,10 +119,15 @@ function Get-PluginLockingProcesses {
     $pathPattern = '(?i)(?:^|[\s"''])' + $escapedPattern + '(?:[\\/]+|$)'
     try {
         return @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
-            $_.ProcessId -ne $PID -and (
-                ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($escaped + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) -or
-                ($_.CommandLine -and ($_.CommandLine -match $pathPattern))
-            )
+            if ($_.ProcessId -eq $PID) { return $false }
+            if ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($escaped + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+                return $true
+            }
+            if ($_.CommandLine -and ($_.CommandLine -match $pathPattern)) {
+                $procExe = if ($_.ExecutablePath) { [IO.Path]::GetFileNameWithoutExtension($_.ExecutablePath) } elseif ($_.Name) { [IO.Path]::GetFileNameWithoutExtension($_.Name) } else { '' }
+                return $procExe -match '^(?:node|pwsh|powershell|cmd)$'
+            }
+            return $false
         })
     } catch {
         throw ("PLUGIN_LOCK_SCAN_FAILED:{0}" -f $_.Exception.Message)
@@ -695,6 +700,9 @@ try {
         $inPlaceBakDir = Join-Path $runDir 'inplace-bak'
         $backedUpFiles = [Collections.Generic.List[string]]::new()
         $createdFiles = [Collections.Generic.List[string]]::new()
+        $nmBakDir = Join-Path $inPlaceBakDir '__node_modules_prev'
+        $nmSwapped = $false
+        $nmCreated = $false
         try {
             foreach ($rel in $copyList) {
                 $srcFile = Join-Path $stagingDir ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
@@ -716,19 +724,47 @@ try {
             $stagingNm = Join-Path $stagingDir 'node_modules'
             $destNm = Join-Path $pluginDirFull 'node_modules'
             if ([IO.Directory]::Exists($stagingNm)) {
+                [void][IO.Directory]::CreateDirectory($inPlaceBakDir)
+                if ([IO.Directory]::Exists($destNm)) {
+                    [IO.Directory]::Move($destNm, $nmBakDir)
+                    $nmSwapped = $true
+                } else {
+                    $nmCreated = $true
+                }
                 [void][IO.Directory]::CreateDirectory($destNm)
-                Copy-Item -LiteralPath (Join-Path $stagingNm '*') -Destination $destNm -Recurse -Force
+                foreach ($nmChild in @(Get-ChildItem -LiteralPath $stagingNm -Force)) {
+                    Copy-Item -LiteralPath $nmChild.FullName -Destination $destNm -Recurse -Force
+                }
             }
         } catch {
             $syncErr = $_
+            $rollbackErrors = [Collections.Generic.List[string]]::new()
             foreach ($rel in $backedUpFiles) {
                 $bakFile = Join-Path $inPlaceBakDir ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
                 $dstFile = Join-Path $pluginDirFull ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
-                try { if ([IO.File]::Exists($bakFile)) { [IO.File]::Copy($bakFile, $dstFile, $true) } } catch {}
+                try {
+                    if ([IO.File]::Exists($bakFile)) { [IO.File]::Copy($bakFile, $dstFile, $true) }
+                    else { $rollbackErrors.Add("missing-bak:$rel") }
+                } catch { $rollbackErrors.Add("restore-file:${rel}:$($_.Exception.Message)") }
             }
             foreach ($rel in $createdFiles) {
                 $dstFile = Join-Path $pluginDirFull ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
-                try { if ([IO.File]::Exists($dstFile)) { [IO.File]::Delete($dstFile) } } catch {}
+                try { if ([IO.File]::Exists($dstFile)) { [IO.File]::Delete($dstFile) } }
+                catch { $rollbackErrors.Add("delete-created:${rel}:$($_.Exception.Message)") }
+            }
+            if ($nmSwapped -or $nmCreated) {
+                $destNm = Join-Path $pluginDirFull 'node_modules'
+                try { if ([IO.Directory]::Exists($destNm)) { Remove-Item -LiteralPath $destNm -Recurse -Force -ErrorAction Stop } }
+                catch { $rollbackErrors.Add("delete-nm:$($_.Exception.Message)") }
+                if ($nmSwapped) {
+                    try {
+                        if ([IO.Directory]::Exists($nmBakDir)) { [IO.Directory]::Move($nmBakDir, $destNm) }
+                        else { $rollbackErrors.Add('missing-nm-bak') }
+                    } catch { $rollbackErrors.Add("restore-nm:$($_.Exception.Message)") }
+                }
+            }
+            if ($rollbackErrors.Count -gt 0) {
+                throw ("PLUGIN_INPLACE_SYNC_ROLLBACK_INCOMPLETE:{0};rollbackErrors={1}" -f $syncErr.Exception.Message, ($rollbackErrors -join '|'))
             }
             throw ("PLUGIN_INPLACE_SYNC_ROLLED_BACK:{0}" -f $syncErr.Exception.Message)
         }

@@ -55,13 +55,14 @@ function resolveCurrentUserSidSync() {
 function resolveTrustedPwshExe() {
   if (process.platform !== 'win32') return 'pwsh';
   const candidates = [];
-  for (const dir of String(process.env.PATH || process.env.Path || '').split(';')) {
-    const trimmed = dir.trim().replace(/^"+|"+$/g, '');
-    if (trimmed && path.isAbsolute(trimmed)) candidates.push(path.join(trimmed, 'pwsh.exe'));
-  }
   const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  const pf64 = process.env.ProgramW6432 || '';
   candidates.push(path.join(pf, 'PowerShell', '7', 'pwsh.exe'));
   candidates.push(path.join(pf, 'PowerShell', '7-preview', 'pwsh.exe'));
+  if (pf64 && pf64.toLowerCase() !== pf.toLowerCase()) {
+    candidates.push(path.join(pf64, 'PowerShell', '7', 'pwsh.exe'));
+    candidates.push(path.join(pf64, 'PowerShell', '7-preview', 'pwsh.exe'));
+  }
   for (const cand of candidates) {
     try {
       if (path.isAbsolute(cand) && fsSync.existsSync(cand) && fsSync.statSync(cand).isFile()) return cand;
@@ -113,6 +114,9 @@ function validateSafeWindowsPath(filePath, { allowedRoot = null } = {}) {
       }
     } catch (err) {
       if (String(err?.message || '').startsWith('PARENT_SYMLINK_REFUSED:')) throw err;
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') {
+        throw new Error(`PARENT_INSPECTION_FAILED:${probe}:${err?.code || err?.message || err}`);
+      }
     }
     const parent = path.dirname(probe);
     if (parent === probe) break;
