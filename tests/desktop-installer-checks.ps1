@@ -784,6 +784,46 @@ try {
         $installerRaw.Contains('@(Get-PluginLockingProcesses -TargetDir $TargetDir).Count') -and
         (-not $installerRaw.Contains('((Get-PluginLockingProcesses -TargetDir $TargetDir).Count'))
     ) 'T-429: Stop-PluginLockingProcesses wraps Get-PluginLockingProcesses poll in @() under StrictMode'
+
+    # S1-02 (IMP-0470): in-place fallback backs up obsolete files, runs post-swap gate inside rollback boundary, and preserves runDir on incomplete rollback
+    Assert-That (
+        $installerRaw.Contains('function Invoke-PostSwapIntegrityGate') -and
+        $installerRaw.Contains('$backedUpObsoleteFiles') -and
+        $installerRaw.Contains('$inPlaceRollbackIncomplete') -and
+        $installerRaw.Contains("elseif (`$usedInPlaceFallback -and `$installFailure.Exception.Message -notmatch '^PLUGIN_INPLACE_SYNC_ROLLED_BACK:')")
+    ) 'S1-02: installer encloses obsolete deletion and post-swap integrity gate inside in-place rollback boundary'
+
+    $s102V1Src = Join-Path $fixture 's102-v1-src'
+    $s102V2Src = Join-Path $fixture 's102-v2-src'
+    $s102Dest = Join-Path $fixture 's102-dest'
+    Copy-Item -LiteralPath (Join-Path $source 'nested-export') -Destination $s102V1Src -Recurse -Force
+    [IO.File]::WriteAllText((Join-Path $s102V1Src 'control-center/src/obsolete.mjs'), 'export const obsolete = "V1_OBSOLETE";')
+    & pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $s102V1Src 'scripts/install-control-center.ps1') -PluginDir $s102Dest -V2Root $fixture -DevFolderRoot $fixture -KbRoot $fixture -HubRoot $fixture -SkipTests | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'S1-02 v1 fixture install failed' }
+
+    Copy-Item -LiteralPath (Join-Path $source 'nested-export') -Destination $s102V2Src -Recurse -Force
+    [IO.File]::WriteAllText((Join-Path $s102V2Src 'control-center/src/runtime.mjs'), 'export const fixture = "V2_RUNTIME";')
+    [IO.File]::WriteAllText((Join-Path $s102V2Src 'control-center/hooks.json'), '{"hooks":[{"command":"node ./scripts/missing-hook.mjs"}]}')
+
+    $s102LockPath = Join-Path $s102Dest 'keep.lock'
+    [IO.File]::WriteAllText($s102LockPath, 'LOCK')
+    $s102Handle = [IO.File]::Open($s102LockPath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $s102Out = @(& pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $s102V2Src 'scripts/install-control-center.ps1') -PluginDir $s102Dest -V2Root $fixture -DevFolderRoot $fixture -KbRoot $fixture -HubRoot $fixture -Force -SkipTests 2>&1)
+        $s102Exit = $LASTEXITCODE
+    } finally {
+        $s102Handle.Dispose()
+    }
+    $s102Joined = ($s102Out -join ' ')
+    Assert-That (
+        $s102Exit -ne 0 -and
+        $s102Joined -match 'PLUGIN_INPLACE_SYNC_ROLLED_BACK:' -and
+        $s102Joined -match 'PLUGIN_POSTSWAP_HOOK_MISSING:' -and
+        ([IO.File]::ReadAllText((Join-Path $s102Dest 'src/runtime.mjs')) -eq 'export const fixture = true;') -and
+        ([IO.File]::Exists((Join-Path $s102Dest 'src/obsolete.mjs'))) -and
+        ([IO.File]::ReadAllText((Join-Path $s102Dest 'src/obsolete.mjs')) -eq 'export const obsolete = "V1_OBSOLETE";')
+    ) "S1-02: locked in-place fallback rolls back runtime.mjs and restores obsolete.mjs when post-swap hook gate fails (out=$s102Joined)"
 } finally {
     Remove-GitFixtureTempDirectory $fixture
 }

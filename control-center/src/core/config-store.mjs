@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeBackupSettings } from './backup-folder.mjs';
@@ -13,6 +14,7 @@ import { validateAdapterManifest } from './adapter-manifest.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const PLUGIN_ROOT = path.resolve(THIS_DIR, '..', '..');
+const DEFAULT_CONTROL_DATA_DIR = path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data', 'df-control-center');
 
 const DEFAULT_CTRL03_PATHS = Object.freeze([
   'rules/',
@@ -655,10 +657,11 @@ import {
 } from './shared-kb-vault.mjs';
 
 export async function resolveWorkspaceRoots({ pluginRoot = PLUGIN_ROOT, dataDir = '' } = {}) {
+  const explicitDataDir = String(dataDir || '').trim();
+  const envDataDir = String(process.env.DF_CONTROL_DATA_DIR || process.env.PLUGIN_DATA || '').trim();
+  const resolvedDataDir = path.resolve(explicitDataDir || envDataDir || DEFAULT_CONTROL_DATA_DIR);
   const runtimeParsed = await readJsonSafe(path.join(pluginRoot, 'runtime-roots.json'), null);
-  const workspaceParsed = dataDir
-    ? await readJsonSafe(path.join(dataDir, 'workspace-roots.json'), null)
-    : null;
+  const workspaceParsed = await readJsonSafe(path.join(resolvedDataDir, 'workspace-roots.json'), null);
   const rt = runtimeParsed && typeof runtimeParsed === 'object' ? runtimeParsed : {};
   const ws = workspaceParsed && typeof workspaceParsed === 'object' ? workspaceParsed : {};
   // Merge per-key so a workspace-roots.json containing only kbRoot does not shadow updated runtime-roots.json paths,
@@ -727,7 +730,7 @@ export async function resolveWorkspaceRoots({ pluginRoot = PLUGIN_ROOT, dataDir 
 
   return {
     pluginRoot,
-    dataDir: dataDir || pluginRoot,
+    dataDir: resolvedDataDir,
     hubRoot: hubRoot ? path.resolve(hubRoot) : '',
     v2Root: v2Root ? path.resolve(v2Root) : '',
     kbRoot: kbRoot ? path.resolve(kbRoot) : '',

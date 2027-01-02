@@ -395,6 +395,8 @@ $itemsToCopy = @(
 )
 
 $movedBackup = $false
+$usedInPlaceFallback = $false
+$inPlaceRollbackIncomplete = $false
 try {
     $sourceBefore = Get-ControlCenterSourceRevision
     $extManifestIsIncluded = $true
@@ -667,7 +669,31 @@ try {
     [IO.File]::WriteAllText((Join-Path $stagingDir $ownershipMarkerName), ($markerPayload.Replace("`r`n", "`n") + "`n"), $utf8NoBom)
 
     Assert-OwnedInstallerRun
-    $usedInPlaceFallback = $false
+    function Invoke-PostSwapIntegrityGate {
+        if ([IO.Directory]::Exists((Join-Path $pluginDirFull 'staging'))) {
+            throw 'PLUGIN_POSTSWAP_STAGING_NESTED'
+        }
+        foreach ($rel in $fileHashes.Keys) {
+            $installedPath = Join-Path $pluginDirFull $rel
+            if (-not [IO.File]::Exists($installedPath)) {
+                throw "PLUGIN_POSTSWAP_INTEGRITY_FAILED:missing:$rel"
+            }
+            $actualHash = (Get-FileHash -LiteralPath $installedPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -cne $fileHashes[$rel]) {
+                throw "PLUGIN_POSTSWAP_INTEGRITY_FAILED:mismatch:$rel"
+            }
+        }
+        $installedHooksPath = Join-Path $pluginDirFull 'hooks.json'
+        if ([IO.File]::Exists($installedHooksPath)) {
+            $hooksJsonText = [IO.File]::ReadAllText($installedHooksPath, $utf8NoBom)
+            foreach ($hm in [regex]::Matches($hooksJsonText, '\./([A-Za-z0-9._/-]+\.(?:mjs|js|ps1|psm1))')) {
+                $hookTarget = Join-Path $pluginDirFull ($hm.Groups[1].Value.Replace('/', [IO.Path]::DirectorySeparatorChar))
+                if (-not [IO.File]::Exists($hookTarget)) {
+                    throw "PLUGIN_POSTSWAP_HOOK_MISSING:$($hm.Groups[1].Value)"
+                }
+            }
+        }
+    }
     if ([IO.Directory]::Exists($pluginDirFull)) {
         if (-not $Force -and -not (Test-InstallerManagedPlugin -Path $pluginDirFull)) {
             throw "PLUGIN_DIR_NOT_MANAGED:$pluginDirFull"
@@ -689,6 +715,8 @@ try {
     }
     if (-not $usedInPlaceFallback) {
         Move-DirectoryWithRetry -SourcePath $stagingDir -DestPath $pluginDirFull
+        # Post-swap integrity gate (Velopack pattern): any failure triggers automatic rollback from $backupDir.
+        Invoke-PostSwapIntegrityGate
     } else {
         $prevManifestFiles = @()
         $prevManifestPath = Join-Path $pluginDirFull 'install-manifest.json'
@@ -713,6 +741,7 @@ try {
         }
         $inPlaceBakDir = Join-Path $runDir 'inplace-bak'
         $backedUpFiles = [Collections.Generic.List[string]]::new()
+        $backedUpObsoleteFiles = [Collections.Generic.List[string]]::new()
         $createdFiles = [Collections.Generic.List[string]]::new()
         $nmBakDir = Join-Path $inPlaceBakDir '__node_modules_prev'
         $nmSwapped = $false
@@ -750,6 +779,21 @@ try {
                     Copy-Item -LiteralPath $nmChild.FullName -Destination $destNm -Recurse -Force
                 }
             }
+            foreach ($oldRel in $prevManifestFiles) {
+                $oldRelStr = [string]$oldRel
+                if (-not $fileHashes.Contains($oldRelStr)) {
+                    $obsolete = Join-Path $pluginDirFull ($oldRelStr.Replace('/', [IO.Path]::DirectorySeparatorChar))
+                    if ([IO.File]::Exists($obsolete)) {
+                        $bakObsolete = Join-Path $inPlaceBakDir ($oldRelStr.Replace('/', [IO.Path]::DirectorySeparatorChar))
+                        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $bakObsolete))
+                        [IO.File]::Copy($obsolete, $bakObsolete, $true)
+                        $backedUpObsoleteFiles.Add($oldRelStr)
+                        Remove-Item -LiteralPath $obsolete -Force -ErrorAction Stop
+                    }
+                }
+            }
+            # Post-swap integrity gate runs inside the in-place rollback boundary so obsolete deletions and integrity failures restore completely.
+            Invoke-PostSwapIntegrityGate
         } catch {
             $syncErr = $_
             $rollbackErrors = [Collections.Generic.List[string]]::new()
@@ -760,6 +804,19 @@ try {
                     if ([IO.File]::Exists($bakFile)) { [IO.File]::Copy($bakFile, $dstFile, $true) }
                     else { $rollbackErrors.Add("missing-bak:$rel") }
                 } catch { $rollbackErrors.Add("restore-file:${rel}:$($_.Exception.Message)") }
+            }
+            foreach ($rel in $backedUpObsoleteFiles) {
+                if ($backedUpFiles.Contains($rel)) { continue }
+                $bakFile = Join-Path $inPlaceBakDir ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
+                $dstFile = Join-Path $pluginDirFull ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
+                try {
+                    $dstParent = Split-Path -Parent $dstFile
+                    if (-not [IO.Directory]::Exists($dstParent)) {
+                        [void][IO.Directory]::CreateDirectory($dstParent)
+                    }
+                    if ([IO.File]::Exists($bakFile)) { [IO.File]::Copy($bakFile, $dstFile, $true) }
+                    else { $rollbackErrors.Add("missing-obsolete-bak:$rel") }
+                } catch { $rollbackErrors.Add("restore-obsolete:${rel}:$($_.Exception.Message)") }
             }
             foreach ($rel in $createdFiles) {
                 $dstFile = Join-Path $pluginDirFull ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
@@ -778,41 +835,10 @@ try {
                 }
             }
             if ($rollbackErrors.Count -gt 0) {
+                $inPlaceRollbackIncomplete = $true
                 throw ("PLUGIN_INPLACE_SYNC_ROLLBACK_INCOMPLETE:{0};rollbackErrors={1}" -f $syncErr.Exception.Message, ($rollbackErrors -join '|'))
             }
             throw ("PLUGIN_INPLACE_SYNC_ROLLED_BACK:{0}" -f $syncErr.Exception.Message)
-        }
-        foreach ($oldRel in $prevManifestFiles) {
-            if (-not $fileHashes.Contains([string]$oldRel)) {
-                $obsolete = Join-Path $pluginDirFull (([string]$oldRel).Replace('/', [IO.Path]::DirectorySeparatorChar))
-                if ([IO.File]::Exists($obsolete)) {
-                    Remove-Item -LiteralPath $obsolete -Force -ErrorAction SilentlyContinue
-                }
-            }
-        }
-    }
-    # Post-swap integrity gate (Velopack pattern): any failure triggers automatic rollback from $backupDir.
-    if ([IO.Directory]::Exists((Join-Path $pluginDirFull 'staging'))) {
-        throw 'PLUGIN_POSTSWAP_STAGING_NESTED'
-    }
-    foreach ($rel in $fileHashes.Keys) {
-        $installedPath = Join-Path $pluginDirFull $rel
-        if (-not [IO.File]::Exists($installedPath)) {
-            throw "PLUGIN_POSTSWAP_INTEGRITY_FAILED:missing:$rel"
-        }
-        $actualHash = (Get-FileHash -LiteralPath $installedPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($actualHash -cne $fileHashes[$rel]) {
-            throw "PLUGIN_POSTSWAP_INTEGRITY_FAILED:mismatch:$rel"
-        }
-    }
-    $installedHooksPath = Join-Path $pluginDirFull 'hooks.json'
-    if ([IO.File]::Exists($installedHooksPath)) {
-        $hooksJsonText = [IO.File]::ReadAllText($installedHooksPath, $utf8NoBom)
-        foreach ($hm in [regex]::Matches($hooksJsonText, '\./([A-Za-z0-9._/-]+\.(?:mjs|js|ps1|psm1))')) {
-            $hookTarget = Join-Path $pluginDirFull ($hm.Groups[1].Value.Replace('/', [IO.Path]::DirectorySeparatorChar))
-            if (-not [IO.File]::Exists($hookTarget)) {
-                throw "PLUGIN_POSTSWAP_HOOK_MISSING:$($hm.Groups[1].Value)"
-            }
         }
     }
     if ($movedBackup -and [IO.Directory]::Exists($backupDir)) {
@@ -833,7 +859,7 @@ try {
     }
 } catch {
     $installFailure = $_
-    $rollbackFailed = $false
+    $rollbackFailed = [bool]$inPlaceRollbackIncomplete
     if ($movedBackup) {
         if (-not [IO.Directory]::Exists($backupDir)) {
             $rollbackFailed = $true
@@ -859,6 +885,9 @@ try {
                 Write-Warning ("Rollback restore failed: {0}. Manual recovery required: restore backup directory '{1}' to '{2}'; run directory '{3}' was preserved." -f $_.Exception.Message, $backupDir, $pluginDirFull, $runDir)
             }
         }
+    } elseif ($usedInPlaceFallback -and $installFailure.Exception.Message -notmatch '^PLUGIN_INPLACE_SYNC_ROLLED_BACK:') {
+        $rollbackFailed = $true
+        Write-Warning ("In-place sync rollback incomplete or post-swap failure; preserving run directory '{0}' (including inplace-bak) for manual recovery." -f $runDir)
     }
     if (-not $rollbackFailed -and [IO.Directory]::Exists($runDir)) {
         try {

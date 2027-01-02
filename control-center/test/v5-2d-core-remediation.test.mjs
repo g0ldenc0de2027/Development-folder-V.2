@@ -6,7 +6,9 @@ import test from 'node:test';
 import { openExecutionIntentStore } from '../src/core/execution-intent-store.mjs';
 import { buildFinOpsGovernanceSummary, estimatePreRunCostAndQuota } from '../src/core/finops-governance.mjs';
 import {
+  clearSharedKbBinding,
   discoverCandidateSharedKbVaults,
+  getWindowsVolumeIdentitySync,
   inspectSharedKbVault,
   readWorkspaceRootsSync,
   saveSharedKbBinding,
@@ -94,6 +96,36 @@ test('A3-034, A3-035, A3-054b: shared-kb-vault rejects ../ anchor, surfaces corr
     assert.equal(saved.ok, false);
     assert.equal(saved.reason, 'WORKSPACE_ROOTS_CORRUPT');
     assert.equal(inspectSharedKbVault(vaultDir, { devFolderRoot: dir }).anchor.relativePath.includes('..'), false);
+
+    // S2-02 (IMP-0471): clearSharedKbBinding on corrupt workspace-roots.json must not throw ReferenceError
+    const cleared = await clearSharedKbBinding({ dataDir: dir });
+    assert.equal(cleared.ok, false);
+    assert.equal(cleared.reason, 'WORKSPACE_ROOTS_CORRUPT');
+    assert.equal(cleared.vault, null);
+    assert.equal(cleared.anchor, null);
+    assert.equal(fs.readFileSync(rootsPath, 'utf8'), '{not valid json');
+
+    // S2-05 (IMP-0474): production default volumeIdentityFn filters mismatched volume serial on Windows
+    if (process.platform === 'win32') {
+      const vol = getWindowsVolumeIdentitySync(vaultDir);
+      const parsedRoot = path.parse(vaultDir).root;
+      if (vol.volumeSerial && /^[A-Za-z]:\\/.test(parsedRoot)) {
+        const driveLetter = parsedRoot[0].toUpperCase();
+        const pathOnVolume = vaultDir.slice(parsedRoot.length).split(path.sep).join('/');
+        const wrongSerial = discoverCandidateSharedKbVaults({
+          anchor: { expectedProjectId: 'p1', pathOnVolume, volumeSerial: '00000000' },
+          driveLetters: [driveLetter],
+        });
+        assert.equal(wrongSerial.length, 0);
+
+        const rightSerial = discoverCandidateSharedKbVaults({
+          anchor: { expectedProjectId: 'p1', pathOnVolume, volumeSerial: vol.volumeSerial },
+          driveLetters: [driveLetter],
+        });
+        assert.equal(rightSerial.length, 1);
+        assert.equal(rightSerial[0].volumeMatched, true);
+      }
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

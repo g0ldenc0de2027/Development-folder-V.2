@@ -928,10 +928,9 @@ export class ImprovementJournalStore {
 const THIS_PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const DEFAULT_CANONICAL_IJ_DATA_DIR = path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data', 'df-control-center');
 
-export function isPathInsideDir(candidate, parentDir) {
-  if (!candidate || !parentDir) return false;
-  let cand = path.resolve(String(candidate));
-  let parent = path.resolve(String(parentDir));
+function lexicalInside(candPath, parentPath) {
+  let cand = path.resolve(String(candPath));
+  let parent = path.resolve(String(parentPath));
   if (process.platform === 'win32') {
     cand = cand.toLowerCase();
     parent = parent.toLowerCase();
@@ -939,6 +938,32 @@ export function isPathInsideDir(candidate, parentDir) {
   const sep = path.sep;
   const normParent = parent.endsWith(sep) ? parent.slice(0, -1) : parent;
   return cand === normParent || cand.startsWith(normParent + sep);
+}
+
+function resolveRealPathNearest(targetPath) {
+  const realpathFn = fsSync.realpathSync.native || fsSync.realpathSync;
+  let cur = path.resolve(String(targetPath));
+  const tail = [];
+  for (;;) {
+    try {
+      const realBase = realpathFn(cur);
+      return tail.length > 0 ? path.join(realBase, ...tail.reverse()) : realBase;
+    } catch (err) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') {
+        return cur;
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.resolve(String(targetPath));
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+export function isPathInsideDir(candidate, parentDir) {
+  if (!candidate || !parentDir) return false;
+  if (lexicalInside(candidate, parentDir)) return true;
+  return lexicalInside(resolveRealPathNearest(candidate), resolveRealPathNearest(parentDir));
 }
 
 function looksLikeRealPluginRoot(dir) {

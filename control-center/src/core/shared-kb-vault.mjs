@@ -1,7 +1,7 @@
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { scanSharedKbInboxSync } from './shared-kb-inbox.mjs';
 
@@ -65,6 +65,40 @@ async function writeJsonAtomic(filePath, data) {
   throw lastErr;
 }
 
+function normalizeVolumeSerial(raw) {
+  return String(raw || '').replace(/-/g, '').trim().toUpperCase();
+}
+
+export function getWindowsVolumeIdentitySync(fullPath, { cache = null } = {}) {
+  if (process.platform !== 'win32') return { volumeLabel: '', volumeSerial: '' };
+  const parsedRoot = path.parse(fullPath).root;
+  const drive = /^[A-Za-z]:\\/.test(parsedRoot) ? parsedRoot.slice(0, 2) : '';
+  if (!drive) return { volumeLabel: '', volumeSerial: '' };
+  if (cache && cache.has(drive)) return cache.get(drive);
+  try {
+    const pwshBin = fsSync.existsSync('C:\\Program Files\\PowerShell\\7\\pwsh.exe')
+      ? 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
+      : 'pwsh';
+    const ps = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='${drive}'" -ErrorAction Stop; [pscustomobject]@{ label = [string]$d.VolumeName; serial = [string]$d.VolumeSerialNumber } | ConvertTo-Json -Compress`;
+    const stdout = execFileSync(pwshBin, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', ps], {
+      timeout: 4000,
+      windowsHide: true,
+      encoding: 'utf8',
+    });
+    const parsed = JSON.parse(String(stdout || '').replace(/^\uFEFF/, '').trim());
+    const result = {
+      volumeLabel: String(parsed?.label || '').trim(),
+      volumeSerial: normalizeVolumeSerial(parsed?.serial),
+    };
+    if (cache) cache.set(drive, result);
+    return result;
+  } catch {
+    const fallback = { volumeLabel: '', volumeSerial: '' };
+    if (cache) cache.set(drive, fallback);
+    return fallback;
+  }
+}
+
 async function getWindowsVolumeIdentity(fullPath) {
   if (process.platform !== 'win32') return { volumeLabel: '', volumeSerial: '' };
   const parsedRoot = path.parse(fullPath).root;
@@ -82,7 +116,7 @@ async function getWindowsVolumeIdentity(fullPath) {
     const parsed = JSON.parse(String(stdout || '').replace(/^\uFEFF/, '').trim());
     return {
       volumeLabel: String(parsed?.label || '').trim(),
-      volumeSerial: String(parsed?.serial || '').trim().toUpperCase(),
+      volumeSerial: normalizeVolumeSerial(parsed?.serial),
     };
   } catch {
     return { volumeLabel: '', volumeSerial: '' };
@@ -362,14 +396,18 @@ export function discoverCandidateSharedKbVaults({
   currentRoot = '',
   recent = [],
   driveLetters = null,
-  volumeIdentityFn = null,
+  volumeIdentityFn = undefined,
 } = {}) {
   const seen = new Set();
   const candidates = [];
   const expectedProjectId = String(anchor?.expectedProjectId || '').trim();
-  const expectedSerial = String(anchor?.volumeSerial || '').trim().toUpperCase();
+  const expectedSerial = normalizeVolumeSerial(anchor?.volumeSerial);
   const expectedLabel = String(anchor?.volumeLabel || '').trim().toLowerCase();
   const normalizedCurrent = currentRoot ? normalizePathSafe(currentRoot).toLowerCase() : '';
+  const volumeCache = new Map();
+  const effectiveVolumeIdentityFn = volumeIdentityFn === undefined
+    ? (p) => getWindowsVolumeIdentitySync(p, { cache: volumeCache })
+    : volumeIdentityFn;
 
   const tryCandidate = (candPath, source) => {
     if (!candPath) return;
@@ -384,9 +422,9 @@ export function discoverCandidateSharedKbVaults({
       const inspected = inspectSharedKbVault(resolved, { expectedProjectId, devFolderRoot });
       if (!inspected.ok) return;
       let volumeMatched = null;
-      if ((expectedSerial || expectedLabel) && typeof volumeIdentityFn === 'function') {
-        const vol = volumeIdentityFn(inspected.path) || {};
-        const serialMatch = !expectedSerial || String(vol.volumeSerial || '').trim().toUpperCase() === expectedSerial;
+      if ((expectedSerial || expectedLabel) && typeof effectiveVolumeIdentityFn === 'function') {
+        const vol = effectiveVolumeIdentityFn(inspected.path) || {};
+        const serialMatch = !expectedSerial || normalizeVolumeSerial(vol.volumeSerial) === expectedSerial;
         const labelMatch = !expectedLabel || String(vol.volumeLabel || '').trim().toLowerCase() === expectedLabel;
         volumeMatched = serialMatch && labelMatch;
         if (source === 'volume_path_match' && !volumeMatched) return;
@@ -519,8 +557,8 @@ export async function clearSharedKbBinding({ dataDir = '', pluginRoot = '' } = {
       parseError: existingRes.parseError,
       path: existingRes.filePath,
       warnings: ['WORKSPACE_ROOTS_CORRUPT'],
-      vault: inspected.vault,
-      anchor,
+      vault: null,
+      anchor: null,
     };
   }
   const existing = existingRes.data || {};

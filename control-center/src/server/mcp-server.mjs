@@ -251,7 +251,7 @@ export function createControlCenterMcpServer(ctx, options = {}) {
           },
         },
       },
-      ...evidenceStore.listResources(Date.now()),
+      ...evidenceStore.listResources(Date.now(), { viewerAudience: transportAudience }),
     ],
     };
   });
@@ -260,7 +260,11 @@ export function createControlCenterMcpServer(ctx, options = {}) {
     touchLiveness();
     const uri = request.params?.uri;
     if (typeof uri === 'string' && uri.startsWith('df://evidence/')) {
-      const ev = evidenceStore.readResource(uri, { nowMs: Date.now() });
+      const resourceAudience = transportAudience === 'app'
+        || timingSafeTokenMatch(ctx?.sessionToken, request.params?._meta?._appToken)
+        ? 'app'
+        : 'model';
+      const ev = evidenceStore.readResource(uri, { nowMs: Date.now(), viewerAudience: resourceAudience });
       return {
         contents: [
           {
@@ -553,7 +557,12 @@ export function createControlCenterMcpServer(ctx, options = {}) {
           : `${name}: ${failed ? 'failed' : 'ok'}`;
         if (!failed && process.env.DF_MCP_RETAIN_EVIDENCE !== '0') {
           const serialized = JSON.stringify(result ?? null);
-          const retained = evidenceStore.maybeRetain(serialized, { toolName: name, nowMs: Date.now() });
+          const retained = evidenceStore.maybeRetain(serialized, {
+            toolName: name,
+            nowMs: Date.now(),
+            visibility: toolVisibility,
+            callerAudience,
+          });
           if (retained.retained) {
             return {
               content: [{
