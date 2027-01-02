@@ -39,3 +39,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-618 | done | T-618 — P1 Audit Closure (IMP-0344/0345/0346/0349/0351) & Shelfware Ratchet Lock | [T-618-p1-audit-closure-and-ratchet.md](T-618-p1-audit-closure-and-ratchet.md) |
 | T-619 | done | T-619 — Zero-Recurrence v5.0–v5.2 Barriers, Zone 2 Security & 76/76 Audit Remediation | [T-619-zero-recurrence-v5-barriers-and-remediation.md](T-619-zero-recurrence-v5-barriers-and-remediation.md) |
 | T-620 | done | T-620 — V5 CI Lane 2/3 Hardening, Installer Self-Parent Guard & Wave R3 Polish | [T-620-v5-ci-hardening-and-wave-r3-polish.md](T-620-v5-ci-hardening-and-wave-r3-polish.md) |
+| T-621 | done | T-621 — Run ds:generate Before control-center verify in v5-nightly (Lane 2) | [T-621-v5-nightly-ds-generate.md](T-621-v5-nightly-ds-generate.md) |
