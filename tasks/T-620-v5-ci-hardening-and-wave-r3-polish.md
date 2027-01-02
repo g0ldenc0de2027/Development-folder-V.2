@@ -21,6 +21,7 @@
 - `tasks/INDEX.md`
 - `tasks/T-620-v5-ci-hardening-and-wave-r3-polish.md`
 - `tests/desktop-installer-checks.ps1`
+- `tests/df-cli-regressions.ps1`
 - `tests/df-workflow-checks.ps1`
 
 ## TaskPacket
