@@ -164,6 +164,25 @@ function redactDashboardForModel(dashboard) {
   return nextSummaries ? { ...withoutToken, summaries: nextSummaries } : withoutToken;
 }
 
+const SAFE_APP_TOKEN_RE = /^[A-Za-z0-9._-]{16,256}$/;
+const EXISTING_APP_TOKEN_META_RE = /[ \t]*<meta\s+name=(["'])df-app-token\1[^>]*>\r?\n?/gi;
+const HEAD_OPEN_TAG_RE = /<head(?:\s[^>]*)?>/i;
+
+/**
+ * Injects `<meta name="df-app-token" content="..." />` right after `<head>`
+ * for MCP App `ui://` HTML resources so IDE panels can authenticate write/L3 actions
+ * without exposing `sessionToken` inside model tool responses.
+ */
+export function injectAppTokenMeta(html, sessionToken) {
+  if (typeof html !== 'string' || typeof sessionToken !== 'string') return html;
+  const token = sessionToken.trim();
+  if (!SAFE_APP_TOKEN_RE.test(token)) return html;
+  const stripped = html.replace(EXISTING_APP_TOKEN_META_RE, '');
+  const metaTag = `<meta name="df-app-token" content="${token}" />`;
+  if (!HEAD_OPEN_TAG_RE.test(stripped)) return stripped;
+  return stripped.replace(HEAD_OPEN_TAG_RE, (openTag) => `${openTag}\n  ${metaTag}`);
+}
+
 export function createControlCenterMcpServer(ctx, options = {}) {
   const STATUS_CACHE_TTL_MS = 10_000;
   const transportAudience = options?.callerAudience === 'app' ? 'app' : 'model';
@@ -288,12 +307,13 @@ export function createControlCenterMcpServer(ctx, options = {}) {
       htmlPath = resolveScopedPath(ctx.roots.pluginRoot, relToPlugin);
     }
     const html = await fs.readFile(htmlPath, 'utf8');
+    const renderedHtml = injectAppTokenMeta(html, ctx?.sessionToken);
     return {
       contents: [
         {
           uri,
           mimeType: 'text/html;profile=mcp-app',
-          text: html,
+          text: renderedHtml,
           _meta: {
             ui: {
               prefersBorder: false,
