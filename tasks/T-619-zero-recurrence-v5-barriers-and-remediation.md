@@ -117,6 +117,7 @@
 - `tasks/T-619-zero-recurrence-v5-barriers-and-remediation.md`
 - `tests/df-backup-regressions.ps1`
 - `tests/df-workflow-checks.ps1`
+- `tests/quality-gate-regressions.ps1`
 
 ## TaskPacket
 
