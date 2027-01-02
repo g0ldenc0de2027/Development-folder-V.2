@@ -64,6 +64,8 @@ jobs:
         shell: pwsh
         run: |
           Remove-Item Env:npm_config_python -ErrorAction SilentlyContinue
+          npm --prefix control-center run ds:generate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm --prefix control-center run verify
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm --prefix orchestrator test
