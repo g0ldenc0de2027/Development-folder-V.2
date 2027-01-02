@@ -219,7 +219,7 @@ function Test-GitIdentityEnvironmentBlockError {
 
 function Invoke-CleanGit {
     param(
-        [string]$RepositoryRoot,
+        [Alias('WorkingDirectory')][string]$RepositoryRoot,
         [Parameter(Mandatory)][string[]]$Arguments,
         [string]$IndexFile,
         [switch]$AllowLocks,

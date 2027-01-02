@@ -453,6 +453,25 @@ export function bindAppChangeListeners({
   });
 }
 
+export function createUiDebounce(fn, delayMs = 120) {
+  let timer = null;
+  const ms = Math.max(0, Number(delayMs) || 0);
+  const debounced = (...args) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      fn(...args);
+    }, ms);
+  };
+  debounced.cancel = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  return debounced;
+}
+
 export function bindAppInputListeners({ state, render, callTodo, renderNlpPreviewHtml, taskContext }) {
   let todoSearchTimer = null;
   let todoSearchSeq = 0;
@@ -474,6 +493,9 @@ export function bindAppInputListeners({ state, render, callTodo, renderNlpPrevie
       }
     }
   }
+  const debouncedFilterRender = createUiDebounce((targetId) => {
+    renderWithCaretPreserved(() => {}, targetId);
+  }, 120);
 
   // Preserve the draft and its opening version when a dashboard refresh
   // rebuilds the modal.
@@ -490,20 +512,20 @@ export function bindAppInputListeners({ state, render, callTodo, renderNlpPrevie
       return;
     }
     if (id === 'log-search-input') {
-      renderWithCaretPreserved(() => { state.logSearch = ev.target.value; }, id);
+      state.logSearch = ev.target.value; debouncedFilterRender(id);
     } else if (id === 'fleet-search-input') {
-      renderWithCaretPreserved(() => { state.fleetSearch = ev.target.value; }, id);
+      state.fleetSearch = ev.target.value; debouncedFilterRender(id);
     } else if (id === 'models-search-input') {
-      renderWithCaretPreserved(() => { state.modelsSearch = ev.target.value; }, id);
+      state.modelsSearch = ev.target.value; debouncedFilterRender(id);
     } else if (id === 'ds-token-filter') {
-      renderWithCaretPreserved(() => { state.dsTokenFilter = ev.target.value; }, id);
+      state.dsTokenFilter = ev.target.value; debouncedFilterRender(id);
     } else if (id === 'analytics-task-search') {
-      renderWithCaretPreserved(() => { state.analyticsTaskSearch = ev.target.value; }, id);
+      state.analyticsTaskSearch = ev.target.value; debouncedFilterRender(id);
     } else if (['cal-s', 'cal-m', 'cal-l', 'cal-xl', 'cal-rate'].includes(id)) {
       const kMap = { 'cal-s': 'S', 'cal-m': 'M', 'cal-l': 'L', 'cal-xl': 'XL', 'cal-rate': 'rateRub' };
       renderWithCaretPreserved(() => { state.calibrator[kMap[id]] = Math.max(0, Number(ev.target.value) || 0); }, id);
-    } else if (id === 'v2-task-search') { renderWithCaretPreserved(() => { state.v2TaskSearch = ev.target.value; }, id); }
-    else if (id === 'sr-search') { renderWithCaretPreserved(() => { state.srSearch = ev.target.value; }, id); }
+    } else if (id === 'v2-task-search') { state.v2TaskSearch = ev.target.value; debouncedFilterRender(id); }
+    else if (id === 'sr-search') { state.srSearch = ev.target.value; debouncedFilterRender(id); }
     else if (id === 'sr-editor') {
       state.srMessage = ''; state.srDrafts.set(ev.target.dataset.entry, ev.target.value);
       const status = document.getElementById('sr-status'); if (status) status.textContent = 'Есть несохранённые изменения';

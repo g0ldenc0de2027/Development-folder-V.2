@@ -43,6 +43,8 @@ jobs:
           Remove-Item Env:npm_config_python -ErrorAction SilentlyContinue
           npm --prefix control-center ci --ignore-scripts --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix control-center run ds:generate && npm --prefix control-center run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run V5-1 barriers and Windows release drills
         shell: pwsh
@@ -54,7 +56,7 @@ jobs:
           node scripts/verify.mjs --suite=all --base HEAD~1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          pwsh -NoLogo -NoProfile -File ./scripts/quality-gate.ps1 -SkipRegressionSuites
+          pwsh -NoLogo -NoProfile -File ./scripts/quality-gate.ps1 -SkipRegressionSuites -DelegatedToCiShards
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           node scripts/verify-desktop-ui-live-canary.mjs --repo-root . --debt-register config/remediation-debt-register.json

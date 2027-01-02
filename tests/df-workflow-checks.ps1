@@ -458,6 +458,13 @@ try {
     Assert-WorkflowThat ($v52dInst -match 'PLUGIN_INPLACE_SYNC_ROLLED_BACK') 'V5-2D A3-010: installer -Force fallback rolls back'
     Assert-WorkflowThat ($v52dInst -match 'PLUGIN_LOCK_SCAN_FAILED') 'V5-2D A3-028: installer surfaces WMI lock scan errors'
     Assert-WorkflowThat ($v52dInst -match "pluginFileItems = @\(Get-ChildItem -LiteralPath \`$pluginDirFull -Recurse -File -Include '\*\.mjs', '\*\.json'") 'V5-2D A3-053b: symmetric plugin drift scan'
+
+    # T-620: Single canonical Invoke-CleanGit definition with -WorkingDirectory alias
+    $cleanGitDefs = @(Get-ChildItem -LiteralPath (Join-Path $v52dRepoRoot 'scripts') -Recurse -File -Include '*.ps1', '*.psm1' | Select-String -Pattern '^\s*function\s+Invoke-CleanGit\b')
+    Assert-WorkflowThat ($cleanGitDefs.Count -eq 1) "T-620: expected exactly 1 Invoke-CleanGit definition across scripts/, got $($cleanGitDefs.Count)"
+    Import-Module (Join-Path $v52dRepoRoot 'scripts/lib/DfCliHelpers.psm1') -Force
+    $cgAliasRes = Invoke-CleanGit -WorkingDirectory $v52dRepoRoot -Arguments @('--version')
+    Assert-WorkflowThat ($cgAliasRes.ExitCode -eq 0 -and $cgAliasRes.StdOut -match 'git version') 'T-620: Invoke-CleanGit -WorkingDirectory alias works through DfCliHelpers.psm1'
 } finally {
     Remove-GitFixtureTempDirectory $fixtureRoot
 }

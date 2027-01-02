@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 
 $script:utf8 = [Text.UTF8Encoding]::new($false, $true)
 $script:DfScriptsRoot = Split-Path -Parent $PSScriptRoot
+Import-Module (Join-Path $PSScriptRoot 'GitIdentity.psm1') -Force
 $utf8 = $script:utf8
 function Fail([string]$Code) {
     throw $Code
@@ -91,59 +92,6 @@ function Get-DfLongPathDiagnostics {
         windowsLongPathsEnabled = $osEnabled
         gitCoreLongpaths        = $gitEnabled
         remediation             = if ($ok) { $null } else { 'Enable HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled=1 and run: git config --global core.longpaths true' }
-    }
-}
-
-function Invoke-CleanGit {
-    param(
-        [Parameter(Mandatory)][string]$WorkingDirectory,
-        [Parameter(Mandatory)][string[]]$Arguments
-    )
-
-    $gitCmd = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($null -eq $gitCmd) { Fail 'DF_GIT_UNAVAILABLE' }
-
-    $psi = [Diagnostics.ProcessStartInfo]::new()
-    $psi.FileName = $gitCmd.Source
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.StandardOutputEncoding = $utf8
-    $psi.StandardErrorEncoding = $utf8
-
-    foreach ($name in @($psi.Environment.Keys)) {
-        if ($name.StartsWith('GIT_', [StringComparison]::OrdinalIgnoreCase)) {
-            $null = $psi.Environment.Remove($name)
-        }
-    }
-    $psi.Environment['GCM_INTERACTIVE'] = 'never'
-    $psi.Environment['LC_ALL'] = 'C'
-
-    foreach ($arg in (@('--no-pager', '--no-optional-locks', '-C', $WorkingDirectory) + $Arguments)) {
-        $psi.ArgumentList.Add($arg)
-    }
-
-    $process = [Diagnostics.Process]::Start($psi)
-    $cancel = [Threading.CancellationTokenSource]::new()
-    try {
-        $stdoutTask = $process.StandardOutput.ReadToEndAsync($cancel.Token)
-        $stderrTask = $process.StandardError.ReadToEndAsync($cancel.Token)
-        if (-not $process.WaitForExit(30000)) {
-            try { if (-not $process.HasExited) { $process.Kill($true) } } catch {}
-            Fail 'DF_GIT_TIMEOUT'
-        }
-        if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdoutTask, $stderrTask), 2000)) {
-            Fail 'DF_GIT_OUTPUT_TIMEOUT'
-        }
-        return [pscustomobject]@{
-            ExitCode = $process.ExitCode
-            StdOut   = $stdoutTask.GetAwaiter().GetResult()
-            StdErr   = $stderrTask.GetAwaiter().GetResult()
-        }
-    } finally {
-        $cancel.Cancel()
-        $cancel.Dispose()
-        $process.Dispose()
     }
 }
 

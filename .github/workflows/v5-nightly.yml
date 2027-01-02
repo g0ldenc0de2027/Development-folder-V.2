@@ -57,7 +57,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/df-defect-immunity.mjs --repo-root . --mode block
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/verify-targeted-mutation.mjs --repo-root . --mode block --debt-register config/remediation-debt-register.json
+          node scripts/verify-targeted-mutation.mjs --repo-root . --mode block --timeout-ms 30000 --debt-register config/remediation-debt-register.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run full control-center, orchestrator, and desktop verification

@@ -1,3 +1,4 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +26,17 @@ import { createRetainedEvidenceStore, paginateToolsCatalog } from '../core/mcp-e
 import { createControlCenterContext } from './engine-factory.mjs';
 
 export { createControlCenterContext };
+
+export function readModelOnlyTools(capabilitiesPath = path.join(PLUGIN_ROOT, 'capabilities.json')) {
+  try {
+    const raw = fsSync.readFileSync(capabilitiesPath, 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw);
+    const list = Array.isArray(parsed?.modelOnlyTools) ? parsed.modelOnlyTools : [];
+    return new Set(list.filter((n) => typeof n === 'string' && n.trim()).map((n) => n.trim()));
+  } catch {
+    return new Set();
+  }
+}
 
 export const UI_RESOURCE_URI = 'ui://df-control-center/app.html';
 export const TOKEN_WATCH_RESOURCE_URI = 'ui://df-control-center/token-watch.html';
@@ -400,6 +412,7 @@ export function createControlCenterMcpServer(ctx, options = {}) {
       },
     ];
 
+    const modelOnlySet = readModelOnlyTools();
     const moduleTools = ctx.registry.listTools().map((t) => ({
       name: t.name,
       title: t.title,
@@ -410,6 +423,7 @@ export function createControlCenterMcpServer(ctx, options = {}) {
         ui: {
           visibility: t.visibility || ['app'],
         },
+        ...(modelOnlySet.has(t.name) ? { df: { modelOnly: true } } : {}),
       },
     }));
 
@@ -537,7 +551,7 @@ export function createControlCenterMcpServer(ctx, options = {}) {
         let text = result?.recoverable && result?.guidance
           ? `${name} [${result.code || 'GUIDANCE'}]: ${redactSecrets(result.guidance)}`
           : `${name}: ${failed ? 'failed' : 'ok'}`;
-        if (!failed && process.env.DF_MCP_RETAIN_EVIDENCE === '1') {
+        if (!failed && process.env.DF_MCP_RETAIN_EVIDENCE !== '0') {
           const serialized = JSON.stringify(result ?? null);
           const retained = evidenceStore.maybeRetain(serialized, { toolName: name, nowMs: Date.now() });
           if (retained.retained) {
