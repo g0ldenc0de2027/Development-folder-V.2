@@ -759,8 +759,10 @@ try {
     $idxLockProcs = $installerRaw.IndexOf('Get-PluginLockingProcesses -TargetDir $pluginDirFull', [StringComparison]::Ordinal)
     Assert-That (
         $idxOwnerCheck -gt 0 -and $idxLockProcs -gt $idxOwnerCheck -and
-        $installerRaw.Contains("mcp-server\.mjs") -and $installerRaw.Contains("node\.exe")
-    ) 'I05: installer validates ownership before lock-process scan and restricts StopRunningServer matching to node.exe + bounded mcp-server path'
+        $installerRaw.Contains("^(?:node|pwsh|powershell|cmd)$") -and
+        $installerRaw.Contains('Get-CimInstance Win32_Process -ErrorAction Stop') -and
+        $installerRaw.Contains('PLUGIN_LOCK_SCAN_FAILED')
+    ) 'I05: installer validates ownership before lock-process scan, fails closed on WMI errors, and restricts StopRunningServer matching to plugin hosts'
 
     Assert-That (
         $installerRaw.Contains("-split '[\\/]+'") -and

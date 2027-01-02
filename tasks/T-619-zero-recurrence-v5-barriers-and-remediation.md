@@ -115,7 +115,10 @@
 - `scripts/verify.mjs`
 - `tasks/INDEX.md`
 - `tasks/T-619-zero-recurrence-v5-barriers-and-remediation.md`
+- `tests/desktop-installer-checks.ps1`
 - `tests/df-backup-regressions.ps1`
+- `tests/df-docs-and-gc-regressions.ps1`
+- `tests/df-mcp-regressions.ps1`
 - `tests/df-workflow-checks.ps1`
 - `tests/quality-gate-regressions.ps1`
 

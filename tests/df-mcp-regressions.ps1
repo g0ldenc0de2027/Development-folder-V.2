@@ -640,10 +640,21 @@ try {
         $fProc.Dispose()
     }
 
-    # 4. Agents sync into isolated directory
-    $syncTarget = Join-Path $fixtureRoot 'synced-adapters'
-    $syncOut = Invoke-DfAgentsSync -ProjectRoot $repoRoot -OutDir $syncTarget
+    # 4. Agents sync into isolated project directory (and reject OutDir outside ProjectRoot)
+    $syncProjRoot = Join-Path $fixtureRoot 'agents-sync-proj'
+    [void][IO.Directory]::CreateDirectory((Join-Path $syncProjRoot 'rules'))
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'AGENTS.md') -Destination (Join-Path $syncProjRoot 'AGENTS.md') -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'rules/policy-lock.json') -Destination (Join-Path $syncProjRoot 'rules/policy-lock.json') -Force
+    $syncTarget = Join-Path $syncProjRoot 'synced-adapters'
+    $syncOut = Invoke-DfAgentsSync -ProjectRoot $syncProjRoot -OutDir $syncTarget
     Assert-That ($syncOut.status -ceq 'synced' -and $syncOut.files.Count -eq 4) 'df agents sync creates 4 adapter files'
+    $outsideBlocked = $false
+    try {
+        $null = Invoke-DfAgentsSync -ProjectRoot $syncProjRoot -OutDir (Join-Path $fixtureRoot 'outside-adapters')
+    } catch {
+        $outsideBlocked = $_.Exception.Message.Contains('AGENTS_SYNC_OUTDIR_OUTSIDE_ROOT')
+    }
+    Assert-That $outsideBlocked 'df agents sync rejects OutDir outside ProjectRoot'
     foreach ($rf in @('CLAUDE.md', 'GEMINI.md', '.github/copilot-instructions.md', '.cursor/rules/00-core.mdc')) {
         $fp = Join-Path $syncTarget $rf
         $rawBytes = [IO.File]::ReadAllBytes($fp)
@@ -678,8 +689,8 @@ try {
     Assert-That ($cronCrCall.result.isError -and ($cronCrCall.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_CRON_ACCESS_FORBIDDEN') 'MCP handover_cleanroom_verify blocks cron role'
 
     # T-232: Invoke-DfAgentsSync -IncludeHeadless generates AGENTS-HEADLESS.md as UTF-8 no-BOM LF
-    $headlessTarget = Join-Path $fixtureRoot 'synced-headless'
-    $headlessOut = Invoke-DfAgentsSync -ProjectRoot $repoRoot -OutDir $headlessTarget -IncludeHeadless
+    $headlessTarget = Join-Path $syncProjRoot 'synced-headless'
+    $headlessOut = Invoke-DfAgentsSync -ProjectRoot $syncProjRoot -OutDir $headlessTarget -IncludeHeadless
     $headlessPath = Join-Path $headlessTarget 'AGENTS-HEADLESS.md'
     $headlessBytes = [IO.File]::ReadAllBytes($headlessPath)
     $headlessBom = $headlessBytes.Length -ge 3 -and $headlessBytes[0] -eq 0xEF -and $headlessBytes[1] -eq 0xBB -and $headlessBytes[2] -eq 0xBF
@@ -716,8 +727,9 @@ try {
         -not $pinDrift.passed -and
         $pinDrift.status -ceq 'RUG_PULL_DETECTED' -and
         ($pinDrift.driftedTools -ccontains 'project_brief') -and
-        $driftCall.result.isError -and
-        (($driftCall.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_TOOL_CATALOG_DRIFT')
+        $null -ne $driftCall.error -and
+        $driftCall.error.code -eq -32001 -and
+        $driftCall.error.message -match '^CATALOG_PIN_MISMATCH:'
     ) 'Get-McpToolCatalogPin and Test-McpToolCatalogPin detect rug-pull tool definition drift fail-closed'
 
     $capMapObj = [IO.File]::ReadAllText((Join-Path $repoRoot 'config/capability-map.json'), $utf8) | ConvertFrom-Json
@@ -729,7 +741,7 @@ try {
     $badShaReq = '{"jsonrpc":"2.0","id":705,"method":"tools/call","params":{"name":"project_brief","arguments":{}}}'
     $badShaOut = ($badShaReq | & (Get-Process -Id $PID).Path -NoLogo -NoProfile -NonInteractive -File $dfMcpPath -ProjectRoot $repoRoot -ExpectedCatalogSha256 ('0' * 64) 2>$null | Out-String).Trim()
     $badShaResp = $badShaOut | ConvertFrom-Json
-    Assert-That ($badShaResp.result.isError -and (($badShaResp.result.content[0].text | ConvertFrom-Json).error -ceq 'MCP_TOOL_CATALOG_DRIFT')) 'df-mcp.ps1 enforces -ExpectedCatalogSha256 fail-closed'
+    Assert-That ($null -ne $badShaResp.error -and $badShaResp.error.code -eq -32001 -and $badShaResp.error.message -match '^CATALOG_PIN_MISMATCH:') 'df-mcp.ps1 enforces -ExpectedCatalogSha256 fail-closed'
 
     # T-257 V319-RELEASE-01: lifecycle_status MCP forwards trustedApprovalKeysPath
     $lcMcpProj = Join-Path $fixtureRoot "mcp-lc-проект O'Brien"
