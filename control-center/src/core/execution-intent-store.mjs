@@ -134,13 +134,12 @@ function withEvidenceLock(lockPath, fn, { staleMs = 30_000, nowFn = Date.now } =
           try {
             const st = fs.lstatSync(lockPath);
             const raw = fs.readFileSync(lockPath, 'utf8').trim();
-            const [pidStr, tsStr] = raw.split(':');
+            const [pidStr] = raw.split(':');
             const ownerPid = Number(pidStr);
-            const tsMs = Number(tsStr);
             const isMalformedOrEmpty = !raw || !Number.isInteger(ownerPid) || ownerPid <= 0;
             const deadPid = Number.isInteger(ownerPid) && ownerPid > 0 && !isPidAlive(ownerPid);
-            const oldMalformed = isMalformedOrEmpty && (nowMs - st.mtimeMs >= staleMs);
-            // B1: NEVER steal a lock held by a live PID; only recover dead PIDs or stale empty/malformed locks
+            const oldMalformed = isMalformedOrEmpty && (Number.isFinite(nowMs - st.mtimeMs) && (nowMs - st.mtimeMs >= staleMs));
+            // Never reclaim a live PID's lock based solely on age; recover only dead PIDs or stale malformed locks.
             if (deadPid || oldMalformed) {
               const tombstone = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
               fs.renameSync(lockPath, tombstone);
@@ -150,11 +149,14 @@ function withEvidenceLock(lockPath, fn, { staleMs = 30_000, nowFn = Date.now } =
                 const tPid = Number(tPidStr);
                 const tMalformed = !tRaw || !Number.isInteger(tPid) || tPid <= 0;
                 const tDead = Number.isInteger(tPid) && tPid > 0 && !isPidAlive(tPid);
-                if (!tDead && !tMalformed) {
-                  // A live writer raced between lstat/read and rename; restore it if slot is empty.
-                  if (!fs.existsSync(lockPath)) {
-                    fs.renameSync(tombstone, lockPath);
-                  }
+                const tSt = fs.lstatSync(tombstone);
+                const tMalformedExpired = tMalformed && (Number.isFinite(nowMs - tSt.mtimeMs) && (nowMs - tSt.mtimeMs >= staleMs));
+                if (!tDead && !tMalformedExpired) {
+                  // A3-017: Atomic non-clobbering restore via hardlink (never overwrites a new lock owner).
+                  try {
+                    fs.linkSync(tombstone, lockPath);
+                  } catch { /* slot already claimed by newer live writer */ }
+                  fs.unlinkSync(tombstone);
                 } else {
                   fs.unlinkSync(tombstone);
                   continue;
@@ -431,7 +433,14 @@ export function openExecutionIntentStore({ dbPath, evidenceLogPath, manifestPath
         err.code = 'EVIDENCE_MANIFEST_MISMATCH';
         throw err;
       } else if (manExists) {
-        const curMan = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        let curMan;
+        try {
+          curMan = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        } catch (parseErr) {
+          const err = new Error(`EVIDENCE_MANIFEST_CORRUPT: ${parseErr?.message || ''}`);
+          err.code = 'EVIDENCE_MANIFEST_CORRUPT';
+          throw err;
+        }
         const exactMatch = curMan?.lineCount === existingLines.length
           && curMan?.byteLength === existingRaw.byteLength
           && curMan?.headSha256 === computeEvidenceHashChain(existingLines);
@@ -487,50 +496,13 @@ export function openExecutionIntentStore({ dbPath, evidenceLogPath, manifestPath
     }, { staleMs: lockStaleMs, nowFn });
   }
 
-  function appendEvidenceLogSafe(entry, { dbEntriesForCheck = null } = {}) {
-    return withEvidenceLock(lockPath, () => {
-      assertSafeEvidenceFile(evidenceLogPath, { allowMissing: true });
-      assertSafeEvidenceFile(manifestPath, { allowMissing: true });
-
-      const priorEntries = dbEntriesForCheck !== null ? dbEntriesForCheck : listDbEvidence();
-      const preCheck = verifyEvidencePair(evidenceLogPath, manifestPath, priorEntries);
-      if (!preCheck.ok) {
-        const err = new Error(`EVIDENCE_PRECHECK_FAILED: ${preCheck.code}`);
-        err.code = preCheck.code;
-        throw err;
-      }
-
-      fs.mkdirSync(path.dirname(evidenceLogPath), { recursive: true });
-      fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
-
-      const serialized = JSON.stringify(entry);
-      const lineBuf = Buffer.from(`${serialized}\n`, 'utf8');
-      const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | O_NOFOLLOW_FLAG;
-      const fd = fs.openSync(evidenceLogPath, flags, 0o600);
-      try {
-        const lst = fs.fstatSync(fd);
-        if (Number(lst.nlink) > 1) {
-          const err = new Error(`HARDLINK_EVIDENCE_BLOCKED: ${evidenceLogPath}`);
-          err.code = 'HARDLINK_EVIDENCE_BLOCKED';
-          throw err;
-        }
-        writeFullSync(fd, lineBuf);
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-
-      const nextHead = sha256Hex(`${preCheck.headSha256 || 'GENESIS'}\n${serialized}`);
-      const manifest = {
-        schemaVersion: 1,
-        lineCount: (preCheck.lineCount || 0) + 1,
-        byteLength: (preCheck.byteLength || 0) + lineBuf.byteLength,
-        headSha256: nextHead,
-        updatedAtUtc: String(entry.atUtc || ''),
-      };
-      writeAndFsyncFileAtomic(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-      return manifest;
-    }, { staleMs: lockStaleMs, nowFn });
+  function appendEvidenceLogSafe() {
+    assertSafeEvidenceFile(evidenceLogPath, { allowMissing: true });
+    assertSafeEvidenceFile(manifestPath, { allowMissing: true });
+    // A3-009: Out-of-band direct JSONL append would desync evidence log/manifest from authoritative SQLite rows.
+    const err = new Error('ERR_EVIDENCE_DB_REQUIRED: Use admitExecutionIntent/syncEvidenceLogFromDb instead of direct JSONL append.');
+    err.code = 'ERR_EVIDENCE_DB_REQUIRED';
+    throw err;
   }
 
   function admitExecutionIntent({

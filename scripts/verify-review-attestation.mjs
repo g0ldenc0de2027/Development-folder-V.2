@@ -13,7 +13,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validateSchemaLite } from './lib/json-schema-lite.mjs';
+import { validateContract } from './lib/contract-validator.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCHEMA_PATH = path.resolve(HERE, '../contracts/review-attestation.v1.schema.json');
@@ -82,8 +82,7 @@ export function validateReviewAttestation(payload, {
   maxWaiverDays = DEFAULT_MAX_WAIVER_DAYS,
   nowMs = Date.now(),
 } = {}) {
-  const schema = loadSchema();
-  const base = validateSchemaLite(schema, payload);
+  const base = validateContract('review-attestation.v1', payload);
   const errors = [...base.errors];
 
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {

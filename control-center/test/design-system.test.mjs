@@ -1161,7 +1161,7 @@ test('T-455: Linter subtab exposes --fix autofix action (read-only codemods) and
 
     // Verified read-only in MCP server (no write token or confirmation required)
     const mcpCtx = createControlCenterContext(roots);
-    const mcpServer = createControlCenterMcpServer(mcpCtx);
+    const mcpServer = createControlCenterMcpServer(mcpCtx, { callerAudience: 'app' });
     const callHandler = mcpServer._requestHandlers.get('tools/call');
     assert.ok(callHandler);
     const roRes = await callHandler({

@@ -6,6 +6,7 @@ import https from 'node:https';
 import net from 'node:net';
 import { ArbiterError } from '../ledger/db.mjs';
 import { validateControlPlanePipePolicy } from '../runtime/malfex-guard.mjs';
+import { resolveTrustedPwshExe } from '../runtime/appcontainer-sandbox.mjs';
 
 // AP-004 / DF-SEC-01: always redact full multiline AND JSON-escaped PEM private keys, never header-only.
 const SECRET_PATTERNS = [
@@ -31,7 +32,8 @@ function shannonEntropy(str) {
 }
 
 const VALID_DATA_CLASSES = Object.freeze(['PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'NDA', 'SECRET_LOCAL_ONLY']);
-const SENSITIVE_ENV_KEY_RE = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIAL|AUTH|PAT|DSN|URI|BEARER|HEADER|SALT|COOKIE|SESSION|PRIVATE|CERT|CONNSTR|CONNECTION_STRING)$|(?:^|_)(?:DATABASE_URL|REDIS_URL|MONGO(?:DB)?_URL|POSTGRES(?:QL)?_URL|MYSQL_URL|AMQP_URL|CONN(?:_|$))/i;
+// Z2-004: Match sensitive tokens anywhere with word/underscore boundaries AND common glued suffixes (APIKEY, GITHUBTOKEN, DBPASSWORD).
+const SENSITIVE_ENV_KEY_RE = /(?:^|_)(?:KEY|API_KEY|ACCESS_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PASS|PWD|CREDENTIAL|CREDENTIALS|AUTH|AUTH_CONFIG|PAT|DSN|URI|BEARER|HEADER|SALT|COOKIE|SESSION|PRIVATE|CERT|CONNSTR|CONNECTION_STRING|DATABASE_URL|REDIS_URL|MONGO(?:DB)?_URL|POSTGRES(?:QL)?_URL|MYSQL_URL|AMQP_URL|CONN|NODE_OPTIONS)(?:_|$)|(?:APIKEY|ACCESSKEY|PRIVATEKEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|CREDENTIALS|AUTHCONFIG|CONNSTR)$/i;
 
 /**
  * Checks if an IPv4 or IPv6 address falls inside private/loopback/link-local SSRF ranges.
@@ -209,13 +211,19 @@ export class CredentialBroker {
    */
   scanOutboundDlp(payloadText = '', { allowLeasePlaceholder = true } = {}) {
     const text = String(payloadText || '');
-    let decodedText = text;
-    try {
-      decodedText = decodeURIComponent(text);
-    } catch {
-      decodedText = text;
+    const surfaces = [text];
+    let cur = text;
+    for (let pass = 0; pass < 4; pass += 1) {
+      let next = cur;
+      try {
+        next = decodeURIComponent(cur);
+      } catch {
+        break;
+      }
+      if (next === cur) break;
+      surfaces.push(next);
+      cur = next;
     }
-    const surfaces = decodedText === text ? [text] : [text, decodedText];
     for (const [envName, meta] of this.secrets.entries()) {
       if (!meta.value) continue;
       const b64 = meta.value.length >= 6 ? Buffer.from(meta.value, 'utf8').toString('base64') : '';
@@ -233,10 +241,10 @@ export class CredentialBroker {
         }
       }
     }
-    // Check long opaque high-entropy tokens across all decoded surfaces
+    // Check long opaque high-entropy tokens (including standard base64 + and /) across all decoded surfaces
     for (const s of surfaces) {
       const cleaned = allowLeasePlaceholder ? s.replace(/__DF_LEASE_[a-f0-9]+__/g, '') : s;
-      const tokens = cleaned.match(/[A-Za-z0-9_=-]{36,}/g) || [];
+      const tokens = cleaned.match(/[A-Za-z0-9+/=_-]{36,}/g) || [];
       for (const tok of tokens) {
         if (shannonEntropy(tok) >= 4.2) {
           throw new ArbiterError('ERR_DLP_HIGH_ENTROPY_BLOCKED', 403, 'Blocked suspicious high-entropy outbound payload.');
@@ -359,11 +367,23 @@ export class CredentialBroker {
   /**
    * Optional localhost HTTP proxy wrapper for end-to-end tests returning HTTP 403 on blocked DLP/SSRF/ZDR.
    */
-  async startEgressProxy({ forwardUpstream = false, upstreamFetch = null, timeoutMs = 15000, requireProxyAuth = true, listenFn = null } = {}) {
+  async startEgressProxy({
+    forwardUpstream = false,
+    upstreamFetch = null,
+    timeoutMs = 15000,
+    requireProxyAuth = true,
+    listenFn = null,
+    defaultDataClass = 'INTERNAL',
+    bindDataClass = null,
+    bindChannel = 'API',
+  } = {}) {
     if (this._stopPromise) await this._stopPromise.catch(() => {});
     if (this.server && this.listenPort) return this.listenPort;
     if (this._startPromise) return this._startPromise;
 
+    if (upstreamFetch === globalThis.fetch) {
+      throw new ArbiterError('ERR_UNPINNED_UPSTREAM_FETCH', 400, 'Standard globalThis.fetch ignores pinnedIps; omit upstreamFetch to use socket-pinned transport.');
+    }
     const effectiveTimeoutMs = Math.max(1, Number(timeoutMs) || 15000);
     const hopByHop = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'authorization']);
     const maxBytes = 5 * 1024 * 1024;
@@ -400,14 +420,44 @@ export class CredentialBroker {
         const targetUrl = String(req.headers['x-df-target-url'] || '');
         const deadlineAt = Date.now() + effectiveTimeoutMs;
         try {
+          // Z2-005: Never trust client x-df-channel or downgrade x-df-data-class below server policy.
+          const serverChannel = String(bindChannel || 'API').toUpperCase();
+          const clientChannel = req.headers['x-df-channel'] ? String(req.headers['x-df-channel']).toUpperCase() : '';
+          if (clientChannel && clientChannel !== serverChannel) {
+            throw new ArbiterError('ERR_CLIENT_CHANNEL_OVERRIDE_FORBIDDEN', 403, `Client cannot override server-bound channel "${serverChannel}" with "${clientChannel}".`);
+          }
+          const normalizedBindClass = bindDataClass === undefined || bindDataClass === null || bindDataClass === ''
+            ? ''
+            : String(bindDataClass).trim().toUpperCase();
+          if (normalizedBindClass && !VALID_DATA_CLASSES.includes(normalizedBindClass)) {
+            throw new ArbiterError('ERR_INVALID_DATA_CLASS', 400, `Invalid server bindDataClass "${bindDataClass}".`);
+          }
+          const normalizedDefaultClass = defaultDataClass === undefined || defaultDataClass === null || defaultDataClass === ''
+            ? ''
+            : String(defaultDataClass).trim().toUpperCase();
+          if (normalizedDefaultClass && !VALID_DATA_CLASSES.includes(normalizedDefaultClass)) {
+            throw new ArbiterError('ERR_INVALID_DATA_CLASS', 400, `Invalid server defaultDataClass "${defaultDataClass}".`);
+          }
+          const serverFloorClass = normalizedBindClass || normalizedDefaultClass || 'INTERNAL';
+          const clientClassRaw = req.headers['x-df-data-class'] ? String(req.headers['x-df-data-class']).trim().toUpperCase() : '';
+          let effectiveDataClass = serverFloorClass;
+          if (clientClassRaw) {
+            const serverRank = VALID_DATA_CLASSES.indexOf(serverFloorClass);
+            const clientRank = VALID_DATA_CLASSES.indexOf(clientClassRaw);
+            if (clientRank < 0) {
+              effectiveDataClass = 'SECRET_LOCAL_ONLY';
+            } else if (clientRank > serverRank) {
+              effectiveDataClass = clientClassRaw;
+            }
+          }
           const prepared = await this.evaluateAndPrepareEgress({
             targetUrl,
             headers: req.headers,
             body: rawBody,
             leaseHeader: String(req.headers['x-df-lease'] || ''),
             runId: req.headers['x-df-run-id'] ? String(req.headers['x-df-run-id']) : null,
-            dataClass: String(req.headers['x-df-data-class'] || 'INTERNAL'),
-            channel: String(req.headers['x-df-channel'] || 'API'),
+            dataClass: effectiveDataClass,
+            channel: serverChannel,
             consumerOauthProxy: req.headers['x-df-oauth-proxy'] === '1',
           });
           if (!forwardUpstream) {
@@ -763,7 +813,7 @@ function defaultWin32DpapiProtect(plaintextUtf8) {
     '$prot = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)',
     '[Console]::Out.Write([Convert]::ToBase64String($prot))',
   ].join('; ');
-  return execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], {
+  return execFileSync(resolveTrustedPwshExe(), ['-NoProfile', '-NonInteractive', '-Command', script], {
     input: b64In,
     encoding: 'utf8',
     windowsHide: true,
@@ -780,7 +830,7 @@ function defaultWin32DpapiUnprotect(cipherB64) {
     '$plain = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)',
     '[Console]::Out.Write([Convert]::ToBase64String($plain))',
   ].join('; ');
-  const outB64 = execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], {
+  const outB64 = execFileSync(resolveTrustedPwshExe(), ['-NoProfile', '-NonInteractive', '-Command', script], {
     input: cipherB64,
     encoding: 'utf8',
     windowsHide: true,
@@ -815,13 +865,14 @@ export function sealSecretEnvelope(secretValue, {
     if (keyByteLen < 16) {
       throw new ArbiterError('ERR_DPAPI_KEY_TOO_WEAK', 400, 'envelopeKey must be at least 16 bytes.');
     }
-    scheme = 'aes256gcm:v1';
-    const keyBuf = crypto.createHash('sha256').update(envelopeKey).digest();
+    scheme = 'aes256gcm:v2';
+    const salt = crypto.randomBytes(16);
+    const keyBuf = crypto.scryptSync(envelopeKey, salt, 32);
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv('aes-256-gcm', keyBuf, iv);
     const ct = Buffer.concat([cipher.update(raw, 'utf8'), cipher.final()]);
     const tag = cipher.getAuthTag();
-    sealedB64 = Buffer.concat([iv, tag, ct]).toString('base64');
+    sealedB64 = Buffer.concat([salt, iv, tag, ct]).toString('base64');
   } else if (useNativeDpapi) {
     sealedB64 = defaultWin32DpapiProtect(raw);
     if (!sealedB64) throw new ArbiterError('ERR_DPAPI_PROTECT_FAILED', 500, 'Windows DPAPI protect failed.');
@@ -860,6 +911,29 @@ export function unsealSecretEnvelope(envelopeInput, {
       return defaultWin32DpapiUnprotect(payload);
     }
     throw new ArbiterError('ERR_DPAPI_UNAVAILABLE', 400, 'Native DPAPI is only available on Windows.');
+  }
+  if (token.startsWith('aes256gcm:v2:')) {
+    if (!envelopeKey) {
+      throw new ArbiterError('ERR_DPAPI_KEY_REQUIRED', 400, 'envelopeKey is required to unseal aes256gcm:v2 envelope.');
+    }
+    const keyByteLen = Buffer.isBuffer(envelopeKey) || envelopeKey instanceof Uint8Array
+      ? envelopeKey.byteLength
+      : Buffer.byteLength(String(envelopeKey), 'utf8');
+    if (keyByteLen < 16) {
+      throw new ArbiterError('ERR_DPAPI_KEY_TOO_WEAK', 400, 'envelopeKey must be at least 16 bytes.');
+    }
+    const rawBuf = Buffer.from(token.slice('aes256gcm:v2:'.length), 'base64');
+    if (rawBuf.byteLength < 45) {
+      throw new ArbiterError('ERR_DPAPI_INVALID_ENVELOPE', 400, 'Truncated aes256gcm:v2 envelope.');
+    }
+    const salt = rawBuf.subarray(0, 16);
+    const iv = rawBuf.subarray(16, 28);
+    const tag = rawBuf.subarray(28, 44);
+    const ct = rawBuf.subarray(44);
+    const keyBuf = crypto.scryptSync(envelopeKey, salt, 32);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', keyBuf, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
   }
   if (token.startsWith('aes256gcm:v1:')) {
     if (!envelopeKey) {

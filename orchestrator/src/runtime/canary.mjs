@@ -84,21 +84,59 @@ export async function runOrchCanaryCommand({ repoRoot = '' } = {}) {
       repoRoot: gitRepoDir,
       nowUtc,
     });
+    const canaryTaskId = 'T-999001';
+    ledger.setProjectBudget({
+      projectId: 'canary-e2e',
+      specEpoch: 'v1',
+      approvedCapUsd: 10,
+      maxConcurrentRuns: 2,
+      nowUtc,
+    });
     ledger.enqueueTask({
-      taskId: 'T-CANARY-1',
+      taskId: canaryTaskId,
       projectId: 'canary-e2e',
       waveId: 'W-CANARY-1',
       title: 'Live ARBITER E2E canary',
       writeSet: ['canary-output.txt'],
       baseSha,
     });
-    const lease = ledger.leaseTask({
-      taskId: 'T-CANARY-1',
+    const canaryCard = ledger.getTask(canaryTaskId);
+    const canaryPermit = ledger.issuePermit({
+      permitId: 'prm-canary-999001',
+      operationKey: 'op-canary-999001',
+      projectId: 'canary-e2e',
+      taskId: canaryTaskId,
+      specEpoch: canaryCard.spec_epoch,
+      card: {
+        taskId: canaryTaskId,
+        projectId: 'canary-e2e',
+        specEpoch: canaryCard.spec_epoch,
+        baseSha,
+        writeSet: ['canary-output.txt'],
+      },
+      nowUtc,
+    });
+    const stdoutLogPath = path.join(logsDir, `${runId}.stdout.log`);
+    const stderrLogPath = path.join(logsDir, `${runId}.stderr.log`);
+    const dispatch = ledger.dispatchTaskWithPermit({
+      taskId: canaryTaskId,
+      permitId: canaryPermit.permit.permit_id,
+      operationKey: 'op-canary-999001',
+      assignmentId: 'asgn-canary-999001',
+      runId,
+      reservationId: 'res-canary-999001',
+      outboxId: 'out-canary-999001',
       providerId: 'canary',
       modelId: 'canary-local',
       channel: 'CLI',
+      estimatedCapUsd: 1.0,
+      stdoutLogPath,
+      stderrLogPath,
+      bootId: 'canary-boot-1',
       expectedVersion: 1,
+      nowUtc,
     });
+    const lease = { assignment: dispatch.assignment };
 
     // 3. Real transactional ExecutionIntent + atomic evidence verification (always from trusted installation, never --project-root)
     const intentStorePath = path.resolve(import.meta.dirname, '..', '..', '..', 'control-center', 'src', 'core', 'execution-intent-store.mjs');
@@ -112,7 +150,7 @@ export async function runOrchCanaryCommand({ repoRoot = '' } = {}) {
     const intentRes = intentStore.admitExecutionIntent({
       request: {
         idempotencyKey: 'idem-canary-1',
-        taskId: 'T-CANARY-1',
+        taskId: canaryTaskId,
         sessionName: 'canary-e2e',
         imageDigest,
         candidateDigest,
@@ -126,7 +164,7 @@ export async function runOrchCanaryCommand({ repoRoot = '' } = {}) {
       nowUtc: new Date(nowMs).toISOString(),
       approval: {
         approvalId: 'apr-canary-1',
-        taskId: 'T-CANARY-1',
+        taskId: canaryTaskId,
         candidateDigest,
         approvedAtUtc: windowStartUtc,
         expiresAtUtc: windowEndUtc,
@@ -163,18 +201,6 @@ export async function runOrchCanaryCommand({ repoRoot = '' } = {}) {
     }
 
     // 5. Real Win32 JobObject sandboxed execution (fallback check fails closed on Windows)
-    const stdoutLogPath = path.join(logsDir, `${runId}.stdout.log`);
-    const stderrLogPath = path.join(logsDir, `${runId}.stderr.log`);
-    ledger.beginPreSpawnRun({
-      runId,
-      taskId: 'T-CANARY-1',
-      assignmentId: lease.assignment.assignment_id,
-      fencingToken: lease.assignment.fencing_token,
-      stdoutLogPath,
-      stderrLogPath,
-      bootId: 'canary-boot-1',
-      nowUtc: new Date().toISOString(),
-    });
     ledger.markRunSpawned({
       runId,
       fencingToken: lease.assignment.fencing_token,
@@ -229,9 +255,9 @@ export async function runOrchCanaryCommand({ repoRoot = '' } = {}) {
       acceptedOutcome: true,
       nowUtc: new Date().toISOString(),
     });
-    const afterRunTask = ledger.getTask('T-CANARY-1');
+    const afterRunTask = ledger.getTask(canaryTaskId);
     ledger.transitionTask({
-      taskId: 'T-CANARY-1',
+      taskId: canaryTaskId,
       toState: 'IN_REVIEW',
       expectedVersion: afterRunTask.expected_version,
       eventId: 'canary-in-review-1',
@@ -241,7 +267,7 @@ export async function runOrchCanaryCommand({ repoRoot = '' } = {}) {
     });
     const diffDigest = crypto.createHash('sha256').update(`${baseSha}..${headSha}`, 'utf8').digest('hex');
     ledger.recordReview({
-      taskId: 'T-CANARY-1',
+      taskId: canaryTaskId,
       assignmentId: lease.assignment.assignment_id,
       reviewerProviderId: 'canary-reviewer',
       reviewerModelId: 'canary-review-local',

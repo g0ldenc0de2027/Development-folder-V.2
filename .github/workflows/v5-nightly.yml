@@ -1,0 +1,72 @@
+name: v5-nightly
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v5-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  nightly-gate-on-gate:
+    name: v5-nightly (Lane 2)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout main revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select project Node
+        shell: pwsh
+        run: ./scripts/github/select-ci-node.ps1 target
+
+      - name: Verify target Node and SQLite
+        shell: pwsh
+        run: node scripts/verify-ci-node.mjs target
+
+      - name: Install control-center devDependencies
+        shell: pwsh
+        run: |
+          Remove-Item Env:npm_config_python -ErrorAction SilentlyContinue
+          npm --prefix control-center ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run V5-1 unified barriers (Lane 2)
+        shell: pwsh
+        run: |
+          node scripts/verify.mjs --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify.mjs --suite=all --base HEAD~1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run oracle, immunity, and targeted mutation gates
+        shell: pwsh
+        run: |
+          node scripts/verify-test-oracles.mjs --repo-root . --mode block --baseline config/test-oracle-baseline.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/df-defect-immunity.mjs --repo-root . --mode block
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify-targeted-mutation.mjs --repo-root . --mode block --debt-register config/remediation-debt-register.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run full control-center, orchestrator, and desktop verification
+        shell: pwsh
+        run: |
+          Remove-Item Env:npm_config_python -ErrorAction SilentlyContinue
+          npm --prefix control-center run verify
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix orchestrator test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix desktop test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

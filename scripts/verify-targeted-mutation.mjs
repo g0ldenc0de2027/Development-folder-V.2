@@ -238,15 +238,16 @@ export async function runTargetedMutation({
     const mutants = selectBehavioralMutants(src, maxMutants);
     let killed = 0;
     let survived = 0;
-    let inconclusive = 0;
+    let killedByTimeout = 0;
+    let infraErrors = 0;
     const details = [];
     for (const m of mutants) {
       const r = await runMutantAsync(absTarget, m.code, absTests, { cwd, timeoutMs, testNamePattern: owner.testNamePattern });
       if (r.timedOut) {
-        inconclusive += 1;
-        details.push({ id: m.id, line: m.line, outcome: 'INCONCLUSIVE_TIMEOUT' });
+        killedByTimeout += 1;
+        details.push({ id: m.id, line: m.line, outcome: 'KILLED_BY_TIMEOUT' });
       } else if (r.spawnError || r.signal || !r.intercepted) {
-        inconclusive += 1;
+        infraErrors += 1;
         details.push({ id: m.id, line: m.line, outcome: 'INFRA_ERROR' });
       } else if (r.status !== 0) {
         killed += 1;
@@ -256,9 +257,13 @@ export async function runTargetedMutation({
         details.push({ id: m.id, line: m.line, outcome: 'SURVIVED' });
       }
     }
-    const evaluated = killed + survived + inconclusive;
-    const killRatePct = evaluated > 0 ? Math.round((killed / evaluated) * 1000) / 10 : 0;
-    const metThreshold = evaluated > 0 && killRatePct >= minKillRate;
+    const inconclusive = killedByTimeout + infraErrors;
+    const notRun = Math.max(0, mutants.length - (killed + survived + inconclusive));
+    const totalN = killed + survived + inconclusive + notRun;
+    const effectiveScorePct = totalN > 0 ? Math.round((killed / totalN) * 1000) / 10 : 0;
+    const completionPct = totalN > 0 ? Math.round(((killed + survived) / totalN) * 1000) / 10 : 0;
+    const killRatePct = effectiveScorePct;
+    const metThreshold = totalN > 0 && killedByTimeout === 0 && notRun === 0 && effectiveScorePct >= minKillRate;
     const debt = debtMap.get(owner.file) || null;
     const hasValidFloor = debt !== null
       && typeof debt.floorKillRatePct === 'number'
@@ -266,7 +271,7 @@ export async function runTargetedMutation({
       && debt.floorKillRatePct >= 0
       && debt.floorKillRatePct <= 100;
     const floorKillRatePct = hasValidFloor ? debt.floorKillRatePct : null;
-    const meetsFloor = hasValidFloor && evaluated > 0 && killRatePct >= floorKillRatePct;
+    const meetsFloor = hasValidFloor && totalN > 0 && effectiveScorePct >= floorKillRatePct;
     const waived = !metThreshold && meetsFloor;
     const floorInvalid = !metThreshold && debt !== null && !hasValidFloor;
     const floorRegressed = !metThreshold && hasValidFloor && !meetsFloor;
@@ -278,10 +283,15 @@ export async function runTargetedMutation({
       ...(floorInvalid ? { debtId: debt.id, impId: debt.impId, reason: 'INVALID_FLOOR_RATCHET' } : {}),
       ...(floorRegressed ? { debtId: debt.id, impId: debt.impId, floorKillRatePct, reason: 'BELOW_FLOOR_RATCHET' } : {}),
       killRatePct,
+      effectiveScorePct,
+      completionPct,
       minKillRate,
       killed,
       survived,
+      killedByTimeout,
+      infraErrors,
       inconclusive,
+      notRun,
       total: mutants.length,
       details,
     };
@@ -371,10 +381,19 @@ async function runSelfTest() {
       throw new Error(`TARGETED_MUTATION_SELFTEST_FAIL: testNamePattern should pass >=75%, got ${JSON.stringify(filteredRes)}`);
     }
 
+    if (
+      strongRes.targets[0].effectiveScorePct !== strongRes.targets[0].killRatePct
+      || strongRes.targets[0].completionPct !== 100
+      || strongRes.targets[0].killedByTimeout !== 0
+      || strongRes.targets[0].notRun !== 0
+    ) {
+      throw new Error(`TARGETED_MUTATION_SELFTEST_FAIL: missing v5-1 metrics in ${JSON.stringify(strongRes.targets[0])}`);
+    }
+
     if (fs.readFileSync(path.join(tmp, srcRel), 'utf8') !== src) {
       throw new Error('TARGETED_MUTATION_SELFTEST_FAIL: source mutated on disk');
     }
-    console.log(`TARGETED-MUTATION-SELFTEST=PASS weak=${weakRes.targets[0].killRatePct}% strong=${strongRes.targets[0].killRatePct}% filtered=${filteredRes.targets[0].killRatePct}% invalidFloor=BLOCKED inMemoryOnly=OK`);
+    console.log(`TARGETED-MUTATION-SELFTEST=PASS weak=${weakRes.targets[0].effectiveScorePct}% strong=${strongRes.targets[0].effectiveScorePct}% completion=${strongRes.targets[0].completionPct}% filtered=${filteredRes.targets[0].effectiveScorePct}% invalidFloor=BLOCKED inMemoryOnly=OK`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }

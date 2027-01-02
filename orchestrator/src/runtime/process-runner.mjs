@@ -125,6 +125,7 @@ export async function runSandboxedCommand({
   cwd = process.cwd(),
   stdinText = '',
   env = {},
+  allowedExtraEnvKeys = null,
   runId = '',
   credentialBroker = null,
   scrubEnv = true,
@@ -204,7 +205,7 @@ export async function runSandboxedCommand({
       const startedAtAppC = Date.now();
       const resolvedCaps = resolveAppContainerCapabilities({
         permissionLevel: perm.effectiveLevel,
-        requested: capabilities || { workspaceRead: true, workspaceWrite: perm.effectiveLevel !== 'P0' },
+        requested: capabilities || { workspaceRead: true, workspaceWrite: perm.effectiveLevel !== 'P0', processSpawn: true },
       });
       const appcRes = await runInWindowsAppContainer({
         command,
@@ -212,6 +213,7 @@ export async function runSandboxedCommand({
         cwd,
         workspaceDir: workspaceDir || cwd,
         env: scrubbedChildEnv,
+        allowedExtraEnvKeys,
         stdinText,
         capabilities: resolvedCaps.effective,
         permissionLevel: perm.effectiveLevel,
@@ -330,8 +332,22 @@ export async function runSandboxedCommand({
       await fs.mkdir(logDir, { recursive: true });
       stdoutPath = path.join(logDir, `${safeRunLabel}.stdout.log`);
       stderrPath = path.join(logDir, `${safeRunLabel}.stderr.log`);
-      stdoutStream = await openFileStream(stdoutPath);
-      stderrStream = await openFileStream(stderrPath);
+      try {
+        stdoutStream = await openFileStream(stdoutPath);
+        stderrStream = await openFileStream(stderrPath);
+      } catch (openErr) {
+        stdoutStream?.destroy();
+        stderrStream?.destroy();
+        stdoutStream = null;
+        stderrStream = null;
+        throw openErr;
+      }
+      const onStreamFatal = () => {
+        try { stdoutStream?.destroy(); } catch {}
+        try { stderrStream?.destroy(); } catch {}
+      };
+      stdoutStream.on('error', onStreamFatal);
+      stderrStream.on('error', onStreamFatal);
     }
 
     const capBytes = Math.max(1024, Number(maxBufferBytes) || DEFAULT_MAX_BUFFER_BYTES);

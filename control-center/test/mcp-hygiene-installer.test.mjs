@@ -323,7 +323,7 @@ test('T-558: MCP failures carry ok false and guidance stays recoverable', async 
   const server = createControlCenterMcpServer({ registry: {
     hasTool: () => true,
     invokeTool: async name => name === 'guide' ? { recoverable: true, guidance: 'Index first' } : { error: 'failed' },
-  } });
+  } }, { callerAudience: 'app' });
   const client = new Client({ name: 'test', version: '1' });
   const [left, right] = InMemoryTransport.createLinkedPair();
   try {

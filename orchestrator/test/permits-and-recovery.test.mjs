@@ -288,8 +288,8 @@ test('T-276 #3: Budget Invariant, UNKNOWN != 0, Incremental Spend, Spec-Epoch Pr
     );
 
     // Unknown billing books worst-case liability (never 0) and prevents exceeding approved_cap
-    ledger.recordIncrementalSpend({ reservationId: 'res-801', deltaUsd: 1.0, usageUnknown: false });
-    ledger.recordIncrementalSpend({ reservationId: 'res-801', usageUnknown: true, worstCaseEstimateUsd: 2.0 });
+    ledger.recordIncrementalSpend({ reservationId: 'res-801', spendEventId: 'sp-801-1', deltaUsd: 1.0, usageUnknown: false });
+    ledger.recordIncrementalSpend({ reservationId: 'res-801', spendEventId: 'sp-801-unk', usageUnknown: true, worstCaseEstimateUsd: 2.0 });
     const snapMid = ledger.getBudgetSnapshot({ projectId: 'V2', specEpoch: 'v1' });
     assert.equal(snapMid.settledUsd, 1.0);
     assert.equal(snapMid.unresolvedLiabilityUsd, 2.0);

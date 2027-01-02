@@ -312,9 +312,13 @@ export function runCli(argv = process.argv.slice(2)) {
         return { exitCode: data.ok ? 0 : 2, data };
       }
       case 'plan-wave': {
+        const queuedTasks = ledger.db
+          .prepare("SELECT task_id, write_set_json, lifecycle_state FROM tasks WHERE lifecycle_state IN ('QUEUED','BACKLOG','READY','TODO') ORDER BY created_at_utc ASC")
+          .all();
+        const statusWithTasks = { ...ledger.getStatus({ verifyChain: false }), tasks: queuedTasks };
         const data = runPlanWaveCommand({
           dbPath: ledger.dbPath,
-          ledgerStatus: ledger.getStatus({ verifyChain: false }),
+          ledgerStatus: statusWithTasks,
           flags,
         });
         return { exitCode: 0, data };

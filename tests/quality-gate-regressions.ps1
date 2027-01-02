@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 [CmdletBinding()]
 param([string]$TempRoot = [IO.Path]::GetTempPath())
 
@@ -701,7 +701,7 @@ function Assert-PinnedDownloadGate([string]$Text) {
             throw 'Quality gate must not replace protected command resolution through a provider assignment'
         }
     }
-    $expectedGateScriptSha256 = 'A6600D4B8867DF7F89F48005F9A57391BC75CEABC2D5DE8AB85AE78130AAE372'
+    $expectedGateScriptSha256 = '7E0C306015812A11319E3A58E5A4466423234D89908127BA32E2C63979F21D85'
     $normalizedGateScript = $Text -replace "`r`n", "`n"
     $actualGateScriptSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normalizedGateScript)))
     if ($actualGateScriptSha256 -cne $expectedGateScriptSha256) {
@@ -2032,10 +2032,12 @@ if (
     $qgWorkflowText -notmatch 'shard:\s*\[1,\s*2,\s*3,\s*4\]' -or
     -not $qgWorkflowText.Contains("'-SuitesOnly'") -or
     -not $qgWorkflowText.Contains("'-SuiteShardTotal', '4'") -or
+    $qgWorkflowText -notmatch '(?m)^  v5-fast-pr-barriers:\s*$' -or
     $qgWorkflowText -notmatch '(?m)^  quality-gate:\s*$' -or
-    $qgWorkflowText -notmatch 'needs:\s*\[quality-gate-core,\s*quality-gate-suites\]' -or
+    $qgWorkflowText -notmatch 'needs:\s*\[quality-gate-core,\s*quality-gate-suites,\s*v5-fast-pr-barriers\]' -or
     -not $qgWorkflowText.Contains('CORE_RESULT:') -or
     -not $qgWorkflowText.Contains('SUITES_RESULT:') -or
+    -not $qgWorkflowText.Contains('V5_FAST_RESULT:') -or
     -not $qgWorkflowText.Contains('PR_HEAD_SHA: $env:PR_HEAD_SHA')
 ) {
     throw 'T-562: quality-gate.yml sharding topology or aggregator contract is incomplete'

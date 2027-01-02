@@ -13,8 +13,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = process.env.DF_CONTROL_V2_ROOT
   ? path.resolve(process.env.DF_CONTROL_V2_ROOT)
   : path.resolve(HERE, '../..');
-const { validateSchemaLite } = await import(
-  pathToFileURL(path.join(REPO_ROOT, 'scripts', 'lib', 'json-schema-lite.mjs')).href
+const { validateContract } = await import(
+  pathToFileURL(path.join(REPO_ROOT, 'scripts', 'lib', 'contract-validator.mjs')).href
 );
 const CONTRACTS_DIR = path.join(REPO_ROOT, 'contracts');
 const ARCHETYPES = JSON.parse(fs.readFileSync(path.join(HERE, '../design-system/archetypes.json'), 'utf8')).archetypes;
@@ -140,7 +140,7 @@ test('T-524 class guard: control-center tests resolving repo root must honor DF_
   }
 });
 
-test('T-528: json-schema-lite matches AJV on post-task.v1.schema.json positive and invalid mutations', () => {
+test('T-528: standalone contract-validator matches AJV on post-task.v1.schema.json positive and invalid mutations', () => {
   const ajv = createAjv();
   const schema = JSON.parse(fs.readFileSync(path.join(CONTRACTS_DIR, 'post-task.v1.schema.json'), 'utf8'));
   const ajvValidate = ajv.compile(schema);
@@ -156,25 +156,27 @@ test('T-528: json-schema-lite matches AJV on post-task.v1.schema.json positive a
     lessons_proposed: [],
   };
   assert.equal(ajvValidate(valid), true);
-  assert.equal(validateSchemaLite(schema, valid).ok, true);
+  assert.equal(validateContract('post-task.v1', valid).ok, true);
 
   const mutations = [
     ['direct_kb_writes true', (o) => { o.direct_kb_writes = true; }],
     ['bad task_id', (o) => { o.task_id = 'BAD'; }],
+    ['bad task_id T-CANARY-1', (o) => { o.task_id = 'T-CANARY-1'; }],
     ['unknown root field', (o) => { o.extra = 1; }],
     ['bad status', (o) => { o.status = 'unknown'; }],
     ['exit_code > 255', (o) => { o.checks_run[0].exit_code = 999; }],
+    ['string exit_code (no coercion)', (o) => { o.checks_run[0].exit_code = '0'; }],
     ['lessons_proposed > 3', (o) => { o.lessons_proposed = Array.from({ length: 4 }, (_, i) => ({ trigger: `t-${i}`, guard: `g-${i}` })); }],
   ];
   for (const [label, mut] of mutations) {
     const sample = structuredClone(valid);
     mut(sample);
     assert.equal(ajvValidate(sample), false, `AJV should reject: ${label}`);
-    assert.equal(validateSchemaLite(schema, sample).ok, false, `json-schema-lite should reject: ${label}`);
+    assert.equal(validateContract('post-task.v1', sample).ok, false, `contract-validator should reject: ${label}`);
   }
 });
 
-test('T-529: json-schema-lite matches AJV on review-attestation.v1.schema.json positive and invalid mutations', () => {
+test('T-529: standalone contract-validator matches AJV on review-attestation.v1.schema.json positive and invalid mutations', () => {
   const ajv = createAjv();
   const schema = JSON.parse(fs.readFileSync(path.join(CONTRACTS_DIR, 'review-attestation.v1.schema.json'), 'utf8'));
   const ajvValidate = ajv.compile(schema);
@@ -196,7 +198,7 @@ test('T-529: json-schema-lite matches AJV on review-attestation.v1.schema.json p
     reviewed_at: '2026-12-24T12:00:00Z',
   };
   assert.equal(ajvValidate(valid), true);
-  assert.equal(validateSchemaLite(schema, valid).ok, true);
+  assert.equal(validateContract('review-attestation.v1', valid).ok, true);
 
   const mutations = [
     ['bad schema_id', (o) => { o.schema_id = 'wrong'; }],
@@ -210,6 +212,63 @@ test('T-529: json-schema-lite matches AJV on review-attestation.v1.schema.json p
     const sample = structuredClone(valid);
     mut(sample);
     assert.equal(ajvValidate(sample), false, `AJV should reject: ${label}`);
-    assert.equal(validateSchemaLite(schema, sample).ok, false, `json-schema-lite should reject: ${label}`);
+    assert.equal(validateContract('review-attestation.v1', sample).ok, false, `contract-validator should reject: ${label}`);
   }
+});
+
+test('V5-1 A3-014: standalone validators enforce uniqueItems, $ref, format, and match build-contract-validators --check', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const checkRes = spawnSync(
+    process.execPath,
+    [path.join(REPO_ROOT, 'scripts', 'build-contract-validators.mjs'), '--check'],
+    { encoding: 'utf8', timeout: 30000 },
+  );
+  assert.equal(checkRes.status, 0, `standalone validator drift: ${checkRes.stderr || checkRes.stdout}`);
+
+  // uniqueItems enforcement on design.uispec.v1
+  const dupUiSpec = {
+    schema_id: 'design.uispec.v1',
+    project_id: 'proj-alpha',
+    direction_lock_id: 'dna-lock-1',
+    archetype: 'industrial-precision',
+    rights_status: 'cleared',
+    locales: ['ru', 'en'],
+    declared_states: ['default', 'default', 'loading', 'empty'],
+    routes: [{ id: 'home', path: '/', nav_depth: 1, card_nesting_depth: 1, zones: [{ zone_id: 'main', primary_cta_count: 1, primary_cta_label: 'OK', components: ['btn'] }] }],
+  };
+  assert.equal(validateContract('design.uispec.v1', dupUiSpec).ok, false);
+
+  // $ref enforcement on release-passport.v1
+  const badPassport = {
+    schema_id: 'df.release_passport.v1',
+    productId: 'df',
+    version: '1.0.0',
+    commitSha: '1234567',
+    generatedAt: '2027-01-01T00:00:00Z',
+    gates: {
+      g7_tests: { status: 'bogus', evidenceRef: 'ref' },
+      g9_cleanroom: { status: 'pass', evidenceRef: 'ref' },
+      g10_release_signoff: { status: 'pass', evidenceRef: 'ref' },
+    },
+    windowsInstallerQa: { setupVerified: true, portableVerified: true, secondPcVerified: true },
+    sqliteResilience: { crashRecoveryVerified: true, diskFullRpoRtoVerified: true },
+    supplyChain: { sbomSha256: 'a'.repeat(64), osvClean: true, sarifClean: true, mcpCatalogPinSha256: 'b'.repeat(64) },
+    verdict: 'READY',
+    blockers: [],
+    warnings: [],
+    passportSha256: 'c'.repeat(64),
+  };
+  assert.equal(validateContract('df.release_passport.v1', badPassport).ok, false);
+
+  // date-time format enforcement on ai-roster.v1
+  assert.equal(validateContract('ai-roster.v1', {
+    schema_id: 'ai-roster.v1',
+    updated_at_utc: 'not-a-date',
+    last_lead_agent_id: null,
+    agents: [],
+    presets: [],
+  }).ok, false);
+
+  // unknown schema fails closed
+  assert.equal(validateContract('does-not-exist.v99', {}).ok, false);
 });

@@ -316,10 +316,54 @@ jobs:
             throw "quality-gate.ps1 shard ${{ matrix.shard }}/4 failed with exit code $LASTEXITCODE"
           }
 
+  v5-fast-pr-barriers:
+    name: v5-fast-pr-barriers (Lane 1)
+    runs-on: windows-2025
+    timeout-minutes: 6
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact event revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select project Node
+        shell: pwsh
+        run: ./scripts/github/select-ci-node.ps1 target
+
+      - name: Verify target Node and SQLite
+        shell: pwsh
+        run: node scripts/verify-ci-node.mjs target
+
+      - name: Install control-center devDependencies
+        shell: pwsh
+        run: |
+          Remove-Item Env:npm_config_python -ErrorAction SilentlyContinue
+          $npmCache = Join-Path $env:RUNNER_TEMP 'df-npm-cache'
+          $env:NPM_CONFIG_CACHE = $npmCache
+          & npm --prefix control-center ci --ignore-scripts --prefer-offline --no-audit --no-fund --cache $npmCache
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run V5-1 Fast PR barriers
+        shell: pwsh
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          $baseRef = if ($env:PR_BASE_SHA) { $env:PR_BASE_SHA } else { 'HEAD~1' }
+          node scripts/verify.mjs --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/verify.mjs --suite=all --base $baseRef
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $summary = "### Lane 1 Fast PR Barriers`n- Result: PASS (base=$baseRef)`n- Note: Heavy Nightly (Lane 2) and Release/merge_train (Lane 3) checks remain UNKNOWN until their lanes run."
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summary
+
   quality-gate:
     name: quality-gate
     runs-on: windows-2025
-    needs: [quality-gate-core, quality-gate-suites]
+    needs: [quality-gate-core, quality-gate-suites, v5-fast-pr-barriers]
     if: ${{ !cancelled() }}
     timeout-minutes: 5
     permissions:
@@ -333,6 +377,7 @@ jobs:
           EVENT_TEST_SHA: ${{ github.sha }}
           CORE_RESULT: ${{ needs.quality-gate-core.result }}
           SUITES_RESULT: ${{ needs.quality-gate-suites.result }}
+          V5_FAST_RESULT: ${{ needs.v5-fast-pr-barriers.result }}
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
           if ($env:PR_HEAD_SHA) {
@@ -346,18 +391,19 @@ jobs:
           - Tested merge-result SHA: $env:EVENT_TEST_SHA
           - quality-gate-core: $env:CORE_RESULT
           - quality-gate-suites (1..4/4): $env:SUITES_RESULT
+          - v5-fast-pr-barriers: $env:V5_FAST_RESULT
           "@
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summary
           }
-          $expectedKeys = @('quality-gate-core', 'quality-gate-suites') | Sort-Object
+          $expectedKeys = @('quality-gate-core', 'quality-gate-suites', 'v5-fast-pr-barriers') | Sort-Object
           $needsObj = $env:NEEDS_JSON | ConvertFrom-Json
           $actualKeys = @($needsObj.PSObject.Properties.Name) | Sort-Object
           if (($actualKeys -join ',') -cne ($expectedKeys -join ',')) {
             throw "QUALITY-GATE-AGGREGATE=FAIL: exact needs key-set mismatch actual=$($actualKeys -join ',') expected=$($expectedKeys -join ',')"
           }
-          Write-Output "quality-gate-core=$env:CORE_RESULT; quality-gate-suites=$env:SUITES_RESULT"
-          if ($env:CORE_RESULT -cne 'success' -or $env:SUITES_RESULT -cne 'success') {
-            throw "QUALITY-GATE-AGGREGATE=FAIL: core=$env:CORE_RESULT suites=$env:SUITES_RESULT"
+          Write-Output "quality-gate-core=$env:CORE_RESULT; quality-gate-suites=$env:SUITES_RESULT; v5-fast-pr-barriers=$env:V5_FAST_RESULT"
+          if ($env:CORE_RESULT -cne 'success' -or $env:SUITES_RESULT -cne 'success' -or $env:V5_FAST_RESULT -cne 'success') {
+            throw "QUALITY-GATE-AGGREGATE=FAIL: core=$env:CORE_RESULT suites=$env:SUITES_RESULT v5fast=$env:V5_FAST_RESULT"
           }
           Write-Output 'QUALITY-GATE-AGGREGATE=PASS'
 

@@ -27,8 +27,15 @@ export function openKbLineage(dbPath) {
     record({ recordId, source, contentSha256, parentId = '', summary = '' }) {
       const now = new Date().toISOString();
       db.prepare(
-        `INSERT OR REPLACE INTO kb_lineage (record_id, source, content_sha256, parent_id, status, created_at, withdrawn_at)
-         VALUES (?, ?, ?, ?, 'active', ?, '')`,
+        `INSERT INTO kb_lineage (record_id, source, content_sha256, parent_id, status, created_at, withdrawn_at)
+         VALUES (?, ?, ?, ?, 'active', ?, '')
+         ON CONFLICT(record_id) DO UPDATE SET
+           source = excluded.source,
+           content_sha256 = excluded.content_sha256,
+           parent_id = excluded.parent_id,
+           status = excluded.status,
+           created_at = excluded.created_at,
+           withdrawn_at = excluded.withdrawn_at`,
       ).run(String(recordId), String(source), String(contentSha256), String(parentId), now);
       db.prepare(`DELETE FROM kb_lineage_fts WHERE record_id = ?`).run(String(recordId));
       db.prepare(`INSERT INTO kb_lineage_fts (record_id, summary) VALUES (?, ?)`).run(String(recordId), String(summary));

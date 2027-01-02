@@ -147,6 +147,12 @@ test('validateToolArgs rejects NaN, Infinity, unknown keys, wrong types, and ove
   assert.throws(() => validateToolArgs('t', schema, { count: 1, label: '123456' }), /maxLength/);
   assert.throws(() => validateToolArgs('t', schema, { count: 1, items: [1, 2, 3] }), /maxItems/);
   assert.deepEqual(validateToolArgs('t', schema, { count: 5, label: 'ok', items: [1, 2] }), { count: 5, label: 'ok', items: [1, 2] });
+  const uniqSchema = { type: 'object', properties: { rows: { type: 'array', uniqueItems: true } } };
+  assert.throws(
+    () => validateToolArgs('t', uniqSchema, { rows: [{ a: 1, b: 2 }, { b: 2, a: 1 }] }),
+    /unique items/,
+  );
+  assert.doesNotThrow(() => validateToolArgs('t', uniqSchema, { rows: [{ a: 1, b: 2 }, { a: 1, b: 3 }] }));
 });
 
 test('Atomic module registration leaves zero partial state on error & invalid policy lowers coverage', () => {

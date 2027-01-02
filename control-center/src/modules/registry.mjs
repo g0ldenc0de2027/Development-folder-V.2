@@ -1,7 +1,9 @@
 import { discoverWorkspaceTargets } from '../core/df-runner.mjs';
 import { redactSecrets } from '../core/redaction.mjs';
 import {
+  assertToolVisibilityAllowed,
   evaluateToolPolicyKernel,
+  normalizeCallerAudience,
   normalizeToolName,
   requiresAppToken,
   requiresExtensionConfirmation,
@@ -29,9 +31,37 @@ function schemaPattern(toolName, schema) {
   throw new Error(`INVALID_TOOL_SCHEMA:${toolName}:pattern`);
 }
 
+const UNSUPPORTED_TOOL_SCHEMA_KEYWORDS = Object.freeze(['oneOf', 'anyOf', 'allOf', '$ref']);
+
+function schemaDeepEqual(a, b) {
+  if (a === b) return true;
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    if (Array.isArray(a) !== Array.isArray(b)) return false;
+    if (Array.isArray(a)) {
+      if (a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) {
+        if (!schemaDeepEqual(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    const keysA = Object.keys(a);
+    if (keysA.length !== Object.keys(b).length) return false;
+    for (const k of keysA) {
+      if (!Object.hasOwn(b, k) || !schemaDeepEqual(a[k], b[k])) return false;
+    }
+    return true;
+  }
+  return Number.isNaN(a) && Number.isNaN(b);
+}
+
 function checkSchemaPatterns(toolName, schema, seen = new WeakSet()) {
   if (!schema || typeof schema !== 'object' || seen.has(schema)) return;
   seen.add(schema);
+  for (const kw of UNSUPPORTED_TOOL_SCHEMA_KEYWORDS) {
+    if (Object.hasOwn(schema, kw)) {
+      throw new Error(`INVALID_TOOL_SCHEMA:${toolName}:unsupported keyword ${kw}`);
+    }
+  }
   if (Object.hasOwn(schema, 'pattern')) schemaPattern(toolName, schema);
   for (const child of Object.values(schema.properties ?? {})) checkSchemaPatterns(toolName, child, seen);
   if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
@@ -119,6 +149,15 @@ function validateSchemaValue(toolName, schema, value, propPath = '') {
     if (value.length > maxItems) {
       throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} exceeds maxItems`);
     }
+    if (schema.uniqueItems === true) {
+      for (let i = 0; i < value.length; i++) {
+        for (let j = i + 1; j < value.length; j++) {
+          if (schemaDeepEqual(value[i], value[j])) {
+            throw new Error(`INVALID_TOOL_ARGS:${toolName}:${label} must contain unique items`);
+          }
+        }
+      }
+    }
     if (schema.items) {
       for (let i = 0; i < value.length; i++) {
         validateSchemaValue(toolName, schema.items, value[i], `${label}[${i}]`);
@@ -192,17 +231,18 @@ export class ModuleRegistry {
       const inputSchema = tool.inputSchema || { type: 'object', properties: {} };
       checkSchemaPatterns(name, inputSchema);
       const visibility = tool.visibility;
+      const normalizedVisibility = Array.isArray(visibility) && visibility.length > 0 ? [...visibility] : ['app'];
       batchNamesNorm.add(normName);
       pending.set(name, {
         normName,
-        entry: { module: mod, handler, inputSchema, authPolicy: declaredAuthPolicy },
+        entry: { module: mod, handler, inputSchema, authPolicy: declaredAuthPolicy, visibility: normalizedVisibility },
         definition: {
           moduleId: id,
           name,
           title: tool.title || name,
           description: tool.description || '',
           inputSchema,
-          visibility: Array.isArray(visibility) ? visibility : ['app'],
+          visibility: [...normalizedVisibility],
         },
       });
     }
@@ -226,6 +266,11 @@ export class ModuleRegistry {
 
   getToolAuthPolicy(name) {
     return this.toolToHandler.get(name)?.authPolicy || null;
+  }
+
+  getToolVisibility(name) {
+    const vis = this.toolToHandler.get(name)?.visibility;
+    return Array.isArray(vis) && vis.length > 0 ? [...vis] : ['app'];
   }
 
   getAuthCoverageReport() {
@@ -263,6 +308,11 @@ export class ModuleRegistry {
     if (!entry) {
       throw new Error(`UNKNOWN_TOOL:${name}`);
     }
+    const effectiveAudience = ctx?.callerAudience !== undefined
+      ? normalizeCallerAudience(ctx.callerAudience)
+      : 'app';
+    const toolVisibility = Array.isArray(entry.visibility) && entry.visibility.length > 0 ? entry.visibility : ['app'];
+    assertToolVisibilityAllowed(name, toolVisibility, effectiveAudience);
     const cleanArgs = validateToolArgs(name, entry.inputSchema, args);
     const decision = resolveToolAuthClass(name, cleanArgs, entry.authPolicy || null);
     if (!decision.classified) {
@@ -301,6 +351,8 @@ export class ModuleRegistry {
         consumeApproval: Boolean(ctx?.approvalStore && ctx?.approval),
         projectId: resolvedProjectId,
         policy: ctx?.policy,
+        visibility: toolVisibility,
+        callerAudience: effectiveAudience,
       };
       let kernelDecision = evaluateToolPolicyKernel(kernelInput);
       if (

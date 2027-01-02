@@ -53,6 +53,15 @@ function countUnawaitedRejects(text, ext) {
   return count;
 }
 
+function hasLiveModuleOrExec(s) {
+  return /(?:^|\n)\s*import\s+[\s\S]*?\bfrom\s+['"]\.\.?\//.test(s)
+    || /\bimport\s*\(\s*['"]\.\.?\//.test(s)
+    || /\bpathToFileURL\s*\(/.test(s)
+    || /\brequire\s*\(\s*['"]\.\.?\//.test(s)
+    || /\bvm\.runIn(?:New)?Context\s*\(/.test(s)
+    || /\b(?:spawn|spawnSync|execFile|execFileSync)\s*\(/.test(s);
+}
+
 const RULES = [
   { id: 'ORACLE001', sev: 'ERROR', count: (s) => countUnjustifiedSkippedTests(s), msg: 'Unjustified skipped test' },
   { id: 'ORACLE002', sev: 'ERROR', count: (s) => countRegexMatches(s, /\b(?:xit|xdescribe)\s*\(/gi), msg: 'Disabled test via xit/xdescribe' },
@@ -70,7 +79,7 @@ const RULES = [
     count: (s, ext) => (
       ext !== '.ps1'
       && /readFileSync\(/.test(s)
-      && !(/\bimport\s+/.test(s) || /\brequire\s*\(\s*['"]\.\.?\//.test(s) || /\bvm\.runIn(?:New)?Context\s*\(/.test(s))
+      && !hasLiveModuleOrExec(s)
         ? 1 : 0
     ),
     msg: 'Source-regex-only check without module import or live execution',
@@ -214,6 +223,18 @@ function runSelfTest() {
   const localCjsReq = scanOracleSource('req.test.cjs', "const fs = require('node:fs'); const mod = require('./mod.cjs'); const s = fs.readFileSync('x');");
   if (localCjsReq.some((h) => h.ruleId === 'ORACLE011')) {
     throw new Error('ORACLE_SELFTEST_FAIL: local require(./...) was falsely flagged by ORACLE011');
+  }
+  // A3-011 adversarial GASS test: stdlib ESM imports (node:test / node:assert / node:fs) must NOT disable ORACLE011.
+  const stdlibOnlyEsm = scanOracleSource(
+    'fake.test.mjs',
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport fs from 'node:fs';\ntest('fake', () => { assert.ok(/foo/.test(fs.readFileSync('a.mjs', 'utf8'))); });",
+  );
+  if (!stdlibOnlyEsm.some((h) => h.ruleId === 'ORACLE011')) {
+    throw new Error('ORACLE_SELFTEST_FAIL: A3-011 node:test import bypassed ORACLE011');
+  }
+  const relativeEsm = scanOracleSource('real.test.mjs', "import test from 'node:test';\nimport { x } from '../src/x.mjs';\nimport fs from 'node:fs';\nconst s = fs.readFileSync('a.mjs', 'utf8');");
+  if (relativeEsm.some((h) => h.ruleId === 'ORACLE011')) {
+    throw new Error('ORACLE_SELFTEST_FAIL: relative ESM import was falsely flagged by ORACLE011');
   }
 
   // Negative meta-test: 2 findings against baseline=1 must be a regression in --mode block.

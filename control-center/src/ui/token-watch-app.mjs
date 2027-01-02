@@ -400,15 +400,17 @@ function scheduleNextPoll() {
 
 async function ensureAppSessionToken() {
   if (state.sessionToken) return state.sessionToken;
-  if (!appClient) throw new Error('MCP App client is not initialized');
-  const dashRes = await appClient.callServerTool({
-    name: 'app_get_dashboard',
-    arguments: { skipPrFetch: true, useCache: true },
-  });
-  const tok = dashRes?.structuredContent?.sessionToken;
-  if (typeof tok === 'string' && tok) {
-    state.sessionToken = tok;
-    return tok;
+  const hostTok = appClient?.getHostContext?.()?.appSessionToken;
+  if (typeof hostTok === 'string' && hostTok.trim()) {
+    state.sessionToken = hostTok.trim();
+    return state.sessionToken;
+  }
+  const metaTok = typeof document !== 'undefined'
+    ? document.querySelector?.('meta[name="df-app-token"]')?.getAttribute?.('content')
+    : '';
+  if (typeof metaTok === 'string' && metaTok.trim()) {
+    state.sessionToken = metaTok.trim();
+    return state.sessionToken;
   }
   throw new Error('SESSION_TOKEN_UNAVAILABLE');
 }

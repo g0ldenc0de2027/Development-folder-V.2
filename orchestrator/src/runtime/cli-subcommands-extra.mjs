@@ -244,17 +244,34 @@ export function runMergeTrainCommand() {
 export async function runMergeTrainCommandAsync() {
   const base = runMergeTrainCommand();
   let bisectTrainReady = false;
+  let bisectProbeError = null;
   try {
-    const res = await runBisectingMergeTrain({ prs: [] });
-    bisectTrainReady = Boolean(res && typeof res === 'object' && Array.isArray(res.merged) && res.merged.length === 0);
+    const res = await runBisectingMergeTrain({
+      prs: [{
+        prNumber: 0,
+        baseSha: '0'.repeat(40),
+        headSha: '1'.repeat(40),
+        mergeResultSha: '2'.repeat(40),
+        squashSha: '3'.repeat(40),
+      }],
+      expectedBaseSha: '0'.repeat(40),
+      testBatchFn: async () => ({ ok: true }),
+    });
+    bisectTrainReady = Boolean(
+      res && typeof res === 'object'
+      && Array.isArray(res.permits) && res.permits.length === 1
+      && Array.isArray(res.rejected) && res.rejected.length === 0
+    );
   } catch (err) {
-    bisectTrainReady = err?.code === 'ERR_INVALID_MERGE_TRAIN_ARGS';
+    bisectTrainReady = false;
+    bisectProbeError = String(err?.code || err?.message || 'BISECT_PROBE_FAILED');
   }
   return {
     ...base,
     ok: Boolean(base.ok && bisectTrainReady),
     bisectTrainReady,
     bisectProbeMode: 'live_awaited',
+    ...(bisectProbeError ? { bisectProbeError } : {}),
   };
 }
 

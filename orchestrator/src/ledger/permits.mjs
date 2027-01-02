@@ -132,6 +132,7 @@ export function issuePermit(db, {
 export function consumePermitInTx(db, {
   permitId,
   operationKey = null,
+  projectId = null,
   target = 'DISPATCH',
   cardHash = null,
   taskId = null,
@@ -201,6 +202,14 @@ export function consumePermitInTx(db, {
         { permitId, expectedCardHash: permit.card_hash, suppliedCardHash: cardHash }
       );
     }
+    if (projectId && permit.project_id !== projectId) {
+      throw new ArbiterError(
+        'ERR_PERMIT_PROJECT_MISMATCH',
+        409,
+        `Permit projectId mismatch: expected "${permit.project_id}", got "${projectId}".`,
+        { permitId, expectedProjectId: permit.project_id, suppliedProjectId: projectId }
+      );
+    }
     if (taskId && permit.task_id && permit.task_id !== taskId) {
       throw new ArbiterError(
         'ERR_PERMIT_TASK_MISMATCH',
@@ -240,24 +249,38 @@ export function consumePermitInTx(db, {
         }
       }
     }
-    const resRow = db.prepare('SELECT task_id, spec_epoch FROM reservations WHERE reservation_id = ?').get(reservationId);
-    if (resRow) {
-      if (permit.task_id && resRow.task_id && resRow.task_id !== permit.task_id) {
-        throw new ArbiterError(
-          'ERR_PERMIT_TASK_MISMATCH',
-          409,
-          `Reservation taskId "${resRow.task_id}" does not match permit taskId "${permit.task_id}".`,
-          { permitId, reservationId, permitTaskId: permit.task_id, reservationTaskId: resRow.task_id }
-        );
-      }
-      if (permit.spec_epoch && resRow.spec_epoch && resRow.spec_epoch !== permit.spec_epoch) {
-        throw new ArbiterError(
-          'ERR_PERMIT_EPOCH_MISMATCH',
-          409,
-          `Reservation specEpoch "${resRow.spec_epoch}" does not match permit specEpoch "${permit.spec_epoch}".`,
-          { permitId, reservationId, permitSpecEpoch: permit.spec_epoch, reservationSpecEpoch: resRow.spec_epoch }
-        );
-      }
+    const resRow = db.prepare('SELECT project_id, task_id, spec_epoch FROM reservations WHERE reservation_id = ?').get(reservationId);
+    if (!resRow) {
+      throw new ArbiterError(
+        'ERR_PERMIT_RESERVATION_NOT_FOUND',
+        404,
+        `Reservation "${reservationId}" does not exist; refusing to consume permit "${permitId}".`,
+        { permitId, reservationId }
+      );
+    }
+    if (resRow.project_id !== permit.project_id) {
+      throw new ArbiterError(
+        'ERR_PERMIT_PROJECT_MISMATCH',
+        409,
+        `Reservation projectId "${resRow.project_id}" does not match permit projectId "${permit.project_id}".`,
+        { permitId, reservationId, permitProjectId: permit.project_id, reservationProjectId: resRow.project_id }
+      );
+    }
+    if (permit.task_id && resRow.task_id && resRow.task_id !== permit.task_id) {
+      throw new ArbiterError(
+        'ERR_PERMIT_TASK_MISMATCH',
+        409,
+        `Reservation taskId "${resRow.task_id}" does not match permit taskId "${permit.task_id}".`,
+        { permitId, reservationId, permitTaskId: permit.task_id, reservationTaskId: resRow.task_id }
+      );
+    }
+    if (permit.spec_epoch && resRow.spec_epoch && resRow.spec_epoch !== permit.spec_epoch) {
+      throw new ArbiterError(
+        'ERR_PERMIT_EPOCH_MISMATCH',
+        409,
+        `Reservation specEpoch "${resRow.spec_epoch}" does not match permit specEpoch "${permit.spec_epoch}".`,
+        { permitId, reservationId, permitSpecEpoch: permit.spec_epoch, reservationSpecEpoch: resRow.spec_epoch }
+      );
     }
 
     const res = db.prepare(`

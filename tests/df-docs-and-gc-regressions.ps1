@@ -376,7 +376,7 @@ try {
     Assert-That ($adminGuardRes.ExitCode -ne 0 -and $adminGuardRes.StdErr.Contains('DF_ADMIN_ROOT_NOT_WORKTREE')) 'F6: df doctor fails closed on bare admin root with DF_ADMIN_ROOT_NOT_WORKTREE guidance'
 
     $readmeTxt = [IO.File]::ReadAllText((Join-Path $repoRoot 'README.md'), $utf8)
-    Assert-That ($readmeTxt.Contains('1.0.0-v3.27') -and $readmeTxt.Contains('27 принятых локальных записей') -and $readmeTxt.Contains('17 канонических записей общей БЗ') -and -not $readmeTxt.Contains('24 верифицированные локальные записи')) 'F1: README.md syncs 1.0.0-v3.27 and Dual-KB 27/17 counts consistently'
+    Assert-That ($readmeTxt.Contains('1.0.0-v3.27') -and $readmeTxt.Contains('**40** принятых локальных') -and $readmeTxt.Contains('**59** общих канонических записей') -and -not $readmeTxt.Contains('24 верифицированные локальные записи')) 'F1: README.md syncs 1.0.0-v3.27 and Dual-KB 40/59 counts consistently'
 
     $capMap = [IO.File]::ReadAllText((Join-Path $repoRoot 'config/capability-map.json'), $utf8) | ConvertFrom-Json
     Assert-That ($capMap.productVersion -ceq '1.0.0-v3.27' -and $capMap.layerA.workflows.kind -ceq 'specification workflows' -and $capMap.layerBC_v2.status -ceq 'DRAFT / NOT READY') 'F2/F3: config/capability-map.json documents v3.27 Layer A vs v2.0 DRAFT and P1-P12 specification workflows'

@@ -52,6 +52,79 @@ function resolveCurrentUserSidSync() {
   return cachedCurrentUserSid;
 }
 
+function resolveTrustedPwshExe() {
+  if (process.platform !== 'win32') return 'pwsh';
+  const candidates = [];
+  const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  const pf64 = process.env.ProgramW6432 || '';
+  candidates.push(path.join(pf, 'PowerShell', '7', 'pwsh.exe'));
+  candidates.push(path.join(pf, 'PowerShell', '7-preview', 'pwsh.exe'));
+  if (pf64 && pf64.toLowerCase() !== pf.toLowerCase()) {
+    candidates.push(path.join(pf64, 'PowerShell', '7', 'pwsh.exe'));
+    candidates.push(path.join(pf64, 'PowerShell', '7-preview', 'pwsh.exe'));
+  }
+  for (const cand of candidates) {
+    try {
+      if (path.isAbsolute(cand) && fsSync.existsSync(cand) && fsSync.statSync(cand).isFile()) return cand;
+    } catch {}
+  }
+  throw new Error('NTFS_ACL_PWSH_NOT_FOUND');
+}
+
+const WIN_RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i;
+
+function validateSafeWindowsPath(filePath, { allowedRoot = null } = {}) {
+  const raw = String(filePath ?? '');
+  if (!raw || raw.includes('\0')) {
+    throw new Error(`INVALID_PATH:${raw}`);
+  }
+  if (/^\\\\[?.]\\/.test(raw)) {
+    throw new Error(`DEVICE_PREFIX_REFUSED:${raw}`);
+  }
+  // Reject NTFS Alternate Data Streams (any ':' after optional drive letter prefix C:)
+  const afterDrive = /^[A-Za-z]:[\\/]/.test(raw) ? raw.slice(2) : raw;
+  if (afterDrive.includes(':')) {
+    throw new Error(`ADS_PATH_REFUSED:${raw}`);
+  }
+  const segments = afterDrive.split(/[\\/]+/).filter(Boolean);
+  for (const seg of segments) {
+    if (seg === '.' || seg === '..') continue;
+    if (/[. ]$/.test(seg)) {
+      throw new Error(`TRAILING_DOT_OR_SPACE_REFUSED:${raw}`);
+    }
+    if (WIN_RESERVED_DEVICE_RE.test(seg)) {
+      throw new Error(`RESERVED_DEVICE_NAME_REFUSED:${seg}`);
+    }
+  }
+  const absPath = path.resolve(raw);
+  if (allowedRoot) {
+    const absRoot = path.resolve(allowedRoot);
+    const rel = path.relative(absRoot, absPath);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new Error(`PATH_OUTSIDE_ROOT_REFUSED:${absPath}`);
+    }
+  }
+  // Reject symlink/reparse point on any existing ancestor directory
+  let probe = path.dirname(absPath);
+  while (true) {
+    try {
+      const lst = fsSync.lstatSync(probe);
+      if (lst.isSymbolicLink()) {
+        throw new Error(`PARENT_SYMLINK_REFUSED:${probe}`);
+      }
+    } catch (err) {
+      if (String(err?.message || '').startsWith('PARENT_SYMLINK_REFUSED:')) throw err;
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') {
+        throw new Error(`PARENT_INSPECTION_FAILED:${probe}:${err?.code || err?.message || err}`);
+      }
+    }
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  return absPath;
+}
+
 function resolveValidatedAclPath(targetPath) {
   if (typeof targetPath !== 'string') throw new Error('NTFS_ACL_EMPTY_PATH');
   const trimmed = targetPath.trim();
@@ -127,7 +200,7 @@ export function hardenNtfsDaclSync(targetPath, { isDir = false, strict = true, f
           ? '$inh = [Security.AccessControl.InheritanceFlags]"ContainerInherit, ObjectInherit"; $prop = [Security.AccessControl.PropagationFlags]"None"; foreach ($s in @($me,$sys,$adm)) { $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($s, "FullControl", $inh, $prop, "Allow")) }; [IO.FileSystemAclExtensions]::SetAccessControl([IO.DirectoryInfo]::new($t), $acl)'
           : 'foreach ($s in @($me,$sys,$adm)) { $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($s, "FullControl", "Allow")) }; [IO.FileSystemAclExtensions]::SetAccessControl([IO.FileInfo]::new($t), $acl)',
       ].join('; ');
-      execFileSync('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', psScript], {
+      execFileSync(resolveTrustedPwshExe(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', psScript], {
         encoding: 'utf8',
         timeout: 15_000,
         windowsHide: true,
@@ -433,8 +506,9 @@ export async function writeFileAtomicAclSafe(filePath, content, {
   createBackup = false,
   mode = 0o600,
   hardenWindowsAcl = true,
+  allowedRoot = null,
 } = {}) {
-  const absPath = path.resolve(filePath);
+  const absPath = validateSafeWindowsPath(filePath, { allowedRoot });
   const dir = path.dirname(absPath);
   await fs.mkdir(dir, { recursive: true });
 
@@ -515,6 +589,22 @@ export async function writeFileAtomicAclSafe(filePath, content, {
 
   try {
     for (let attempt = 0; attempt < 5; attempt += 1) {
+      // Z2-013: Re-verify symlink/hardlink and expectedPrevHash immediately before rename (close TOCTOU window).
+      let curExisted = false;
+      try {
+        const curLst = await fs.lstat(absPath);
+        if (curLst.isSymbolicLink()) throw new Error(`SYMLINK_REFUSED:${absPath}`);
+        if (curLst.nlink > 1) throw new Error(`HARDLINK_REFUSED:${absPath}`);
+        curExisted = true;
+      } catch (statErr) {
+        if (statErr?.code !== 'ENOENT') throw statErr;
+      }
+      if (expectedPrevHash !== null) {
+        const curHash = curExisted ? sha256Hex(await fs.readFile(absPath)) : '';
+        if (curHash !== expectedPrevHash) {
+          throw new Error('DISPLACED_WRITER_RACE');
+        }
+      }
       try {
         await fs.rename(tmp, absPath);
         return { ok: true, backupPath, hash: sha256Hex(Buffer.from(String(content), 'utf8')) };

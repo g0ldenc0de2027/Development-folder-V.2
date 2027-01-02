@@ -265,11 +265,8 @@ function Invoke-DfBackupRun {
                     if ($seenArchivePaths.Add($archPath)) {
                         Add-BackupFileItem -ArchiveRelPath $archPath -FullPath $dbSrc -List $items
                         $sqliteSnapshotCount++
-                        $relSrc = $null
-                        if ($dbSrc.StartsWith($srcNorm, [StringComparison]::OrdinalIgnoreCase)) {
-                            $relSrc = $dbSrc.Substring($srcNorm.Length).Replace('\', '/')
-                        }
-                        $sqliteSources.Add([ordered]@{ key = $keyStr; relPath = $relSrc })
+                        $relSrc = if ($dbSrc.StartsWith($srcNorm, [StringComparison]::OrdinalIgnoreCase)) { $dbSrc.Substring($srcNorm.Length).Replace('\', '/') } else { $null }
+                        $sqliteSources.Add([ordered]@{ key = $keyStr; relPath = $relSrc; externalPath = if ($null -eq $relSrc) { $dbSrc } else { $null } })
                     }
                 } else {
                     $snapOut = Join-Path $sqliteSnapStage.Payload "$keyStr.sqlite"
@@ -305,11 +302,8 @@ function Invoke-DfBackupRun {
                     if ($seenArchivePaths.Add($archPath)) {
                         Add-BackupFileItem -ArchiveRelPath $archPath -FullPath $snapOut -List $items
                         $sqliteSnapshotCount++
-                        $relSrc = $null
-                        if ($dbSrc.StartsWith($srcNorm, [StringComparison]::OrdinalIgnoreCase)) {
-                            $relSrc = $dbSrc.Substring($srcNorm.Length).Replace('\', '/')
-                        }
-                        $sqliteSources.Add([ordered]@{ key = $keyStr; relPath = $relSrc })
+                        $relSrc = if ($dbSrc.StartsWith($srcNorm, [StringComparison]::OrdinalIgnoreCase)) { $dbSrc.Substring($srcNorm.Length).Replace('\', '/') } else { $null }
+                        $sqliteSources.Add([ordered]@{ key = $keyStr; relPath = $relSrc; externalPath = if ($null -eq $relSrc) { $dbSrc } else { $null } })
                     }
                 }
             }
@@ -337,6 +331,8 @@ function Invoke-DfBackupRun {
     $keyFingerprint = $null
     $shouldSign = -not [string]::IsNullOrWhiteSpace($SigningKeyPath)
     if ($DryRun) {
+        if (($manifestFiles.Count + 1) -gt $script:BackupMaxEntries) { throw 'BACKUP_MAX_ENTRIES_EXCEEDED' }
+        if ($totalBytes -gt $script:BackupMaxUncompressedBytes) { throw 'BACKUP_MAX_BYTES_EXCEEDED' }
         if ($shouldSign) {
             $null = Assert-KbLocalPath -Path $SigningKeyPath -MustExist:$true
             $sigOutPath = "$archivePath.sig.json"
@@ -1073,7 +1069,7 @@ function Restore-DfBackupArchive {
                             }
                         }
                         if ([IO.File]::Exists($journalPath)) {
-                            [IO.File]::Delete($journalPath)
+                            try { [IO.File]::Delete($journalPath) } catch { $journalDoc['state'] = 'completed'; $journalDoc['completedAtUtc'] = [DateTime]::UtcNow.ToString('o'); Write-BackupRestoreJournal -Path $journalPath -Document $journalDoc }
                         }
                     } catch {
                         if (-not $movedOld -and [IO.File]::Exists($journalPath)) {
@@ -1181,18 +1177,13 @@ function Test-DfBackupRestoreDrill {
         $modified = [Collections.Generic.List[string]]::new()
         $deleted = [Collections.Generic.List[string]]::new()
         $rpoMismatchPaths = [Collections.Generic.List[string]]::new()
+        # Diff frame: relative to restored backup checkpoint (added=in live source only, deleted=in backup only).
         foreach ($expRel in @($sourceInv.hashes.Keys | Sort-Object)) {
-            if (-not $restoredInv.hashes.ContainsKey($expRel)) {
-                $added.Add($expRel)
-                $rpoMismatchPaths.Add("missing:$expRel")
-            } elseif ($restoredInv.hashes[$expRel] -cne $sourceInv.hashes[$expRel]) {
-                $modified.Add($expRel)
-                $rpoMismatchPaths.Add("hash:$expRel")
-            }
+            if (-not $restoredInv.hashes.ContainsKey($expRel)) { $added.Add($expRel); $rpoMismatchPaths.Add("missing:$expRel") }
+            elseif ($restoredInv.hashes[$expRel] -cne $sourceInv.hashes[$expRel]) { $modified.Add($expRel); $rpoMismatchPaths.Add("hash:$expRel") }
         }
         foreach ($restRel in @($restoredInv.hashes.Keys | Sort-Object)) {
-            if (-not $sourceInv.hashes.ContainsKey($restRel)) {
-                $deleted.Add($restRel)
+            if (-not $sourceInv.hashes.ContainsKey($restRel)) { $deleted.Add($restRel)
                 $rpoMismatchPaths.Add("deleted:$restRel")
             }
         }

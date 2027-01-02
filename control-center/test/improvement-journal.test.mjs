@@ -4,6 +4,7 @@ import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   buildBlindInspectionPrompt,
   classifyFindingTriage,
@@ -719,7 +720,9 @@ test('T-582: ported fleet hotfixes enforce free WorkBuddy model, hardened CLI fl
 
 test('T-598: openImprovementJournalStore refuses fallback to pluginRoot/cwd', () => {
   const prev = process.env.DF_CONTROL_DATA_DIR;
+  const prevPluginData = process.env.PLUGIN_DATA;
   delete process.env.DF_CONTROL_DATA_DIR;
+  delete process.env.PLUGIN_DATA;
   try {
     assert.throws(
       () => openImprovementJournalStore({ pluginRoot: '/tmp/plugin-should-not-write' }),
@@ -731,6 +734,41 @@ test('T-598: openImprovementJournalStore refuses fallback to pluginRoot/cwd', ()
     );
   } finally {
     if (prev !== undefined) process.env.DF_CONTROL_DATA_DIR = prev;
+    if (prevPluginData !== undefined) process.env.PLUGIN_DATA = prevPluginData;
+  }
+});
+
+test('V5-0: openImprovementJournalStore forbids writing inside PLUGIN_ROOT or real plugin dir', async () => {
+  const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const tmpFakePlugin = await fs.mkdtemp(path.join(os.tmpdir(), 'df-v50-fake-plugin-'));
+  const tmpDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-v50-valid-data-'));
+  try {
+    await fs.writeFile(path.join(tmpFakePlugin, 'mcp_config.json'), '{}', 'utf8');
+    assert.throws(
+      () => openImprovementJournalStore({ dataDir: pluginRoot, pluginRoot }),
+      /IJ_PLUGIN_ROOT_FORBIDDEN/,
+    );
+    assert.throws(
+      () => openImprovementJournalStore({ dataDir: path.join(pluginRoot, 'data'), pluginRoot }),
+      /IJ_PLUGIN_ROOT_FORBIDDEN/,
+    );
+    assert.throws(
+      () => openImprovementJournalStore({ dataDir: tmpFakePlugin, pluginRoot: tmpFakePlugin }),
+      /IJ_PLUGIN_ROOT_FORBIDDEN/,
+    );
+    const store = openImprovementJournalStore({ dataDir: tmpDataDir, pluginRoot });
+    try {
+      const dbFile = path.join(tmpDataDir, 'improvement-journal.sqlite');
+      assert.equal(path.resolve(store.dbPath), path.resolve(dbFile));
+      assert.ok(fsSync.existsSync(dbFile));
+      assert.equal(fsSync.existsSync(path.join(pluginRoot, 'improvement-journal.sqlite')), false);
+      assert.equal(fsSync.existsSync(path.join(pluginRoot, 'data', 'improvement-journal.sqlite')), false);
+    } finally {
+      store.close();
+    }
+  } finally {
+    await fs.rm(tmpFakePlugin, { recursive: true, force: true });
+    await fs.rm(tmpDataDir, { recursive: true, force: true });
   }
 });
 

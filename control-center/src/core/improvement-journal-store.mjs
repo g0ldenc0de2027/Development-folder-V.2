@@ -1,6 +1,8 @@
 import fsSync from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import {
   classifyFindingTriage,
   computeFindingFingerprint,
@@ -923,12 +925,49 @@ export class ImprovementJournalStore {
   }
 }
 
+const THIS_PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+export const DEFAULT_CANONICAL_IJ_DATA_DIR = path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data', 'df-control-center');
+
+export function isPathInsideDir(candidate, parentDir) {
+  if (!candidate || !parentDir) return false;
+  let cand = path.resolve(String(candidate));
+  let parent = path.resolve(String(parentDir));
+  if (process.platform === 'win32') {
+    cand = cand.toLowerCase();
+    parent = parent.toLowerCase();
+  }
+  const sep = path.sep;
+  const normParent = parent.endsWith(sep) ? parent.slice(0, -1) : parent;
+  return cand === normParent || cand.startsWith(normParent + sep);
+}
+
+function looksLikeRealPluginRoot(dir) {
+  if (!dir) return false;
+  return (
+    fsSync.existsSync(path.join(dir, 'src', 'core', 'improvement-journal-store.mjs'))
+    || fsSync.existsSync(path.join(dir, 'plugin.json'))
+    || fsSync.existsSync(path.join(dir, 'mcp_config.json'))
+  );
+}
+
 export function openImprovementJournalStore(roots = {}) {
-  const baseDir = String(roots?.dataDir || process.env.DF_CONTROL_DATA_DIR || '').trim();
+  const explicitDataDir = String(roots?.dataDir || '').trim();
+  const baseDir = explicitDataDir || String(process.env.DF_CONTROL_DATA_DIR || process.env.PLUGIN_DATA || '').trim();
   if (!baseDir) {
     throw new Error('IJ_DATA_DIR_REQUIRED: refusing to write improvement-journal.sqlite outside dataDir');
   }
-  return new ImprovementJournalStore(path.join(baseDir, 'improvement-journal.sqlite'));
+  const resolvedBase = path.resolve(baseDir);
+  if (isPathInsideDir(resolvedBase, THIS_PLUGIN_ROOT)) {
+    throw new Error('IJ_PLUGIN_ROOT_FORBIDDEN: refusing to write improvement-journal.sqlite inside pluginRoot');
+  }
+  const rawPluginRoot = String(roots?.pluginRoot || '').trim();
+  if (rawPluginRoot) {
+    const resolvedPlugin = path.resolve(rawPluginRoot);
+    if (isPathInsideDir(resolvedBase, resolvedPlugin) && (looksLikeRealPluginRoot(resolvedPlugin) || !explicitDataDir)) {
+      throw new Error('IJ_PLUGIN_ROOT_FORBIDDEN: refusing to write improvement-journal.sqlite inside pluginRoot');
+    }
+  }
+  return new ImprovementJournalStore(path.join(resolvedBase, 'improvement-journal.sqlite'));
 }
 
 export function readSqliteCountsReadOnly(root, relPath) {

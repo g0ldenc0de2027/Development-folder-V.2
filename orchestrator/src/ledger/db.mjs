@@ -1,10 +1,106 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, constants as SQLITE_CONSTANTS } from 'node:sqlite';
 import { SCHEMA_SQL, SCHEMA_VERSION } from './schema.mjs';
 
 const activeTxDepth = new WeakMap();
+const FORBIDDEN_SQL_REPLACE_RE = /\b(?:INSERT|UPDATE)\s+OR\s+REPLACE\b|\bREPLACE\s+INTO\b/i;
+const FORBIDDEN_OFF_VALUES = new Set(['off', '0', 'false', 'no']);
+const ALWAYS_DENIED_PRAGMAS = new Set(['defer_foreign_keys', 'ignore_check_constraints', 'writable_schema']);
+
+function assertNoReplaceSql(sql) {
+  if (typeof sql === 'string' && FORBIDDEN_SQL_REPLACE_RE.test(sql)) {
+    throw new ArbiterError(
+      'ERR_SQLITE_REPLACE_FORBIDDEN',
+      500,
+      'SQLite REPLACE conflict-resolution syntax is forbidden; use INSERT ... ON CONFLICT DO UPDATE.',
+    );
+  }
+}
+
+/**
+ * Attaches a fail-closed SQLite authorizer and statement guard preventing:
+ * - ATTACH / DETACH
+ * - PRAGMA defer_foreign_keys / ignore_check_constraints / writable_schema
+ * - PRAGMA foreign_keys = OFF/0/false/no
+ * - INSERT/UPDATE OR REPLACE and REPLACE INTO
+ * @param {DatabaseSync} db
+ * @returns {DatabaseSync}
+ */
+export function attachSqliteAuthorizer(db) {
+  if (typeof db?.setAuthorizer !== 'function') {
+    throw new ArbiterError(
+      'ERR_SQLITE_AUTHORIZER_UNAVAILABLE',
+      500,
+      'Node.js node:sqlite DatabaseSync.setAuthorizer is required for fail-closed ledger security.',
+    );
+  }
+  db.setAuthorizer((actionCode, arg1, arg2) => {
+    if (actionCode === SQLITE_CONSTANTS.SQLITE_ATTACH || actionCode === SQLITE_CONSTANTS.SQLITE_DETACH) {
+      return SQLITE_CONSTANTS.SQLITE_DENY;
+    }
+    if (actionCode === SQLITE_CONSTANTS.SQLITE_PRAGMA) {
+      const pragmaName = String(arg1 || '').trim().toLowerCase();
+      if (ALWAYS_DENIED_PRAGMAS.has(pragmaName)) {
+        return SQLITE_CONSTANTS.SQLITE_DENY;
+      }
+      if (pragmaName === 'foreign_keys' && arg2 !== null && arg2 !== undefined) {
+        const val = String(arg2).trim().toLowerCase();
+        if (FORBIDDEN_OFF_VALUES.has(val)) {
+          return SQLITE_CONSTANTS.SQLITE_DENY;
+        }
+      }
+    }
+    return SQLITE_CONSTANTS.SQLITE_OK;
+  });
+
+  if (!db.__dfSqlGuardAttached) {
+    const origExec = db.exec.bind(db);
+    const origPrepare = db.prepare.bind(db);
+    db.exec = (sql) => {
+      assertNoReplaceSql(sql);
+      return origExec(sql);
+    };
+    db.prepare = (sql, ...rest) => {
+      assertNoReplaceSql(sql);
+      return origPrepare(sql, ...rest);
+    };
+    Object.defineProperty(db, '__dfSqlGuardAttached', { value: true, enumerable: false });
+  }
+  return db;
+}
+
+/**
+ * Single sanctioned factory for opening auxiliary SQLite files in orchestrator/src/.
+ * Enforces busy_timeout, foreign_keys=ON (when required), and attaches the V5-1 authorizer.
+ * @param {string} dbPath
+ * @param {{ readOnly?: boolean, requireForeignKeys?: boolean, busyTimeoutMs?: number }} [options]
+ * @returns {DatabaseSync}
+ */
+export function openStrictSqliteDb(dbPath, {
+  readOnly = false,
+  requireForeignKeys = true,
+  busyTimeoutMs = 5000,
+} = {}) {
+  const db = readOnly ? new DatabaseSync(dbPath, { readOnly: true }) : new DatabaseSync(dbPath);
+  try {
+    const timeout = Number.isInteger(busyTimeoutMs) && busyTimeoutMs >= 0 ? busyTimeoutMs : 5000;
+    db.exec(`PRAGMA busy_timeout = ${timeout};`);
+    if (requireForeignKeys) {
+      db.exec('PRAGMA foreign_keys = ON;');
+      const fkRow = db.prepare('PRAGMA foreign_keys;').get();
+      if (Number(fkRow?.foreign_keys) !== 1) {
+        throw new ArbiterError('ERR_SQLITE_FK_NOT_ENABLED', 500, 'SQLite foreign_keys pragma failed to enable.');
+      }
+    }
+    attachSqliteAuthorizer(db);
+    return db;
+  } catch (err) {
+    try { db.close(); } catch { /* ignore */ }
+    throw err;
+  }
+}
 
 const CLOUD_SYNC_SEGMENTS = Object.freeze([
   'onedrive',
@@ -197,7 +293,7 @@ function migrateLegacyLedgerIfNeeded(db) {
             result_json         TEXT,
             created_at_utc      TEXT NOT NULL,
             finished_at_utc     TEXT
-          );
+          ) STRICT;
           INSERT INTO runs__v2_tmp (
             run_id, assignment_id, task_id, provider_id, model_id, channel, effort_level, state,
             os_pid, os_pid_start_utc, boot_id, external_session_id, stdout_log_path, stderr_log_path,
@@ -273,7 +369,7 @@ function migrateLegacyLedgerIfNeeded(db) {
           last_run_utc         TEXT,
           updated_at_utc       TEXT NOT NULL,
           PRIMARY KEY (provider_id, model_id, channel, effort_level)
-        );
+        ) STRICT;
         INSERT INTO model_telemetry_stats__v3_tmp (
           provider_id, model_id, channel, effort_level, enabled, health_light, health_reason,
           cli_version, cli_latest_version, cli_freshness_status, cli_last_checked_utc,
@@ -318,6 +414,64 @@ function migrateLegacyLedgerIfNeeded(db) {
     });
   }
 
+  // V5-2 residual: Rebuild any legacy non-STRICT tables created before schema v4 while preserving rows and indexes.
+  const nonStrictTables = db
+    .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL")
+    .all()
+    .filter((row) => !/\bSTRICT\s*$/i.test(String(row.sql).trim()));
+  if (nonStrictTables.length > 0) {
+    const strictDdlByTable = new Map();
+    for (const match of SCHEMA_SQL.matchAll(/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z0-9_]+)\s*\([\s\S]*?\)\s*STRICT\s*;/gi)) {
+      strictDdlByTable.set(match[1], match[0]);
+    }
+    const indexDefs = db
+      .prepare("SELECT tbl_name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")
+      .all();
+    const rebuildTargets = nonStrictTables.filter((t) => strictDdlByTable.has(t.name));
+    if (rebuildTargets.length > 0) {
+      db.exec('PRAGMA foreign_keys = OFF;');
+      try {
+        withImmediateTx(db, () => {
+          for (const tbl of rebuildTargets) {
+            const tmpName = `${tbl.name}__v4_strict`;
+            const existingTmp = db
+              .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+              .get(tmpName);
+            if (existingTmp) {
+              throw new ArbiterError('ERR_MIGRATION_TEMP_TABLE_EXISTS', 500, `Temporary migration table "${tmpName}" already exists; aborting to avoid data loss.`);
+            }
+            const targetCols = db.prepare(`PRAGMA table_info(${tbl.name})`).all().map((c) => c.name);
+            const createSql = strictDdlByTable
+              .get(tbl.name)
+              .replace(new RegExp(`CREATE\\s+TABLE\\s+IF\\s+NOT\\s+EXISTS\\s+${tbl.name}\\b`, 'i'), `CREATE TABLE ${tmpName}`);
+            db.exec(createSql);
+            const newCols = new Set(db.prepare(`PRAGMA table_info(${tmpName})`).all().map((c) => c.name));
+            const commonCols = targetCols.filter((c) => newCols.has(c));
+            if (commonCols.length > 0) {
+              const colList = commonCols.map((c) => `"${c}"`).join(', ');
+              db.exec(`INSERT INTO ${tmpName} (${colList}) SELECT ${colList} FROM ${tbl.name};`);
+            }
+            db.exec(`DROP TABLE ${tbl.name};`);
+            db.exec(`ALTER TABLE ${tmpName} RENAME TO ${tbl.name};`);
+          }
+          for (const idx of indexDefs) {
+            if (rebuildTargets.some((t) => t.name === idx.tbl_name)) {
+              db.exec(idx.sql);
+            }
+          }
+          const fkViolations = db.prepare('PRAGMA foreign_key_check;').all();
+          if (fkViolations.length > 0) {
+            throw new ArbiterError('ERR_MIGRATION_FK_VIOLATION', 500, 'Foreign key check failed during v3->v4 STRICT migration.', {
+              violations: fkViolations,
+            });
+          }
+        });
+      } finally {
+        db.exec('PRAGMA foreign_keys = ON;');
+      }
+    }
+  }
+
   if (userVer < SCHEMA_VERSION) {
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
   }
@@ -345,9 +499,14 @@ export function openLedgerDb(dbPath, { allowMemory = false, readOnly = false } =
     const db = new DatabaseSync(safePath, { readOnly: true });
     try {
       db.exec('PRAGMA busy_timeout = 5000;');
+      db.exec('PRAGMA foreign_keys = ON;');
+      const fkRow = db.prepare('PRAGMA foreign_keys;').get();
+      if (Number(fkRow?.foreign_keys) !== 1) {
+        throw new ArbiterError('ERR_SQLITE_FK_NOT_ENABLED', 500, 'SQLite foreign_keys pragma failed to enable on read-only connection.');
+      }
+      attachSqliteAuthorizer(db);
       const journalRow = db.prepare('PRAGMA journal_mode;').get();
       const syncRow = db.prepare('PRAGMA synchronous;').get();
-      const fkRow = db.prepare('PRAGMA foreign_keys;').get();
       const busyRow = db.prepare('PRAGMA busy_timeout;').get();
       const userVersionRow = db.prepare('PRAGMA user_version;').get();
 
@@ -384,10 +543,15 @@ export function openLedgerDb(dbPath, { allowMemory = false, readOnly = false } =
     db.exec('PRAGMA foreign_keys = ON;');
     db.exec(SCHEMA_SQL);
     migrateLegacyLedgerIfNeeded(db);
+    db.exec('PRAGMA foreign_keys = ON;');
+    const fkRow = db.prepare('PRAGMA foreign_keys;').get();
+    if (Number(fkRow?.foreign_keys) !== 1) {
+      throw new ArbiterError('ERR_SQLITE_FK_NOT_ENABLED', 500, 'SQLite foreign_keys pragma failed to enable.');
+    }
+    attachSqliteAuthorizer(db);
 
     const journalRow = db.prepare('PRAGMA journal_mode;').get();
     const syncRow = db.prepare('PRAGMA synchronous;').get();
-    const fkRow = db.prepare('PRAGMA foreign_keys;').get();
     const busyRow = db.prepare('PRAGMA busy_timeout;').get();
     const userVersionRow = db.prepare('PRAGMA user_version;').get();
 

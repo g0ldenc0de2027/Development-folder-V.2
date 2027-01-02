@@ -230,8 +230,8 @@ export function openCodeGraphStore(projectDir, {
     const delIncoming = db.prepare("DELETE FROM edges WHERE dst_id LIKE ? ESCAPE '\\'");
     const delUnres = db.prepare('DELETE FROM unresolved_refs WHERE file_path = ?');
     const delFile = db.prepare('DELETE FROM files WHERE path = ?');
-    const upsertFile = db.prepare('INSERT OR REPLACE INTO files (path, lang, content_hash, mtime_ms, byte_size, indexed_at) VALUES (?, ?, ?, ?, ?, ?)');
-    const insNode = db.prepare('INSERT OR REPLACE INTO nodes (id, file_path, name, kind, start_line, end_line, exported, signature, body_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    const upsertFile = db.prepare('INSERT INTO files (path, lang, content_hash, mtime_ms, byte_size, indexed_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET lang = excluded.lang, content_hash = excluded.content_hash, mtime_ms = excluded.mtime_ms, byte_size = excluded.byte_size, indexed_at = excluded.indexed_at');
+    const insNode = db.prepare('INSERT INTO nodes (id, file_path, name, kind, start_line, end_line, exported, signature, body_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET file_path = excluded.file_path, name = excluded.name, kind = excluded.kind, start_line = excluded.start_line, end_line = excluded.end_line, exported = excluded.exported, signature = excluded.signature, body_hash = excluded.body_hash');
     const insEdge = db.prepare('INSERT OR IGNORE INTO edges (src_id, dst_id, kind, provenance, line) VALUES (?, ?, ?, ?, ?)');
     const insUnres = db.prepare("INSERT INTO unresolved_refs (src_id, file_path, name_tail, kind, line, status, reason) VALUES (?, ?, ?, ?, ?, 'failed', ?)");
 
@@ -302,7 +302,7 @@ export function openCodeGraphStore(projectDir, {
       }
 
       const reResolved = resolveSymbolEdges();
-      db.prepare("INSERT OR REPLACE INTO graph_meta (key, value) VALUES ('last_indexed_at', ?)").run(nowIso);
+      db.prepare("INSERT INTO graph_meta (key, value) VALUES ('last_indexed_at', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(nowIso);
       db.exec('COMMIT;');
 
       const walResult = walValve.maybeCheckpoint({ afterBulkBackfill: true });

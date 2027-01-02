@@ -1091,19 +1091,18 @@ function Invoke-McpRequest {
             }
             $toolName = [string]$toolNameObj
             $toolArgs = if ($params.Contains('arguments')) { $params['arguments'] } else { @{} }
+            if ($null -ne $Context -and $Context.Contains('expectedCatalogSha256') -and -not [string]::IsNullOrWhiteSpace([string]$Context['expectedCatalogSha256'])) {
+                $pinRes = Test-McpToolCatalogPin -ExpectedCatalogSha256 ([string]$Context['expectedCatalogSha256'])
+                if (-not $pinRes.passed) {
+                    [ordered]@{ jsonrpc = '2.0'; id = $id; error = [ordered]@{ code = -32001; message = "CATALOG_PIN_MISMATCH:$($pinRes.currentSha256)" } }
+                    break
+                }
+            }
             try {
                 $res = Invoke-McpToolCall -Name $toolName -Arguments $toolArgs -Context $Context
-                [ordered]@{
-                    jsonrpc = '2.0'
-                    id      = $id
-                    result  = $res
-                }
+                [ordered]@{ jsonrpc = '2.0'; id = $id; result = $res }
             } catch {
-                [ordered]@{
-                    jsonrpc = '2.0'
-                    id      = $id
-                    error   = [ordered]@{ code = -32603; message = 'Internal error' }
-                }
+                [ordered]@{ jsonrpc = '2.0'; id = $id; error = [ordered]@{ code = -32603; message = 'Internal error' } }
             }
             break
         }
@@ -1132,6 +1131,12 @@ function Invoke-DfAgentsSync {
 
     $fullRoot = Assert-KbLocalPath -Path $ProjectRoot -MustExist:$true
     $targetRoot = if ([string]::IsNullOrWhiteSpace($OutDir)) { $fullRoot } else { Assert-KbLocalPath -Path $OutDir -MustExist:$false }
+    if (-not [string]::IsNullOrWhiteSpace($OutDir)) {
+        $relOut = [IO.Path]::GetRelativePath($fullRoot, $targetRoot)
+        if ([IO.Path]::IsPathRooted($relOut) -or $relOut -eq '..' -or $relOut.StartsWith('..\', [StringComparison]::Ordinal) -or $relOut.StartsWith('../', [StringComparison]::Ordinal)) {
+            throw "AGENTS_SYNC_OUTDIR_OUTSIDE_ROOT:$targetRoot"
+        }
+    }
     $lockPath = Join-Path $fullRoot 'rules/policy-lock.json'
     $agentsPath = Join-Path $fullRoot 'AGENTS.md'
     if (-not (Test-Path -LiteralPath $agentsPath -PathType Leaf)) { throw 'AGENTS_SYNC_SOURCE_MISSING' }
@@ -1304,11 +1309,7 @@ function Get-McpToolCatalogPin {
 
     foreach ($t in ($toolList | Sort-Object { [string]$_['name'] })) {
         $tName = [string]$t['name']
-        $canonObj = [ordered]@{
-            name        = $tName
-            description = [string]$t['description']
-            inputSchema = $t['inputSchema']
-        }
+        $canonObj = [ordered]@{ name = $tName; description = [string]$t['description']; inputSchema = $t['inputSchema']; annotations = $t['annotations'] }
         $canonJson = $canonObj | ConvertTo-Json -Depth 12 -Compress
         $tSha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($script:McpUtf8.GetBytes($canonJson))).ToLowerInvariant()
         $toolDigests[$tName] = $tSha
@@ -1357,23 +1358,6 @@ function Test-McpToolCatalogPin {
 
     $catalogMismatch = (-not [string]::IsNullOrWhiteSpace($ExpectedCatalogSha256) -and ($pin.catalogSha256 -cne $ExpectedCatalogSha256.Trim().ToLowerInvariant()))
     $passed = (-not $catalogMismatch) -and ($drifted.Count -eq 0)
-
-    return [pscustomobject][ordered]@{
-        status         = if ($passed) { 'PASS' } else { 'RUG_PULL_DETECTED' }
-        passed         = $passed
-        toolCount      = $pin.toolCount
-        currentSha256  = $pin.catalogSha256
-        expectedSha256 = $ExpectedCatalogSha256
-        driftedTools   = @($drifted | Select-Object -Unique | Sort-Object)
-    }
+    return [pscustomobject][ordered]@{ status = if ($passed) { 'PASS' } else { 'RUG_PULL_DETECTED' }; passed = $passed; toolCount = $pin.toolCount; currentSha256 = $pin.catalogSha256; expectedSha256 = $ExpectedCatalogSha256; driftedTools = @($drifted | Select-Object -Unique | Sort-Object) }
 }
-
-Export-ModuleMember -Function @(
-    'Get-McpToolDefinitions',
-    'Get-McpToolCatalogPin',
-    'Test-McpToolCatalogPin',
-    'ConvertTo-McpStrictBool',
-    'Invoke-McpToolCall',
-    'Invoke-McpRequest',
-    'Invoke-DfAgentsSync'
-)
+Export-ModuleMember -Function @('Get-McpToolDefinitions', 'Get-McpToolCatalogPin', 'Test-McpToolCatalogPin', 'ConvertTo-McpStrictBool', 'Invoke-McpToolCall', 'Invoke-McpRequest', 'Invoke-DfAgentsSync')

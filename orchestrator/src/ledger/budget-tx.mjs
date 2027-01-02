@@ -37,9 +37,16 @@ function assertScopedBudgetCapInTx(db, {
 }) {
   if (!idValue) return;
   const scopeRow = db.prepare(`SELECT budget_cap_usd FROM ${table} WHERE ${idColumn} = ?`).get(idValue);
-  if (!scopeRow) return;
+  if (!scopeRow || scopeRow.budget_cap_usd === null || scopeRow.budget_cap_usd === undefined) return;
   const rawCap = Number(scopeRow.budget_cap_usd);
-  if (!Number.isFinite(rawCap) || rawCap <= 0) return;
+  if (!Number.isFinite(rawCap) || rawCap <= 0) {
+    throw new ArbiterError(
+      'ERR_INVALID_SCOPED_BUDGET_CAP',
+      400,
+      `${scopeType} "${idValue}" has invalid budget_cap_usd (${String(scopeRow.budget_cap_usd)}); failing closed.`,
+      { projectId, [idColumn]: idValue, specEpoch, budgetCapUsd: scopeRow.budget_cap_usd }
+    );
+  }
   const scopeCap = roundUsd(rawCap);
   const committedRow = db.prepare(`
     SELECT COALESCE(SUM(
@@ -264,6 +271,14 @@ export function recordIncrementalSpend(db, {
   worstCaseEstimateUsd = null,
   nowUtc = new Date().toISOString()
 }) {
+  if (typeof spendEventId !== 'string' || !spendEventId.trim()) {
+    throw new ArbiterError(
+      'ERR_SPEND_EVENT_ID_REQUIRED',
+      400,
+      'spendEventId is required for idempotent recordIncrementalSpend.',
+      { reservationId }
+    );
+  }
   const validatedDelta = validateOptionalCostUsd(deltaUsd, 'deltaUsd') ?? 0;
   const validatedWorstCase = validateOptionalCostUsd(worstCaseEstimateUsd, 'worstCaseEstimateUsd');
 

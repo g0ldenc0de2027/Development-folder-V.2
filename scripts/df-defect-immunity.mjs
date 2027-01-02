@@ -27,6 +27,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanGitEnv, readUtf8StripBom, relPosix, walkRepoFiles } from './lib/gate-utils.mjs';
 import { loadDebtRegister, runImmunityV2Rules } from './lib/defect-immunity-v2.mjs';
+import { scanOracleSource } from './verify-test-oracles.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(HERE, '..');
@@ -287,9 +288,17 @@ function checkImm05TempDirAndOracleHygiene(repoRoot, addFinding) {
     }
   }
 
-  const oracles = readTextIfExists(path.join(repoRoot, 'scripts', 'verify-test-oracles.mjs'));
-  if (oracles !== null && !oracles.includes('describe|t)\\.skip')) {
-    addFinding('IMM-05', 'scripts/verify-test-oracles.mjs', 'ORACLE001 regex does not catch Node `t.skip(...)`');
+  // A3-039: functional probe of scanOracleSource instead of raw regex substring checks.
+  const tSkipHits = scanOracleSource('probe.test.mjs', "import test from 'node:test'; test('a', (t) => { t.skip('x'); });");
+  if (!tSkipHits.some((h) => h.ruleId === 'ORACLE001')) {
+    addFinding('IMM-05', 'scripts/verify-test-oracles.mjs', 'ORACLE001 failed functional probe for Node `t.skip(...)`');
+  }
+  const gassHits = scanOracleSource(
+    'probe.test.mjs',
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport fs from 'node:fs';\ntest('fake', () => { assert.ok(/x/.test(fs.readFileSync('a.mjs', 'utf8'))); });",
+  );
+  if (!gassHits.some((h) => h.ruleId === 'ORACLE011')) {
+    addFinding('IMM-05', 'scripts/verify-test-oracles.mjs', 'ORACLE011 failed functional GASS probe for stdlib-only ESM import');
   }
 
   const checkwash = readTextIfExists(path.join(repoRoot, 'scripts', 'verify-diff-checkwash.mjs'));

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs as nodeParseArgs } from 'node:util';
 import { ControlConfigStore, PLUGIN_ROOT, resolveWorkspaceRoots } from '../src/core/config-store.mjs';
+import { DEFAULT_CANONICAL_IJ_DATA_DIR, isPathInsideDir } from '../src/core/improvement-journal-store.mjs';
 import { redactSecrets } from '../src/core/redaction.mjs';
 import { createImprovementJournalModule } from '../src/modules/improvement-journal.mjs';
 
@@ -48,12 +49,12 @@ function isSymlinkChain(targetPath) {
  */
 function resolveJournalDataDir(explicitDir = '') {
   const fromFlag = String(explicitDir || '').trim();
-  if (fromFlag) return path.resolve(fromFlag);
   const fromEnv = String(process.env.DF_CONTROL_DATA_DIR || process.env.PLUGIN_DATA || '').trim();
-  if (fromEnv) return path.resolve(fromEnv);
-  const livePluginData = path.join(os.homedir(), '.gemini', 'antigravity', 'plugin_data', 'df-control-center');
-  if (fsSync.existsSync(livePluginData)) return livePluginData;
-  return '';
+  const resolved = path.resolve(fromFlag || fromEnv || DEFAULT_CANONICAL_IJ_DATA_DIR);
+  if (isPathInsideDir(resolved, PLUGIN_ROOT)) {
+    throw new Error('IJ_PLUGIN_ROOT_FORBIDDEN: refusing to write improvement-journal.sqlite inside pluginRoot');
+  }
+  return resolved;
 }
 
 async function readStdinLimited(maxBytes = MAX_STDIN_BYTES) {

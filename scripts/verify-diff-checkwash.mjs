@@ -293,7 +293,13 @@ export function scanDiffCheckwash(diffText, { repoRoot = '', baseRef = '', subtr
             file: target,
             detail: `Ratchet cap raised for "${key}": ${remMap.get(key)} -> ${nextVal}`,
           });
-        } else if (!remMap.has(key) && Number.isFinite(nextVal) && nextVal > 0 && /test-oracle-baseline\.json$/i.test(target)) {
+        } else if (
+          !remMap.has(key)
+          && Number.isFinite(nextVal)
+          && nextVal > 0
+          && key !== 'schemaVersion'
+          && !/^(?:target|min)/i.test(key)
+        ) {
           findings.push({
             ruleId: 'CHECKWASH-BASELINE-RAISE',
             severity: 'ERROR',
@@ -316,18 +322,19 @@ export function scanDiffCheckwash(diffText, { repoRoot = '', baseRef = '', subtr
           const removedIds = new Set();
           const remFloors = new Map();
           const addFloors = new Map();
+          const multilineFloorRe = /"id"\s*:\s*"(DEBT-[A-Za-z0-9_-]+)"[\s\S]{0,400}?"floorKillRatePct"\s*:\s*(-?\d+(?:\.\d+)?)/g;
           for (const h of f.hunks) {
+            const remJoined = h.removed.join('\n');
+            const addJoined = h.added.join('\n');
+            for (const m of remJoined.matchAll(multilineFloorRe)) remFloors.set(m[1], Number(m[2]));
+            for (const m of addJoined.matchAll(multilineFloorRe)) addFloors.set(m[1], Number(m[2]));
             for (const r of h.removed) {
               const m = r.match(/"id"\s*:\s*"(DEBT-[A-Za-z0-9_-]+)"/);
               if (m) removedIds.add(m[1]);
-              const fm = r.match(/"id"\s*:\s*"(DEBT-[A-Za-z0-9_-]+)"[^}]*"floorKillRatePct"\s*:\s*(-?\d+(?:\.\d+)?)/);
-              if (fm) remFloors.set(fm[1], Number(fm[2]));
             }
             for (const a of h.added) {
               const m = a.match(/"id"\s*:\s*"(DEBT-[A-Za-z0-9_-]+)"/);
               if (m) addedIds.add(m[1]);
-              const fm = a.match(/"id"\s*:\s*"(DEBT-[A-Za-z0-9_-]+)"[^}]*"floorKillRatePct"\s*:\s*(-?\d+(?:\.\d+)?)/);
-              if (fm) addFloors.set(fm[1], Number(fm[2]));
             }
           }
           for (const id of addedIds) {
@@ -559,7 +566,40 @@ function runSelfTest() {
     throw new Error(`SELFTEST_FAIL:debt_snapshot_immutability=${JSON.stringify(snapFindings)}`);
   }
 
-  console.log('DIFF-CHECKWASH-SELFTEST=PASS cases=11');
+  // A3-012: new non-zero key in ANY of the 5 ratchet configs must trigger CHECKWASH-BASELINE-RAISE.
+  for (const cfgFile of ['config/shelfware-baseline.json', 'config/architecture-budget.json']) {
+    const newKeyDiff = [
+      `diff --git a/${cfgFile} b/${cfgFile}`,
+      '@@ -2,2 +2,3 @@',
+      '+  "maxExtraLoophole": 5,',
+    ].join('\n');
+    const rNew = scanDiffCheckwash(newKeyDiff);
+    if (!rNew.findings.some((f) => f.ruleId === 'CHECKWASH-BASELINE-RAISE')) {
+      throw new Error(`SELFTEST_FAIL:a3_012_new_key_not_caught:${cfgFile}`);
+    }
+  }
+
+  // A3-040: multiline pretty-printed floorKillRatePct drop must trigger CHECKWASH-BASELINE-RAISE.
+  const multiFloorDiff = [
+    'diff --git a/config/remediation-debt-register.json b/config/remediation-debt-register.json',
+    '@@ -10,4 +10,4 @@',
+    '-    {',
+    '-      "id": "DEBT-042",',
+    '-      "ruleId": "IMM-13",',
+    '-      "floorKillRatePct": 40',
+    '-    },',
+    '+    {',
+    '+      "id": "DEBT-042",',
+    '+      "ruleId": "IMM-13",',
+    '+      "floorKillRatePct": 20',
+    '+    },',
+  ].join('\n');
+  const rMultiFloor = scanDiffCheckwash(multiFloorDiff);
+  if (!rMultiFloor.findings.some((f) => f.ruleId === 'CHECKWASH-BASELINE-RAISE')) {
+    throw new Error(`SELFTEST_FAIL:a3_040_multiline_floor=${JSON.stringify(rMultiFloor.findings)}`);
+  }
+
+  console.log('DIFF-CHECKWASH-SELFTEST=PASS cases=13');
 }
 
 function main() {
@@ -588,6 +628,7 @@ function main() {
     }
   } else {
     const res = spawnSync('git', ['--no-pager', '-c', 'core.quotepath=false', 'diff', '-U3', `${baseRef}...HEAD`], {
+      cwd: repoRoot ? path.resolve(repoRoot) : process.cwd(),
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
       timeout: 15000,

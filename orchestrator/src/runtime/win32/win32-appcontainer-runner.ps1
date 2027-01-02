@@ -21,6 +21,8 @@ $rawMax = [Environment]::GetEnvironmentVariable('DF_APPC_MAX_BYTES')
 $maxBytes = if ($rawMax) { [long]$rawMax } else { 262144L }
 $envJson = [string][Environment]::GetEnvironmentVariable('DF_APPC_ENV_JSON')
 $stdinBase64 = [string][Environment]::GetEnvironmentVariable('DF_APPC_STDIN_B64')
+$ephemeralFlag = ([string][Environment]::GetEnvironmentVariable('DF_APPC_EPHEMERAL')) -ne '0'
+$allowSpawnFlag = ([string][Environment]::GetEnvironmentVariable('DF_APPC_ALLOW_SPAWN')) -ne '0'
 
 Get-ChildItem Env:DF_APPC_* -ErrorAction SilentlyContinue | Remove-Item -ErrorAction SilentlyContinue
 
@@ -81,6 +83,8 @@ namespace DfV2Sandbox {
     static readonly IntPtr PROC_THREAD_ATTRIBUTE_HANDLE_LIST = (IntPtr)0x00020002;
     static readonly IntPtr PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = (IntPtr)0x00020009;
     static readonly IntPtr PROC_THREAD_ATTRIBUTE_JOB_LIST = (IntPtr)0x0002000D;
+    static readonly IntPtr PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY = (IntPtr)0x0002000E;
+    const int PROCESS_CREATION_CHILD_PROCESS_RESTRICTED = 0x01;
     static readonly IntPtr INVALID_HANDLE_VALUE = (IntPtr)(-1);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -270,11 +274,14 @@ namespace DfV2Sandbox {
       return ptr;
     }
 
-    public static string EnsureProfile(string profileName) {
+    public static string EnsureProfile(string profileName, bool ephemeral) {
       IntPtr sidPtr = IntPtr.Zero;
       try {
         int hr = CreateAppContainerProfile(profileName, "DF V2 Sandbox", "Ephemeral DF AppContainer", IntPtr.Zero, 0, out sidPtr);
         if (hr == ERROR_ALREADY_EXISTS) {
+          if (ephemeral) {
+            throw new InvalidOperationException("PROFILE_COLLISION_EPHEMERAL");
+          }
           hr = DeriveAppContainerSidFromAppContainerName(profileName, out sidPtr);
         }
         if (hr != 0 || sidPtr == IntPtr.Zero) {
@@ -322,7 +329,7 @@ namespace DfV2Sandbox {
 
     public static AppContainerResult Run(
       string profileName, string appPath, string cmdLine, string cwd,
-      string capSidsCsv, int timeoutMs, long maxBytes, string[] envEntries, string stdinBase64) {
+      string capSidsCsv, int timeoutMs, long maxBytes, string[] envEntries, string stdinBase64, bool allowProcessSpawn) {
       var res = new AppContainerResult();
       IntPtr acSid = IntPtr.Zero;
       IntPtr capArrayPtr = IntPtr.Zero;
@@ -332,6 +339,7 @@ namespace DfV2Sandbox {
       bool attrReady = false;
       IntPtr handlesPtr = IntPtr.Zero;
       IntPtr jobPtr = IntPtr.Zero;
+      IntPtr childPolicyPtr = IntPtr.Zero;
       IntPtr job = IntPtr.Zero;
       IntPtr envBlockPtr = IntPtr.Zero;
       IntPtr rIn = IntPtr.Zero, wIn = IntPtr.Zero;
@@ -410,10 +418,11 @@ namespace DfV2Sandbox {
           stdInHandle = nul;
         }
 
+        int attrCount = allowProcessSpawn ? 3 : 4;
         IntPtr attrSize = IntPtr.Zero;
-        InitializeProcThreadAttributeList(IntPtr.Zero, 3, 0, ref attrSize);
+        InitializeProcThreadAttributeList(IntPtr.Zero, attrCount, 0, ref attrSize);
         attrList = Marshal.AllocHGlobal(attrSize);
-        if (!InitializeProcThreadAttributeList(attrList, 3, 0, ref attrSize)) {
+        if (!InitializeProcThreadAttributeList(attrList, attrCount, 0, ref attrSize)) {
           res.ErrorCode = "INIT_ATTR_FAILED_" + Marshal.GetLastWin32Error();
           return res;
         }
@@ -438,6 +447,15 @@ namespace DfV2Sandbox {
         if (!UpdateProcThreadAttribute(attrList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobPtr, (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero)) {
           res.ErrorCode = "ATTR_JOB_FAILED_" + Marshal.GetLastWin32Error();
           return res;
+        }
+
+        if (!allowProcessSpawn) {
+          childPolicyPtr = Marshal.AllocHGlobal(sizeof(int));
+          Marshal.WriteInt32(childPolicyPtr, PROCESS_CREATION_CHILD_PROCESS_RESTRICTED);
+          if (!UpdateProcThreadAttribute(attrList, 0, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, childPolicyPtr, (IntPtr)sizeof(int), IntPtr.Zero, IntPtr.Zero)) {
+            res.ErrorCode = "ATTR_CHILD_POLICY_FAILED_" + Marshal.GetLastWin32Error();
+            return res;
+          }
         }
 
         envBlockPtr = BuildEnvBlock(envEntries);
@@ -528,6 +546,7 @@ namespace DfV2Sandbox {
         if (attrList != IntPtr.Zero) Marshal.FreeHGlobal(attrList);
         if (handlesPtr != IntPtr.Zero) Marshal.FreeHGlobal(handlesPtr);
         if (jobPtr != IntPtr.Zero) Marshal.FreeHGlobal(jobPtr);
+        if (childPolicyPtr != IntPtr.Zero) Marshal.FreeHGlobal(childPolicyPtr);
         if (secCapPtr != IntPtr.Zero) Marshal.FreeHGlobal(secCapPtr);
         if (capArrayPtr != IntPtr.Zero) Marshal.FreeHGlobal(capArrayPtr);
         foreach (var pCap in capSidPtrs) LocalFree(pCap);
@@ -541,12 +560,12 @@ namespace DfV2Sandbox {
 
 switch ($Action) {
     'ensure' {
-        [DfV2Sandbox.AppContainerRunner]::EnsureProfile($profileName)
+        [DfV2Sandbox.AppContainerRunner]::EnsureProfile($profileName, $ephemeralFlag)
     }
     'run' {
         $r = [DfV2Sandbox.AppContainerRunner]::Run(
             $profileName, $appPath, $cmdLine, $cwd,
-            $capSidsCsv, $timeoutMs, $maxBytes, $envEntries, $stdinBase64
+            $capSidsCsv, $timeoutMs, $maxBytes, $envEntries, $stdinBase64, $allowSpawnFlag
         )
         $r | ConvertTo-Json -Compress
     }

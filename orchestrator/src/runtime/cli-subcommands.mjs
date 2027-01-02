@@ -261,16 +261,41 @@ export function runPlanWaveCommand({ dbPath = '', ledgerStatus = null, flags = {
     reviewer: { vendor: 'tencent', model: 'hy4.1-flash', contextId: 'b', promptHash: 'p2', family: 'hunyuan' },
   });
 
-  let routingReady = false;
-  try {
-    routingReady = Boolean(routeTaskAcrossFleet([], {}));
-  } catch (err) {
-    routingReady = err?.code === 'ERR_NO_ELIGIBLE_ROUTABLE_AGENT';
-  }
-  let leadWriteGuardReady = false;
-  try { validateLeadWriteAssignment({ agent: { enabled: false } }); } catch (err) { leadWriteGuardReady = err?.code === 'ERR_AGENT_NOT_ELIGIBLE'; }
-  let crossVendorGuardReady = false;
-  try { assertCrossVendorReviewEligible({}); } catch (err) { crossVendorGuardReady = err?.code === 'ERR_REVIEW_CONTEXT_NOT_ISOLATED'; }
+  const routingProbe = routeTaskAcrossFleet(
+    [{
+      providerId: 'probe-a',
+      modelId: 'probe-model',
+      vendorFamily: 'probe',
+      channel: 'CLI',
+      enabled: true,
+      healthLight: 'GREEN',
+      quotaRemainingPct: 80,
+      costPer1kTokensUsd: 0.001,
+      successRate: 0.95,
+    }],
+    { taskId: 'T-000', dataClass: 'INTERNAL', riskTier: 'C1' },
+  );
+  const routingReady = Boolean(routingProbe && routingProbe.selected);
+  const leadWriteCheck = validateLeadWriteAssignment({
+    agent: {
+      providerId: 'lead-probe',
+      enabled: true,
+      healthLight: 'GREEN',
+      canWrite: true,
+      role: 'LEAD_HYBRID',
+    },
+    task: { taskId: 'T-000', ownerRole: 'LEAD_HYBRID' },
+  });
+  const leadWriteGuardReady = Boolean(leadWriteCheck?.allowed !== false);
+  const crossVendorCheck = assertCrossVendorReviewEligible({
+    taskId: 'T-000',
+    author: { providerId: 'author-a', vendorFamily: 'vendor-a', binaryId: 'bin-a' },
+    reviewer: { providerId: 'reviewer-b', vendorFamily: 'vendor-b', binaryId: 'bin-b' },
+    confidentialityLevel: 'C2',
+    contextIsolated: true,
+    lineageShared: false,
+  });
+  const crossVendorGuardReady = Boolean(crossVendorCheck?.eligibleForTrainQueued === true);
 
   return {
     command: 'plan-wave',

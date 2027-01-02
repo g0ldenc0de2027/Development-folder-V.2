@@ -77,7 +77,15 @@ export function buildHygieneEnv(baseEnv = process.env, extraEnv = {}) {
     'GIT_DIR',
     'GIT_WORK_TREE',
     'GIT_INDEX_FILE',
+    'NODE_OPTIONS',
+    'DOCKER_AUTH_CONFIG',
+    'DATABASE_URL',
   ]);
+  const sensitiveKeyRe = /(?:^|_)(?:API_KEY|ACCESS_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PWD|CREDENTIALS?|AUTH_CONFIG|AUTH_TOKEN|PRIVATE_KEY|CONNSTR|CONNECTION_STRING|DATABASE_URL|REDIS_URL|MONGO(?:DB)?_URL|POSTGRES(?:QL)?_URL|MYSQL_URL|AMQP_URL|NODE_OPTIONS)(?:_|$)/i;
+  const isBlockedKey = (k) => {
+    const upper = String(k || '').toUpperCase();
+    return blockedKeys.has(upper) || upper.startsWith('DF_JOB_') || upper.startsWith('DF_APPC_') || sensitiveKeyRe.test(upper);
+  };
 
   const isWin = process.platform === 'win32';
   const clean = {};
@@ -101,7 +109,7 @@ export function buildHygieneEnv(baseEnv = process.env, extraEnv = {}) {
 
   for (const [k, v] of Object.entries(baseEnv || {})) {
     if (v === undefined || v === null) continue;
-    if (blockedKeys.has(k.toUpperCase())) continue;
+    if (isBlockedKey(k)) continue;
     setEnv(k, v);
   }
 
@@ -118,8 +126,10 @@ export function buildHygieneEnv(baseEnv = process.env, extraEnv = {}) {
     : '-Dorg.gradle.daemon=false');
   setEnv('GIT_TERMINAL_PROMPT', '0');
 
+  const leasePlaceholderRe = /^__DF_LEASE_[0-9a-f]{16}__$/;
   for (const [k, v] of Object.entries(extraEnv || {})) {
     if (v === undefined || v === null) delEnv(k);
+    else if (isBlockedKey(k) && !(typeof v === 'string' && leasePlaceholderRe.test(v))) continue;
     else setEnv(k, v);
   }
 
@@ -361,6 +371,7 @@ export async function runWithWin32JobObject({
         DF_JOB_CWD: String(cwd || ''),
         DF_JOB_TIMEOUT: String(safeTimeout),
         DF_JOB_MAX_BYTES: String(safeCap),
+        DF_JOB_ENV_JSON: JSON.stringify(cleanEnv),
       },
     },
   );

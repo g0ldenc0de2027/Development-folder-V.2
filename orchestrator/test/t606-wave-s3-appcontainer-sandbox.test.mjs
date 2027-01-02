@@ -53,7 +53,9 @@ test('T-606 isobox capability algebra: intersect, union, default-deny unknown ke
   });
   assert.equal(p3.effective.networkInternet, false);
   assert.equal(p3.effective.networkLoopback, true);
-  assert.deepEqual(p3.capabilitySids, ['S-1-15-3-3']);
+  // Z2-007: networkLoopback must NEVER map to S-1-15-3-3 (privateNetworkClientServer = LAN).
+  assert.deepEqual(p3.capabilitySids, []);
+  assert.ok(p3.denied.includes('networkLoopback_lan_sid_blocked'));
 });
 
 test('T-606 AppContainer sandbox self-probe blocks outside writes & P0 writes while allowing P1 workspace writes', async () => {
@@ -123,6 +125,7 @@ test('T-615 IMP-0353: buildAppContainerEnv uses strict allowlist and partial ica
       DF_APPC_LEAK: 'blocked',
       GIT_ASKPASS: 'still-blocked',
     },
+    { allowedExtraKeys: ['DF_ALLOWED_CHILD'] },
   );
   assert.equal(scrubbed.SystemRoot, 'C:\\Windows');
   assert.equal(scrubbed.DF_ALLOWED_CHILD, 'ok-val');
@@ -192,6 +195,7 @@ test('T-615 IMP-0342/0353: live AppContainer isolates host env, forwards env/std
       cwd: tmp,
       workspaceDir: tmp,
       env: { DF_ALLOWED_CHILD: 'ok-val-615' },
+      allowedExtraEnvKeys: ['DF_ALLOWED_CHILD'],
       logDir,
       runLabel: 'env-check',
       sandboxMode: 'appcontainer',

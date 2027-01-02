@@ -226,6 +226,7 @@ export function estimatePreRunCostAndQuota({
   budgetLimitUsd = null,
   spentUsd = 0,
   atUtc = '',
+  freeOnly = false,
 } = {}) {
   const safeAgents = Math.max(1, Math.min(32, Math.floor(Number(agentCount) || 1)));
   const inputTokens = clampNonNegInt(estimatedInputTokens);
@@ -238,6 +239,7 @@ export function estimatePreRunCostAndQuota({
     pricingCatalog,
     customPricing,
     atUtc,
+    freeOnly,
   });
 
   const perAgentRaw = estimateCostUsd({
@@ -264,7 +266,7 @@ export function estimatePreRunCostAndQuota({
     projectedQuotaRemainingPct = round2(Math.max(0, Math.min(100, qRemNum - projectedQuotaUsePct)));
   }
 
-  const isUnpriced = effectiveRate.rateSource === 'unconfigured' && (inputTokens + outputTokens) > 0;
+  const isUnpriced = effectiveRate.rateSource === 'unconfigured';
   const hasBudgetLimit = budgetLimitUsd !== null && budgetLimitUsd !== undefined && budgetLimitUsd !== '';
   const budgetGate = isUnpriced && hasBudgetLimit
     ? {
@@ -450,6 +452,11 @@ export function buildFinOpsGovernanceSummary({
   const totalRuns = totalRunsFromArb > 0 ? totalRunsFromArb : totalRunsFallback;
 
   const allTimeCostUsd = clampNonNeg(snap?.totals?.allTime?.estimatedApiCostUsd);
+  const hasArbCost = arbRows.some((r) => r?.costUsdTotal !== undefined || r?.costUsd !== undefined);
+  const arbiterCostUsd = hasArbCost
+    ? arbRows.reduce((s, r) => s + clampNonNeg(r?.costUsdTotal ?? r?.costUsd), 0)
+    : 0;
+  const costScope = totalRunsFromArb > 0 && hasArbCost ? 'arbiter' : 'fleet';
   const rawMonthCost = snap?.totals?.month?.estimatedApiCostUsd;
   const monthCostInput = rawMonthCost === undefined || rawMonthCost === null ? 0 : rawMonthCost;
   const rawRecorded = snap?.totals?.allTime?.recordedCostUsd;
@@ -458,12 +465,13 @@ export function buildFinOpsGovernanceSummary({
     && Number.isFinite(Number(rawRecorded)) && Number(rawRecorded) >= 0
     && (Number(rawRecorded) > 0 || explicitZeroRecorded || allTimeCostUsd === 0);
 
-  const costPerOutcome = computeCostPerAcceptedOutcome({
-    totalCostUsd: allTimeCostUsd,
+  const rawCostPerOutcome = computeCostPerAcceptedOutcome({
+    totalCostUsd: costScope === 'arbiter' ? arbiterCostUsd : allTimeCostUsd,
     acceptedOutcomes,
     totalRuns,
     firstPassOutcomes: firstPassFromArb,
   });
+  const costPerOutcome = { ...rawCostPerOutcome, costScope };
 
   const monthlyLimitUsd = controlConfig?.finopsBudget?.monthlyLimitUsd ?? null;
   const budgetGate = evaluateBudgetGate({

@@ -73,9 +73,10 @@ if (-not $nodeCmd) {
     throw 'NODE_EXECUTABLE_NOT_FOUND'
 }
 $nodePath = $nodeCmd.Source
-$effectiveDataDir = if ($DataDir) { $DataDir } elseif ($env:DF_CONTROL_DATA_DIR) { $env:DF_CONTROL_DATA_DIR } else { $pluginRoot }
+$canonicalDataDir = Join-Path $HOME '.gemini\antigravity\plugin_data\df-control-center'
+$effectiveDataDir = if ($DataDir) { $DataDir } elseif ($env:DF_CONTROL_DATA_DIR) { $env:DF_CONTROL_DATA_DIR } else { $canonicalDataDir }
 $effectiveDataDir = $effectiveDataDir.TrimEnd('\')
-if (-not $effectiveDataDir) { $effectiveDataDir = $pluginRoot.TrimEnd('\') }
+if (-not $effectiveDataDir) { $effectiveDataDir = $canonicalDataDir }
 $parsedHotkey = Parse-HotkeySpec -Spec $Hotkey
 
 if ($DryRun) {

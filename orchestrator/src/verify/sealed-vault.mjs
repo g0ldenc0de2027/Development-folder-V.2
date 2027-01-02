@@ -1,8 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { ArbiterError, withImmediateTx } from '../ledger/db.mjs';
+import { ArbiterError, openStrictSqliteDb, withImmediateTx } from '../ledger/db.mjs';
 import { hardenNtfsDaclSync } from '../runtime/ntfs-acl.mjs';
 import { scanWeakTestsAst, verifyRedFirstCheck } from './red-first-and-mutation.mjs';
 
@@ -259,7 +258,7 @@ export class BugOutbox {
       // The adjacent SQLite file carries only the writer lock. The JSON remains the backup and read format.
       const lockFile = `${this.#persistFile}.lock.sqlite`;
       const lockExisted = fs.existsSync(lockFile);
-      const lock = new DatabaseSync(lockFile);
+      const lock = openStrictSqliteDb(lockFile, { requireForeignKeys: false });
       try {
         // Persistent snapshots are flushed before publication, so sustained writers can wait several seconds.
         lock.exec(`PRAGMA busy_timeout = ${this.#lockTimeoutMs};`);

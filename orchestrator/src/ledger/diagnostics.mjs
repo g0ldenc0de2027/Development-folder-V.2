@@ -161,7 +161,14 @@ export function runArbiterDiagnostics(dbPath, { verifyChain = true, checkIntegri
         if (lease && typeof lease.expires_utc === 'string' && lease.expires_utc < nowUtc) {
           leaseExpired = true;
         }
-      } catch {}
+      } catch (leaseErr) {
+        leaseExpired = null;
+        findings.push({
+          severity: 'ERROR',
+          code: 'ARBITER_LEASE_READ_FAILED',
+          message: `Failed reading coordinator_leases: ${leaseErr?.message || String(leaseErr)}.`,
+        });
+      }
     }
 
     if (sqliteIntegrityOk === false) {
