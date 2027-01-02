@@ -478,7 +478,7 @@ function render() {
         <div class="cc-header-left">
           <div class="cc-brand">
             <div class="cc-logo">DF</div>
-            <div><div class="cc-brand-title">DF Control Center</div><div class="cc-brand-ver">v${esc(d.version || '1.0.0-v3.27')}</div></div>
+            <div><div class="cc-brand-title">DF Control Center</div><div class="cc-brand-ver">v${esc(d.version || '1.0.0-v3.28')}</div></div>
           </div>
           ${isCalmMin ? '' : `<nav class="cc-top-nav" aria-label="Главное горизонтальное меню">
             ${groups.map((g) => { const badge = groupBadge(g.id); const isAct = g.id === activeGroupId && !state.operatorMode && !state.createProjectMode && !state.specStudioMode; return `<button class="cc-top-tab ${isAct ? 'active' : ''}" data-action="switch-group" data-group="${esc(g.id)}">${dfIcon(GROUP_ICONS[g.id] || 'info', { size: 13 })}<span>${esc(g.title)}</span>${badge ? `<span class="cc-top-badge">${esc(badge)}</span>` : ''}</button>`; }).join('')}

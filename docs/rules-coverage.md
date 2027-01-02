@@ -7,7 +7,7 @@
 
 **Актуальные счётчики реестра:** `41 MCP`, `40 KB`, `22 CLI`, `9 профилей`.
 
-| Правило | Механизм / свидетельство (`KB` и `V2 1.0.0-v3.27`) | Охват и честный пробел |
+| Правило | Механизм / свидетельство (`KB` и `V2 1.0.0-v3.28`) | Охват и честный пробел |
 |---|---|---|
 | 1 | `scripts/kb.ps1`, Schema 2 `catalog.json`, `df kb index/recall/graph/promote/inbox/accept`, `kb-lite`/`kb-mcp`/`kb-chunks`/`kb-graph`/`kb-inbox` | Работает локально с FTS5 (`winsqlite3.dll`), темпоральными рёбрами, ACL/audience на уровне записей и федерацией `-IncludeShared` + `data/knowledge/inbox/`. Пробелы: ручной `promote`/`accept`, parser isolation/OCR-ASR для вложений — future `v2.0` scope |
 | 2 | `df task new/index/audit/gc`, карточки `tasks/T-*.md`, ограниченный scope-review | Автоматизирован аудит зависших карточек и branch/worktree гигиена; глубокий смысловой аудит выполняется по триггерам |

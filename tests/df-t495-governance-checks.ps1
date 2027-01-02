@@ -72,10 +72,10 @@ Write-CheckResult (
 
 $rulesCoverage = [IO.File]::ReadAllText((Join-Path $repoRoot 'docs/rules-coverage.md'), $utf8)
 Write-CheckResult (
-    $rulesCoverage.Contains('1.0.0-v3.27') -and
+    $rulesCoverage.Contains('1.0.0-v3.28') -and
     $rulesCoverage.Contains('41 MCP') -and
     -not $rulesCoverage.Contains('v3.19')
-) 'G03: docs/rules-coverage.md references 1.0.0-v3.27 and 41 MCP (no stale v3.19)'
+) 'G03: docs/rules-coverage.md references 1.0.0-v3.28 and 41 MCP (no stale v3.19)'
 
 # WB-03: zero personal user paths in the provider catalog
 $catalogPath = Join-Path $repoRoot 'control-center/providers-catalog.json'
