@@ -5,7 +5,13 @@ import path from 'node:path';
 import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createControlCenterContext, createControlCenterMcpServer } from '../src/server/mcp-server.mjs';
+import {
+  TOKEN_WATCH_RESOURCE_URI,
+  UI_RESOURCE_URI,
+  createControlCenterContext,
+  createControlCenterMcpServer,
+  injectAppTokenMeta,
+} from '../src/server/mcp-server.mjs';
 import { createModuleRegistry } from '../src/modules/registry.mjs';
 import {
   assertToolVisibilityAllowed,
@@ -305,4 +311,100 @@ test('S1-01 (IMP-0468): retained df://evidence/* enforces tool visibility and ca
   assert.equal(appListed.resources.some((r) => r.uri === appOnlyUri), true);
   const appRead = await appClient.readResource({ uri: appOnlyUri });
   assert.ok(appRead.contents?.[0]?.text.includes('APP_ONLY_SECRET_'));
+});
+
+test('T-626: injectAppTokenMeta injects safe token meta without altering CSP/script tags', () => {
+  const sample = '<!doctype html><html><head>\n  <meta http-equiv="Content-Security-Policy" content="script-src \'sha256-abc=\'" />\n  <meta name="df-app-token" content="stale-token-000000" />\n</head><body><script type="module">console.log(1)</script></body></html>';
+  const tok = 'valid_Token-1234.567890';
+  const out = injectAppTokenMeta(sample, tok);
+  assert.equal(out.includes(`<meta name="df-app-token" content="${tok}" />`), true);
+  assert.equal(out.includes('stale-token-000000'), false);
+  assert.equal(out.includes("script-src 'sha256-abc='"), true);
+  assert.equal(out.includes('<script type="module">console.log(1)</script>'), true);
+
+  // Reject unsafe token strings (attribute/HTML injection or too short)
+  assert.equal(injectAppTokenMeta(sample, 'bad"token<script>alert(1)</script>'), sample);
+  assert.equal(injectAppTokenMeta(sample, 'short'), sample);
+  assert.equal(injectAppTokenMeta(sample, ''), sample);
+});
+
+test('T-626: ReadResource(ui://) injects df-app-token so IDE transport authenticates dashboard and L3 approve', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-t626-ui-tok-'));
+  const pluginRoot = path.join(dir, 'plugin');
+  const dataDir = path.join(dir, 'data');
+  await fs.mkdir(path.join(pluginRoot, 'dist'), { recursive: true });
+  await fs.mkdir(dataDir, { recursive: true });
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  const htmlFixture = '<!doctype html><html><head><meta charset="utf-8" /><meta http-equiv="Content-Security-Policy" content="script-src \'sha256-xyz=\'" /></head><body><script type="module">/*ok*/</script></body></html>';
+  await fs.writeFile(path.join(pluginRoot, 'dist', 'app.html'), htmlFixture, 'utf8');
+  await fs.writeFile(path.join(pluginRoot, 'dist', 'token-watch.html'), htmlFixture, 'utf8');
+
+  const ctx = createControlCenterContext({
+    pluginRoot,
+    dataDir,
+    hubRoot: '',
+    v2Root: '',
+    kbRoot: '',
+  });
+  const modelClient = await connectPair(t, ctx);
+
+  for (const uri of [UI_RESOURCE_URI, TOKEN_WATCH_RESOURCE_URI]) {
+    const res = await modelClient.readResource({ uri });
+    const text = res.contents?.[0]?.text || '';
+    assert.ok(text.includes(`<meta name="df-app-token" content="${ctx.sessionToken}" />`), `missing df-app-token in ${uri}`);
+    assert.ok(text.includes("script-src 'sha256-xyz='"), `CSP mutated in ${uri}`);
+  }
+
+  // Extract token from ReadResource(UI_RESOURCE_URI) and drive IDE transport end-to-end
+  const uiHtml = (await modelClient.readResource({ uri: UI_RESOURCE_URI })).contents[0].text;
+  const match = uiHtml.match(/<meta name="df-app-token" content="([^"]+)" \/>/);
+  assert.ok(match && match[1]);
+
+  // Seed a real L3 finding in IJ so approve_l3_gate runs end-to-end through the real auth + policy kernel
+  const added = await modelClient.callTool({
+    name: 'app_improvement_journal_action',
+    arguments: {
+      action: 'add_finding',
+      projectId: 'v2:main',
+      projectName: 'Development folder V.2',
+      title: 'T-626 synthetic L3 approval check',
+      description: 'Verifies IDE UI token authenticates approve_l3_gate',
+      category: 'security',
+      severity: 'P0',
+      _appToken: match[1],
+    },
+  });
+  assert.notEqual(added.isError, true);
+  const impId = added.structuredContent?.item?.id;
+  assert.ok(impId);
+
+  const transport = createIdeExtAppsTransport({
+    connect: async () => {},
+    getHostCapabilities: () => ({}),
+    getHostContext: () => ({}),
+    callServerTool: ({ name, arguments: a }) => modelClient.callTool({ name, arguments: a }),
+  }, { appSessionToken: match[1] });
+  await transport.init();
+
+  const dash = await transport.callTool('app_get_dashboard', { skipPrFetch: true });
+  assert.ok(Array.isArray(dash.modules));
+  assert.equal(Object.hasOwn(dash, 'sessionToken'), false);
+
+  const approved = await transport.callTool('app_improvement_journal_action', {
+    action: 'approve_l3_gate',
+    id: impId,
+    status: 'fixed',
+    guardTest: 'control-center/test/v5-1-z2-001-visibility.test.mjs',
+    confirmAction: true,
+  });
+  assert.equal(approved.ok, true);
+  assert.equal(approved.item?.status, 'fixed');
+  assert.equal(approved.item?.l3Approved, true);
+
+  // Tool results for open_control_center and get_control_center_status still NEVER leak sessionToken
+  const openRes = await modelClient.callTool({ name: 'open_control_center', arguments: {} });
+  assert.equal(JSON.stringify(openRes).includes(ctx.sessionToken), false);
+  const statusRes = await modelClient.callTool({ name: 'get_control_center_status', arguments: {} });
+  assert.equal(JSON.stringify(statusRes).includes(ctx.sessionToken), false);
 });
