@@ -42,3 +42,4 @@ Skipped historical IDs (91): T-007, T-013, T-016, T-043, T-054, T-056, T-063, T-
 | T-621 | done | T-621 — Run ds:generate Before control-center verify in v5-nightly (Lane 2) | [T-621-v5-nightly-ds-generate.md](T-621-v5-nightly-ds-generate.md) |
 | T-622 | done | T-622 — Wave V5-3 Re-Audit S1+S2 Remediation (IMP-0468..IMP-0475) | [T-622-v5-3-reaudit-s1-s2-closure.md](T-622-v5-3-reaudit-s1-s2-closure.md) |
 | T-623 | done | T-623 — Orchestrator Lease-Epoch Fencing & Adapter Hardening | [T-623-orch-epoch-fencing-and-adapter-hardening.md](T-623-orch-epoch-fencing-and-adapter-hardening.md) |
+| T-624 | done | T-624 — Shorten MCP Server Key to `cc` for Antigravity 64-Char Tool Name Limit | [T-624-mcp-server-key-64char-guard.md](T-624-mcp-server-key-64char-guard.md) |
