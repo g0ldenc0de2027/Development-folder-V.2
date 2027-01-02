@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "control-center": {
+    "cc": {
       "command": "node",
       "args": [
         "${PLUGIN_ROOT}/src/server/mcp-server.mjs",

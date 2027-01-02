@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
 import {
   buildTokenWatchSummaryLine,
@@ -261,7 +263,11 @@ test('T-579: MCP server registers Token Watch resource & <=64-char tools with st
       dataDir: dir,
     });
     const server = createControlCenterMcpServer(ctx);
-    const prefix = 'mcp_df-control-center_control-center_';
+    const pluginManifest = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'plugin.json'), 'utf8'));
+    const mcpConfig = JSON.parse(await fs.readFile(path.join(CC_ROOT, 'mcp_config.json'), 'utf8'));
+    const serverKeys = Object.keys(mcpConfig.mcpServers || {});
+    assert.deepEqual(serverKeys, ['cc'], 'mcp_config.json server key must stay compact ("cc") for Antigravity 64-char tool name limit');
+    const prefix = `mcp_${pluginManifest.name}_${serverKeys[0]}_`;
 
     // Validate tool auth policy classification directly
     assert.equal(resolveToolAuthClass('app_token_watch', { action: 'poll' }).authClass, 'public-read');
@@ -270,9 +276,38 @@ test('T-579: MCP server registers Token Watch resource & <=64-char tools with st
     assert.equal(resolveToolAuthClass('app_token_watch', { action: 'reset_config' }).authClass, 'authenticated-write');
     assert.equal(resolveToolAuthClass('app_token_watch', { action: 'unknown_op' }).authClass, 'authenticated-write');
 
-    // Validate tool name length limit (<= 64 chars with Antigravity prefix)
-    assert.ok(`${prefix}open_token_watch`.length <= 64, 'open_token_watch exceeds 64-char tool name limit');
-    assert.ok(`${prefix}app_token_watch`.length <= 64, 'app_token_watch exceeds 64-char tool name limit');
+    // Validate live ListTools output: ALL tools must match Antigravity ^[a-zA-Z0-9_-]{1,64}$
+    const client = new Client({ name: 't579-64char-guard', version: '1.0' });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(a);
+      await client.connect(b);
+      const listed = await client.listTools();
+      assert.ok(listed.tools.length >= 53, `expected >=53 listed tools, got ${listed.tools.length}`);
+      const namePattern = /^[a-zA-Z0-9_-]{1,64}$/;
+      const overflowing = listed.tools
+        .map((t) => ({ name: t.name, full: `${prefix}${t.name}` }))
+        .filter((item) => !namePattern.test(item.full));
+      assert.deepEqual(
+        overflowing,
+        [],
+        `MCP tools violate ^[a-zA-Z0-9_-]{1,64}$: ${overflowing.map((x) => `${x.full}(${x.full.length})`).join(', ')}`,
+      );
+      const listedNames = new Set(listed.tools.map((t) => t.name));
+      for (const criticalTool of [
+        'open_token_watch',
+        'app_token_watch',
+        'app_improvement_journal_action',
+        'df_import_radarscout_blueprint',
+        'app_self_hosted_runner_action',
+        'app_token_craft_guard_config',
+      ]) {
+        assert.ok(listedNames.has(criticalTool), `missing expected MCP tool: ${criticalTool}`);
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
 
     // Verify module tool exists, NEVER leaks sessionToken on public-read, and enforces _appToken on writes
     assert.equal(ctx.registry.hasTool('app_token_watch'), true);
