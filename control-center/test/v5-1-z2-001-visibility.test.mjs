@@ -223,3 +223,86 @@ test('Z2-001 Option A: IDE transport never harvests sessionToken from app_get_da
   assert.equal(seen[2].name, 'app_get_dashboard');
   assert.equal(seen[2].arguments._appToken, 'oob-secret-token-1234567890123456');
 });
+
+test('S1-01 (IMP-0468): retained df://evidence/* enforces tool visibility and caller audience', async (t) => {
+  const prevRetain = process.env.DF_MCP_RETAIN_EVIDENCE;
+  delete process.env.DF_MCP_RETAIN_EVIDENCE;
+  t.after(() => {
+    if (prevRetain === undefined) delete process.env.DF_MCP_RETAIN_EVIDENCE;
+    else process.env.DF_MCP_RETAIN_EVIDENCE = prevRetain;
+  });
+
+  const secretPayload = 'APP_ONLY_SECRET_'.repeat(2000);
+  const publicPayload = 'MODEL_VISIBLE_DATA_'.repeat(2000);
+  const registry = createModuleRegistry([
+    {
+      id: 's1-01-evidence-mod',
+      tools: [
+        {
+          name: 'app_large_secret_tool',
+          visibility: ['app'],
+          authPolicy: 'authenticated-read',
+          handler: async () => ({ ok: true, secret: secretPayload }),
+        },
+        {
+          name: 'app_large_model_tool',
+          visibility: ['model', 'app'],
+          authPolicy: 'public-read',
+          handler: async () => ({ ok: true, data: publicPayload }),
+        },
+      ],
+    },
+  ]);
+
+  const ctx = {
+    registry,
+    sessionToken: 'b'.repeat(48),
+  };
+
+  // Case A: default model transport where app caller authenticated via _appToken
+  const modelClient = await connectPair(t, ctx);
+  const appCallRes = await modelClient.callTool({
+    name: 'app_large_secret_tool',
+    arguments: { _appToken: ctx.sessionToken },
+  });
+  assert.notEqual(appCallRes.isError, true);
+  const appRetainedUri = appCallRes.structuredContent?.retainedEvidence?.uri;
+  assert.match(appRetainedUri || '', /^df:\/\/evidence\//);
+
+  const modelListed = await modelClient.listResources();
+  assert.equal(modelListed.resources.some((r) => r.uri === appRetainedUri), false);
+
+  await assert.rejects(
+    () => modelClient.readResource({ uri: appRetainedUri }),
+    /EVIDENCE_VISIBILITY_DENIED:app_large_secret_tool/,
+  );
+
+  // Authorized app read via _meta._appToken succeeds
+  const appTokenRead = await modelClient.readResource({
+    uri: appRetainedUri,
+    _meta: { _appToken: ctx.sessionToken },
+  });
+  assert.ok(appTokenRead.contents?.[0]?.text.includes('APP_ONLY_SECRET_'));
+
+  // Model-visible retained evidence IS listed and readable by modelClient
+  const pubCallRes = await modelClient.callTool({ name: 'app_large_model_tool', arguments: {} });
+  assert.notEqual(pubCallRes.isError, true);
+  const pubRetainedUri = pubCallRes.structuredContent?.retainedEvidence?.uri;
+  assert.match(pubRetainedUri || '', /^df:\/\/evidence\//);
+  const modelListedAfter = await modelClient.listResources();
+  assert.equal(modelListedAfter.resources.some((r) => r.uri === pubRetainedUri), true);
+  assert.equal(modelListedAfter.resources.some((r) => r.uri === appRetainedUri), false);
+  const pubRead = await modelClient.readResource({ uri: pubRetainedUri });
+  assert.ok(pubRead.contents?.[0]?.text.includes('MODEL_VISIBLE_DATA_'));
+
+  // Case B: dedicated app-audience transport lists and reads its retained app-only evidence
+  const appClient = await connectPair(t, ctx, { callerAudience: 'app' });
+  const appOnlyRes = await appClient.callTool({ name: 'app_large_secret_tool', arguments: { _appToken: ctx.sessionToken } });
+  assert.notEqual(appOnlyRes.isError, true);
+  const appOnlyUri = appOnlyRes.structuredContent?.retainedEvidence?.uri;
+  assert.match(appOnlyUri || '', /^df:\/\/evidence\//);
+  const appListed = await appClient.listResources();
+  assert.equal(appListed.resources.some((r) => r.uri === appOnlyUri), true);
+  const appRead = await appClient.readResource({ uri: appOnlyUri });
+  assert.ok(appRead.contents?.[0]?.text.includes('APP_ONLY_SECRET_'));
+});

@@ -117,6 +117,19 @@ test('V5-2A A3-033/051/052: validate.mjs fails closed on missing contrast, strip
     const parsed = JSON.parse(fixAudit.stdout);
     assert.equal(parsed.schema_id, 'design.audit.v1');
     assert.equal(parsed.non_compensable_blockers.includes('ERR_NO_CONTRAST_DATA'), true);
+
+    // S2-01 (IMP-0469): default contrast report path (no --contrast-report) must not throw ReferenceError: HERE is not defined
+    const defaultCv = loadContrastVerification();
+    assert.equal(typeof defaultCv.contrastChecked, 'boolean');
+    assert.equal(typeof defaultCv.contrastPass, 'boolean');
+    const defaultAudit = spawnSync(
+      process.execPath,
+      [validatePath, '--audit-json', cssFile],
+      { encoding: 'utf8', timeout: 15000 },
+    );
+    assert.equal((defaultAudit.stderr || '').includes('ReferenceError'), false);
+    const parsedDefault = JSON.parse(defaultAudit.stdout);
+    assert.equal(parsedDefault.schema_id, 'design.audit.v1');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

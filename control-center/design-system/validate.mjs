@@ -22,6 +22,8 @@ import {
   validateVisualDiffStructuredReport,
 } from '../src/core/design-studio-craft.mjs';
 
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
 export {
   DTCG_COLOR_SPACES,
   SLOP_RULES,

@@ -252,8 +252,18 @@ export function createRetainedEvidenceStore({
     entries.set(id, entry);
   }
 
+  function normalizeVisibility(vis) {
+    if (!Array.isArray(vis) || vis.length === 0) return ['model', 'app'];
+    return vis.map((v) => String(v || '').trim()).filter(Boolean);
+  }
+
+  function isEntryVisibleTo(entry, viewerAudience) {
+    if (viewerAudience === 'app') return true;
+    return Array.isArray(entry.visibility) && entry.visibility.includes('model');
+  }
+
   return {
-    maybeRetain(payload, { toolName = 'tool', nowMs = 0 } = {}) {
+    maybeRetain(payload, { toolName = 'tool', nowMs = 0, visibility = ['model', 'app'], callerAudience = 'model' } = {}) {
       pruneExpired(nowMs);
       const text = typeof payload === 'string' ? payload : JSON.stringify(payload ?? '');
       const bytes = utf8Bytes(text);
@@ -276,6 +286,8 @@ export function createRetainedEvidenceStore({
         byteLength,
         utf16Length: text.length,
         sha256,
+        visibility: normalizeVisibility(visibility),
+        callerAudience: callerAudience === 'app' ? 'app' : 'model',
         createdAtMs: ts,
         expiresAtMs: ts + safeTtl,
       };
@@ -300,10 +312,11 @@ export function createRetainedEvidenceStore({
       };
     },
 
-    listResources(nowMs = 0) {
+    listResources(nowMs = 0, { viewerAudience = 'model' } = {}) {
       pruneExpired(nowMs);
       const out = [];
       for (const entry of entries.values()) {
+        if (!isEntryVisibleTo(entry, viewerAudience)) continue;
         out.push({
           uri: entry.uri,
           name: `Retained evidence: ${entry.toolName} (${entry.id})`,
@@ -314,7 +327,7 @@ export function createRetainedEvidenceStore({
       return out;
     },
 
-    readResource(uri, { nowMs = 0 } = {}) {
+    readResource(uri, { nowMs = 0, viewerAudience = 'model' } = {}) {
       pruneExpired(nowMs);
       const rawUri = String(uri || '').trim();
       if (!rawUri.startsWith('df://evidence/')) {
@@ -327,6 +340,9 @@ export function createRetainedEvidenceStore({
       const entry = entries.get(id);
       if (!entry) {
         throw new Error(`UNKNOWN_EVIDENCE_URI:${id}`);
+      }
+      if (!isEntryVisibleTo(entry, viewerAudience)) {
+        throw new Error(`EVIDENCE_VISIBILITY_DENIED:${entry.toolName}`);
       }
       touchLru(id, entry);
 

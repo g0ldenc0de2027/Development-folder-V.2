@@ -15,7 +15,8 @@ import {
   runKbMemoryFilter,
   selectInspectorPanel,
 } from '../src/core/improvement-journal-logic.mjs';
-import { ImprovementJournalStore, openImprovementJournalStore } from '../src/core/improvement-journal-store.mjs';
+import { resolveWorkspaceRoots } from '../src/core/config-store.mjs';
+import { ImprovementJournalStore, isPathInsideDir, openImprovementJournalStore } from '../src/core/improvement-journal-store.mjs';
 import {
   buildInspectorInvocation,
   defaultCliExecutor,
@@ -756,6 +757,44 @@ test('V5-0: openImprovementJournalStore forbids writing inside PLUGIN_ROOT or re
       () => openImprovementJournalStore({ dataDir: tmpFakePlugin, pluginRoot: tmpFakePlugin }),
       /IJ_PLUGIN_ROOT_FORBIDDEN/,
     );
+    // S2-03 (IMP-0472): symlink/junction pointing into pluginRoot must also be rejected
+    const junctionDir = path.join(path.dirname(tmpFakePlugin), `df-v50-junc-${process.pid}-${Date.now()}`);
+    await fs.symlink(tmpFakePlugin, junctionDir, process.platform === 'win32' ? 'junction' : 'dir');
+    try {
+      assert.equal(isPathInsideDir(junctionDir, tmpFakePlugin), true);
+      assert.equal(isPathInsideDir(path.join(junctionDir, 'sub'), tmpFakePlugin), true);
+      assert.throws(
+        () => openImprovementJournalStore({ dataDir: junctionDir, pluginRoot: tmpFakePlugin }),
+        /IJ_PLUGIN_ROOT_FORBIDDEN/,
+      );
+      assert.throws(
+        () => openImprovementJournalStore({ dataDir: path.join(junctionDir, 'sub'), pluginRoot: tmpFakePlugin }),
+        /IJ_PLUGIN_ROOT_FORBIDDEN/,
+      );
+    } finally {
+      await fs.rm(junctionDir, { recursive: true, force: true });
+    }
+    // S2-04 (IMP-0473): resolveWorkspaceRoots without dataDir honors DF_CONTROL_DATA_DIR and never falls back to pluginRoot
+    const prevDataEnv = process.env.DF_CONTROL_DATA_DIR;
+    const prevPluginDataEnv = process.env.PLUGIN_DATA;
+    try {
+      process.env.DF_CONTROL_DATA_DIR = tmpDataDir;
+      delete process.env.PLUGIN_DATA;
+      const envRoots = await resolveWorkspaceRoots({ pluginRoot });
+      assert.equal(path.resolve(envRoots.dataDir), path.resolve(tmpDataDir));
+      const envStore = openImprovementJournalStore(envRoots);
+      envStore.close();
+
+      delete process.env.DF_CONTROL_DATA_DIR;
+      delete process.env.PLUGIN_DATA;
+      const defaultRoots = await resolveWorkspaceRoots({ pluginRoot });
+      assert.equal(isPathInsideDir(defaultRoots.dataDir, pluginRoot), false);
+    } finally {
+      if (prevDataEnv === undefined) delete process.env.DF_CONTROL_DATA_DIR;
+      else process.env.DF_CONTROL_DATA_DIR = prevDataEnv;
+      if (prevPluginDataEnv === undefined) delete process.env.PLUGIN_DATA;
+      else process.env.PLUGIN_DATA = prevPluginDataEnv;
+    }
     const store = openImprovementJournalStore({ dataDir: tmpDataDir, pluginRoot });
     try {
       const dbFile = path.join(tmpDataDir, 'improvement-journal.sqlite');
