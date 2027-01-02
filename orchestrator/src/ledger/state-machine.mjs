@@ -28,7 +28,7 @@ import {
   settleReservationInTx
 } from './budget-tx.mjs';
 import { recordPilotSubmission } from './pilot-parser.mjs';
-import { assertActiveRunFencing, assertIdempotentEvent, resolveDispatchCardHash } from './state-machine-guards.mjs';
+import { assertActiveCoordinatorLeaseEpoch, assertActiveRunFencing, assertIdempotentEvent, resolveDispatchCardHash } from './state-machine-guards.mjs';
 
 const LEASE_EXTEND_DRIFT_MS = 30_000;
 
@@ -1309,13 +1309,9 @@ export class ArbiterLedger {
         throw new ArbiterError('ERR_ASSIGNMENT_NOT_FOUND', 404, `Assignment "${assignmentId}" not found for "${taskId}".`);
       }
       if (assignment.status !== 'ACTIVE' || assignment.fencing_token !== fencingToken) {
-        throw new ArbiterError(
-          'ERR_STALE_FENCING_TOKEN',
-          409,
-          'Stale or inactive fencing token on beginPreSpawnRun.',
-          { assignmentId, status: assignment.status }
-        );
+        throw new ArbiterError('ERR_STALE_FENCING_TOKEN', 409, 'Stale or inactive fencing token on beginPreSpawnRun.', { assignmentId, status: assignment.status });
       }
+      assertActiveCoordinatorLeaseEpoch(this, assignment, 'beginPreSpawnRun', { assignmentId });
 
       const task = this.getTask(taskId);
       if (!task || task.lifecycle_state !== 'LEASED') {

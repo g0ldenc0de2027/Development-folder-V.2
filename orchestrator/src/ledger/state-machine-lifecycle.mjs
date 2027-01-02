@@ -21,11 +21,8 @@ import {
   findUnresolvedEffectsForTask,
 } from './state-machine-helpers.mjs';
 import {
-  assertIdempotentEvent,
-  assertMergeTrainTransitionGate,
-  assertReviewApprovalGate,
-  evaluateReviewValidityImpl,
-  hashCanonicalResultPayload,
+  assertActiveCoordinatorLeaseEpoch, assertIdempotentEvent, assertMergeTrainTransitionGate,
+  assertReviewApprovalGate, evaluateReviewValidityImpl, hashCanonicalResultPayload,
 } from './state-machine-guards.mjs';
 import { buildOrchResultV1, buildOrchReviewV1 } from './orch-contracts.mjs';
 
@@ -123,17 +120,11 @@ export function attachArbiterLifecycleMethods(proto) {
         }
         const assignment = this.getAssignment(run.assignment_id);
         if (!assignment || assignment.fencing_token !== fencingToken) {
-          throw new ArbiterError(
-            'ERR_STALE_FENCING_TOKEN',
-            409,
-            'Stale or inactive fencing token on completeRun.',
-            { runId, assignmentStatus: assignment?.status ?? null }
-          );
+          throw new ArbiterError('ERR_STALE_FENCING_TOKEN', 409, 'Stale or inactive fencing token on completeRun.', { runId, assignmentStatus: assignment?.status ?? null });
         }
         const task = this.getTask(run.task_id);
-        if (!task) {
-          throw new ArbiterError('ERR_TASK_NOT_FOUND', 404, `Task "${run.task_id}" not found.`);
-        }
+        if (!task) throw new ArbiterError('ERR_TASK_NOT_FOUND', 404, `Task "${run.task_id}" not found.`);
+        assertActiveCoordinatorLeaseEpoch(this, assignment, 'completeRun', { runId });
 
         const outbox = this.getOutboxByRun(runId);
         const isCancelledOrStopped =

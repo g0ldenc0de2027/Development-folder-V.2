@@ -150,7 +150,7 @@ export class ApiGateway {
         }
         const target = chain[i];
         try {
-          if (typeof onAttempt === 'function') onAttempt(target, i);
+          if (typeof onAttempt === 'function') await onAttempt(target, i);
           if (typeof target.invoke !== 'function') {
             throw new ArbiterError('ERR_MISSING_INVOKE', 500, `Target "${target.providerId || i}" missing invoke().`);
           }
