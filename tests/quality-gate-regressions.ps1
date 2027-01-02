@@ -2032,10 +2032,12 @@ if (
     $qgWorkflowText -notmatch 'shard:\s*\[1,\s*2,\s*3,\s*4\]' -or
     -not $qgWorkflowText.Contains("'-SuitesOnly'") -or
     -not $qgWorkflowText.Contains("'-SuiteShardTotal', '4'") -or
+    $qgWorkflowText -notmatch '(?m)^  v5-fast-pr-barriers:\s*$' -or
     $qgWorkflowText -notmatch '(?m)^  quality-gate:\s*$' -or
-    $qgWorkflowText -notmatch 'needs:\s*\[quality-gate-core,\s*quality-gate-suites\]' -or
+    $qgWorkflowText -notmatch 'needs:\s*\[quality-gate-core,\s*quality-gate-suites,\s*v5-fast-pr-barriers\]' -or
     -not $qgWorkflowText.Contains('CORE_RESULT:') -or
     -not $qgWorkflowText.Contains('SUITES_RESULT:') -or
+    -not $qgWorkflowText.Contains('V5_FAST_RESULT:') -or
     -not $qgWorkflowText.Contains('PR_HEAD_SHA: $env:PR_HEAD_SHA')
 ) {
     throw 'T-562: quality-gate.yml sharding topology or aggregator contract is incomplete'
