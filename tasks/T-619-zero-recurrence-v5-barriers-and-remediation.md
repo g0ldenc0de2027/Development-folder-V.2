@@ -1,0 +1,139 @@
+# T-619 — Zero-Recurrence v5.0–v5.2 Barriers, Zone 2 Security & 76/76 Audit Remediation
+
+Статус: done
+
+## Зона файлов
+
+- `.github/workflows/quality-gate.yml`
+- `.github/workflows/v5-nightly.yml`
+- `.github/workflows/v5-release-gate.yml`
+- `README.md`
+- `config/capability-map.json`
+- `config/coverage-matrix.json`
+- `config/remediation-debt-register.json`
+- `config/shelfware-baseline.json`
+- `contracts/coverage-matrix.v1.schema.json`
+- `control-center/design-system/validate.mjs`
+- `control-center/package-lock.json`
+- `control-center/package.json`
+- `control-center/scripts/improvement-journal-cli.mjs`
+- `control-center/scripts/win-quick-capture.ps1`
+- `control-center/src/core/cache-engine.mjs`
+- `control-center/src/core/code-graph-store.mjs`
+- `control-center/src/core/execution-intent-store.mjs`
+- `control-center/src/core/finops-governance.mjs`
+- `control-center/src/core/improvement-journal-store.mjs`
+- `control-center/src/core/llm-circuit-breaker-store.mjs`
+- `control-center/src/core/local-session-security.mjs`
+- `control-center/src/core/shared-kb-vault.mjs`
+- `control-center/src/core/tool-auth-policy.mjs`
+- `control-center/src/core/win-safe-io.mjs`
+- `control-center/src/modules/registry.mjs`
+- `control-center/src/server/mcp-server.mjs`
+- `control-center/src/ui/token-watch-app.mjs`
+- `control-center/src/ui/transport.mjs`
+- `control-center/test/contract-schema-parity.test.mjs`
+- `control-center/test/control-center.test.mjs`
+- `control-center/test/design-system.test.mjs`
+- `control-center/test/improvement-journal.test.mjs`
+- `control-center/test/mcp-hygiene-installer.test.mjs`
+- `control-center/test/runtime-default-deny-auth.test.mjs`
+- `control-center/test/t618-p1-audit-closure.test.mjs`
+- `control-center/test/todo-planner.test.mjs`
+- `control-center/test/v5-1-z2-001-visibility.test.mjs`
+- `control-center/test/v5-2a-gates-honesty.test.mjs`
+- `control-center/test/v5-2b-zone2-security.test.mjs`
+- `control-center/test/v5-2d-core-remediation.test.mjs`
+- `desktop/src/desktop-extras.mjs`
+- `desktop/src/main.mjs`
+- `eslint.config.mjs`
+- `orchestrator/src/adapters/credential-broker.mjs`
+- `orchestrator/src/cli.mjs`
+- `orchestrator/src/context/context-providers.mjs`
+- `orchestrator/src/ledger/budget-tx.mjs`
+- `orchestrator/src/ledger/db.mjs`
+- `orchestrator/src/ledger/diagnostics.mjs`
+- `orchestrator/src/ledger/orch-contracts.mjs`
+- `orchestrator/src/ledger/permits.mjs`
+- `orchestrator/src/ledger/schema.mjs`
+- `orchestrator/src/ledger/state-machine-guards.mjs`
+- `orchestrator/src/ledger/state-machine-lifecycle.mjs`
+- `orchestrator/src/ledger/state-machine.mjs`
+- `orchestrator/src/runtime/appcontainer-sandbox.mjs`
+- `orchestrator/src/runtime/canary.mjs`
+- `orchestrator/src/runtime/cli-subcommands-extra.mjs`
+- `orchestrator/src/runtime/cli-subcommands.mjs`
+- `orchestrator/src/runtime/job-object.mjs`
+- `orchestrator/src/runtime/process-runner.mjs`
+- `orchestrator/src/runtime/win32/win32-appcontainer-runner.ps1`
+- `orchestrator/src/runtime/win32/win32-job-runner.ps1`
+- `orchestrator/src/telemetry/audit-tail.mjs`
+- `orchestrator/src/verify/sealed-vault.mjs`
+- `orchestrator/test/arbiter-ledger.test.mjs`
+- `orchestrator/test/audit-t485-arbiter.test.mjs`
+- `orchestrator/test/permits-and-recovery.test.mjs`
+- `orchestrator/test/t606-wave-s3-appcontainer-sandbox.test.mjs`
+- `orchestrator/test/v5-1-db-strict-authorizer.test.mjs`
+- `orchestrator/test/v5-2b-zone2-security.test.mjs`
+- `orchestrator/test/v5-2c-arbiter-invariants.test.mjs`
+- `scripts/build-contract-validators.mjs`
+- `scripts/df-defect-immunity.mjs`
+- `scripts/install-control-center.ps1`
+- `scripts/lib/DfMcp.psm1`
+- `scripts/lib/StudioBackup.psm1`
+- `scripts/lib/ajv-runtime.mjs`
+- `scripts/lib/base-verifier.mjs`
+- `scripts/lib/contract-validator.mjs`
+- `scripts/lib/decision.mjs`
+- `scripts/lib/json-schema-lite.mjs`
+- `scripts/lib/kb-lineage.mjs`
+- `scripts/lib/validators/ai-roster.v1.mjs`
+- `scripts/lib/validators/alp-lut.client.v1.mjs`
+- `scripts/lib/validators/coverage-matrix.v1.mjs`
+- `scripts/lib/validators/design.audit.v1.mjs`
+- `scripts/lib/validators/design.brief.v1.mjs`
+- `scripts/lib/validators/design.dna.v1.mjs`
+- `scripts/lib/validators/design.evidence.v1.mjs`
+- `scripts/lib/validators/design.registry.v1.mjs`
+- `scripts/lib/validators/design.tokens.dtcg.v2025.mjs`
+- `scripts/lib/validators/design.uispec.v1.mjs`
+- `scripts/lib/validators/dialog.v1.mjs`
+- `scripts/lib/validators/manifest.json`
+- `scripts/lib/validators/orch.evidence.v1.mjs`
+- `scripts/lib/validators/orch.result.v1.mjs`
+- `scripts/lib/validators/orch.review.v1.mjs`
+- `scripts/lib/validators/orch.task.v1.mjs`
+- `scripts/lib/validators/post-task.v1.mjs`
+- `scripts/lib/validators/release-passport.v1.mjs`
+- `scripts/lib/validators/review-attestation.v1.mjs`
+- `scripts/quality-gate.ps1`
+- `scripts/validate-post-task.mjs`
+- `scripts/verify-diff-checkwash.mjs`
+- `scripts/verify-review-attestation.mjs`
+- `scripts/verify-targeted-mutation.mjs`
+- `scripts/verify-test-oracles.mjs`
+- `scripts/verify.mjs`
+- `tasks/INDEX.md`
+- `tasks/T-619-zero-recurrence-v5-barriers-and-remediation.md`
+- `tests/df-backup-regressions.ps1`
+- `tests/df-workflow-checks.ps1`
+
+## TaskPacket
+
+- **req_id:** V5-0, V5-1, V5-2, Z2-001..018, A3-001..056, IMP-0388..0465
+- **mode:** pair
+- **max_steps:** 80
+- **max_retries:** 2
+- **budget_usd:** 5.0
+- **generator_model:** gemini-helium-high
+- **evaluator_model:** gpt-6.3-astra
+- **skip_style:** true
+
+## Приёмка
+
+- Canonical SSOT `improvement-journal-store.mjs` forbids writes under `pluginRoot` (`V5-0`, `16e7121`).
+- Hotfix `S0 Z2-001 / A3-015` enforces `visibility: ['app']` and blocks `sessionToken` disclosure on MCP model transport (`cc22211`).
+- Core Zero-Recurrence v5.1 barriers landed: Ajv2020 standalone validators (replacing `json-schema-lite.mjs`), ESLint flat config, SQLite `STRICT` + `setAuthorizer` + v3→v4 migration, unified `scripts/verify.mjs`, fail-closed `base-verifier.mjs`, 3-lane CI workflows (`quality-gate.yml`, `v5-nightly.yml`, `v5-release-gate.yml`), and `config/coverage-matrix.json` (`76/76 CLOSED`).
+- Waves V5-2A/2B/2C/2D close all 76 A8 + Zone 2 findings (`68c58fd`, `8b7b2b9`) and all 13 Codex cross-review defects (`29153ff`).
+- `config/remediation-debt-register.json` stays at `0` entries; all 31 L3 Human Gate approvals recorded in canonical `improvement-journal.sqlite` (`IMP-0388..0463` + `IMP-0465`).
+- Verified by `verify-task-scope.ps1`, `verify-push-size.ps1`, `scripts/verify.mjs --self-test`, `scripts/verify.mjs --suite=all`, `ds:check`, `ds:audit` (10.0/10 PREMIUM), `build`, and all 3 GitHub Actions CI lanes.
