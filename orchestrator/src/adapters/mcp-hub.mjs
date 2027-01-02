@@ -114,8 +114,9 @@ export class McpHub {
       result = await this.transportFn({ serverId, endpointUrl, toolName: tool.name, args });
     } else if (endpointUrl) {
       const parsed = new URL(endpointUrl);
-      if (parsed.username || parsed.password || (!this.allowInsecureHttp && parsed.protocol !== 'https:')) {
-        throw new ArbiterError('ERR_MCP_INSECURE_ENDPOINT', 403, 'MCP HTTP endpoint must use HTTPS without URL credentials.');
+      const allowedProtocol = parsed.protocol === 'https:' || (this.allowInsecureHttp && parsed.protocol === 'http:');
+      if (parsed.username || parsed.password || !allowedProtocol) {
+        throw new ArbiterError('ERR_MCP_INSECURE_ENDPOINT', 403, 'MCP HTTP endpoint must use HTTPS (or HTTP when explicitly allowed) without URL credentials.');
       }
       const reqId = crypto.randomUUID();
       const res = await fetch(endpointUrl, {

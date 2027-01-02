@@ -74,6 +74,20 @@ export function assertActiveRunFencing(ledger, runId, fencingToken, opName, allo
   return { run, assignment };
 }
 
+/**
+ * Verifies assignment.lease_epoch matches the active coordinator lease epoch when one exists.
+ */
+export function assertActiveCoordinatorLeaseEpoch(ledger, assignment, opName, extraDetails = {}) {
+  const activeLease = ledger.getCoordinatorLease();
+  if (activeLease && Number(assignment.lease_epoch) !== Number(activeLease.lease_epoch)) {
+    throw new ArbiterError('ERR_STALE_LEASE_EPOCH', 409, `Stale coordinator lease epoch on ${opName}.`, {
+      ...extraDetails,
+      expectedEpoch: Number(activeLease.lease_epoch),
+      assignmentEpoch: Number(assignment.lease_epoch),
+    });
+  }
+}
+
 export function resolveDispatchCardHash({ task, taskId, operationKey, cardHash, permitRow, writeSet }) {
   const computedCardHash = computeCardHash({
     taskId,
