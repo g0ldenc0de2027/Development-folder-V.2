@@ -118,8 +118,22 @@ function Get-PluginLockingProcesses {
     $escapedPattern = $escapedSegments -join '[\\/]+'
     $pathPattern = '(?i)(?:^|[\s"''])' + $escapedPattern + '(?:[\\/]+|$)'
     try {
-        return @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
-            if ($_.ProcessId -eq $PID) { return $false }
+        $allProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+        $byPid = @{}
+        foreach ($proc in $allProcs) {
+            $byPid[[int]$proc.ProcessId] = $proc
+        }
+        $ancestorPids = [Collections.Generic.HashSet[int]]::new()
+        $curPid = [int]$PID
+        for ($depth = 0; $depth -lt 16; $depth++) {
+            if (-not $ancestorPids.Add($curPid)) { break }
+            if (-not $byPid.ContainsKey($curPid)) { break }
+            $nextPid = [int]$byPid[$curPid].ParentProcessId
+            if ($nextPid -le 0 -or $nextPid -eq $curPid) { break }
+            $curPid = $nextPid
+        }
+        return @($allProcs | Where-Object {
+            if ($ancestorPids.Contains([int]$_.ProcessId)) { return $false }
             if ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($escaped + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
                 return $true
             }

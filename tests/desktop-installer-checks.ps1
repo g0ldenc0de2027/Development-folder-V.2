@@ -761,8 +761,9 @@ try {
         $idxOwnerCheck -gt 0 -and $idxLockProcs -gt $idxOwnerCheck -and
         $installerRaw.Contains("^(?:node|pwsh|powershell|cmd)$") -and
         $installerRaw.Contains('Get-CimInstance Win32_Process -ErrorAction Stop') -and
-        $installerRaw.Contains('PLUGIN_LOCK_SCAN_FAILED')
-    ) 'I05: installer validates ownership before lock-process scan, fails closed on WMI errors, and restricts StopRunningServer matching to plugin hosts'
+        $installerRaw.Contains('PLUGIN_LOCK_SCAN_FAILED') -and
+        $installerRaw.Contains('$ancestorPids')
+    ) 'I05: installer validates ownership before lock-process scan, fails closed on WMI errors, excludes its ancestor shell chain, and restricts StopRunningServer matching to plugin hosts'
 
     Assert-That (
         $installerRaw.Contains("-split '[\\/]+'") -and

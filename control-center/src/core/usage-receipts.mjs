@@ -109,6 +109,48 @@ export function buildUsageReceiptV2({
   };
 }
 
+/**
+ * Builds an OpenTelemetry GenAI Semantic Conventions span payload from a v2 usage receipt.
+ * Pure clean-room projection (zero external OTel SDK dependency).
+ */
+export function buildGenAiOtelSpan(receipt = {}, {
+  operationName = 'chat',
+  model = '',
+  provenance = 'live_cli',
+  latencyMs = 0,
+  spanName = '',
+} = {}) {
+  const safeReceipt = receipt && typeof receipt === 'object' ? receipt : {};
+  const tokens = safeReceipt.tokens && typeof safeReceipt.tokens === 'object' ? safeReceipt.tokens : {};
+  const provider = redactSecrets(String(safeReceipt.providerId || 'unknown').trim()).slice(0, 64) || 'unknown';
+  const op = redactSecrets(String(operationName || 'chat').trim()).slice(0, 32) || 'chat';
+  const reqModel = redactSecrets(String(model || '').trim()).slice(0, 128) || 'unknown';
+  const inputTokens = clampNonNegInt(tokens.input);
+  const outputTokens = clampNonNegInt(tokens.output);
+  const cacheReadTokens = clampNonNegInt(tokens.cacheRead);
+  const totalTokens = clampNonNegInt(tokens.total) || (inputTokens + outputTokens + cacheReadTokens);
+  const costUsd = normalizeOptionalCost(safeReceipt.costUsd);
+  const durationMs = clampNonNegInt(latencyMs);
+
+  return {
+    name: redactSecrets(String(spanName || `gen_ai.${op} ${reqModel}`).trim()).slice(0, 160),
+    kind: 'CLIENT',
+    durationMs,
+    attributes: {
+      'gen_ai.system': provider,
+      'gen_ai.operation.name': op,
+      'gen_ai.request.model': reqModel,
+      'gen_ai.usage.input_tokens': inputTokens,
+      'gen_ai.usage.output_tokens': outputTokens,
+      'gen_ai.usage.cache_read_input_tokens': cacheReadTokens,
+      'gen_ai.usage.total_tokens': totalTokens,
+      ...(costUsd !== null ? { 'df.cost_usd': costUsd } : {}),
+      'df.provenance': redactSecrets(String(provenance || 'live_cli').trim()).slice(0, 48),
+      ...(safeReceipt.receiptId ? { 'df.receipt_id': String(safeReceipt.receiptId) } : {}),
+    },
+  };
+}
+
 export function writeUsageReceiptAtomic(dir, receipt) {
   if (!receipt || typeof receipt !== 'object' || !/^v2\.[a-f0-9]{64}$/.test(String(receipt.receiptId || ''))) {
     throw new Error('INVALID_USAGE_RECEIPT_V2');

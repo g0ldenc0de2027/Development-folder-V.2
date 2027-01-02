@@ -44,7 +44,7 @@ export async function runShelfwareAudit(roots = {}) {
   try {
     const { stdout } = await execFileAsync(process.execPath, args, {
       cwd: v2Root,
-      timeout: 15000,
+      timeout: 45000,
       windowsHide: true,
       maxBuffer: 2 * 1024 * 1024,
       env: { ...process.env, NO_COLOR: '1' },

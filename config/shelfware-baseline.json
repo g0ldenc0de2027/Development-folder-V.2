@@ -1,9 +1,9 @@
 {
   "schemaVersion": 3,
-  "description": "ESM export graph ratchet (0 unwired, 0 truly-dead exports; 26 test-only unreferenced exports strictly ratcheted).",
+  "description": "ESM export graph ratchet (0 unwired, 0 truly-dead exports; 25 test-only unreferenced exports strictly ratcheted).",
   "maxAllowedUnwired": 0,
   "maxAllowedTrulyDeadExports": 0,
   "maxAllowedUnusedExports": 0,
-  "maxAllowedTestOnlyUnreferencedExports": 26,
+  "maxAllowedTestOnlyUnreferencedExports": 25,
   "allowedUnwired": []
 }

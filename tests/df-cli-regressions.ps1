@@ -221,6 +221,9 @@ try {
     $shortTimeoutHelpers = $helpersSource.Replace('WaitForExit(180000)', 'WaitForExit(3000)')
     if ($shortTimeoutHelpers -ceq $helpersSource) { throw 'DF_TEST_TIMEOUT_FIXTURE_NOT_PATCHED' }
     [IO.File]::WriteAllText((Join-Path $fixtureLib 'DfCliHelpers.psm1'), $shortTimeoutHelpers, $utf8)
+    [IO.File]::Copy((Join-Path $repoRoot 'scripts/lib/GitIdentity.psm1'), (Join-Path $fixtureLib 'GitIdentity.psm1'), $true)
+    [void][IO.Directory]::CreateDirectory((Join-Path $ticketRoot 'config'))
+    [IO.File]::Copy((Join-Path $repoRoot 'config/git-empty.config'), (Join-Path $ticketRoot 'config/git-empty.config'), $true)
 
     $source = [IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/df.ps1'), $utf8)
     $fixtureDf = Join-Path $fixtureScripts 'df.ps1'

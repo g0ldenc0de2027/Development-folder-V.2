@@ -19,6 +19,7 @@ import {
   validateTaskCapsule,
 } from './continuity-contracts.mjs';
 import { evaluateBudgetGate } from './finops-governance.mjs';
+import { buildGenAiOtelSpan, buildUsageReceiptV2 } from './usage-receipts.mjs';
 
 const MAX_REPLY_CHARS = 12000;
 const MAX_KB_CATALOG_BYTES = 25 * 1024 * 1024;
@@ -706,6 +707,22 @@ export async function runFleetPrompt({
     };
   }
   breaker?.recordSuccess(runnerId, startGeneration);
+  const nowEndIso = new Date().toISOString();
+  const emittedUsageReceipt = buildUsageReceiptV2({
+    providerId: runnerId,
+    sessionId: taskId || attemptIdentity.attemptId,
+    worktreeKey: cwd ? path.basename(cwd) : '',
+    tokens: { total: extracted.tokensUsed },
+    costUsd: extracted.costUsd,
+    windowStartUtc: new Date(started).toISOString(),
+    windowEndUtc: nowEndIso,
+  });
+  const otelSpan = buildGenAiOtelSpan(emittedUsageReceipt, {
+    operationName: 'chat',
+    model,
+    provenance: 'live_cli',
+    latencyMs,
+  });
   return {
     ok: true,
     providerId: runnerId,
@@ -721,6 +738,8 @@ export async function runFleetPrompt({
     closedPreviousAttempt: attemptIdentity.closedPrevious,
     capsuleId,
     budgetGate: effectiveBudgetGate,
+    usageReceipt: emittedUsageReceipt,
+    otelSpan,
   };
 }
 
