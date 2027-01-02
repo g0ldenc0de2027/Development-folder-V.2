@@ -16,7 +16,7 @@ Import-Module (Join-Path $PSScriptRoot 'TaskCard.psm1') -Global
 Import-Module (Join-Path $PSScriptRoot 'DesignEngine.psm1') -Global -Force
 
 $script:McpUtf8 = [Text.UTF8Encoding]::new($false, $true)
-$script:McpServerVersion = '1.0.0-v3.27'
+$script:McpServerVersion = '1.0.0-v3.28'
 
 function ConvertFrom-McpJsonElement {
     param([Parameter(Mandatory)][System.Text.Json.JsonElement]$Element)

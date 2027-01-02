@@ -531,7 +531,7 @@ export function createQueueWorkbenchesModule() {
             if (!manifest) {
               manifest = {
                 schemaVersion: 1,
-                releaseTarget: '1.0.0-v3.27',
+                releaseTarget: '1.0.0-v3.28',
                 wave: manifestName.replace(/\.json$/i, ''),
                 repositories: {
                   V2: roots.v2Root || '',

@@ -69,7 +69,7 @@ test('T-420 (P09 / A18): renderOperatorWorkbench exposes 6 accessible tabs, pres
   assert.deepEqual(OPERATOR_SCREENS.map((s) => s.id), ['today', 'task', 'decision', 'verify', 'skills-rules', 'live']);
 
   const dash = {
-    version: '1.0.0-v3.27',
+    version: '1.0.0-v3.28',
     alerts: [],
     summaries: {
       'queue-workbenches': { tickets: [{ id: 'T-1', title: 'Экспорт отчёта', status: 'NEEDS_OWNER', durationMinutes: null }] },

@@ -1,7 +1,7 @@
 # Development Folder V2 / Studio OS V3
 
 **Назначение:** безопасный, воспроизводимый эталон и локальный Control Plane для создания и сопровождения изолированных проектов на современных языках и стеках.
-**Версия продукта:** 1.0.0-v3.27
+**Версия продукта:** 1.0.0-v3.28
 **Статус:** GitHub foundation и ядро **Personal Software Studio OS V3** активны и переведены в `READY` (`spec/ТЗ.md` `1.0.0-ready-v3`):
 - **Ядро и профили:** 9 стековых профилей (`Lite|Standard|Full`), стартовый план `plan/project-plan.json`, опциональный клиентский контур `-ClientContour`, `22` CLI-команды (вкл. `df spec context-pack`, `df task index`, `df backup restore`, `df orch ...`, `df design`, `df desk`/`ask`/`approve`, `df template ...`).
 - **Оркестрация и MCP:** `41` hash-pinned MCP-инструмент (`30` базовых + `4` `orch_*` + `7` `design_*`) в [config/capability-map.json](config/capability-map.json), `12` процессов `P1–P12`, контракты `contracts/orch.*.v1.schema.json` (скомпилированные через `Ajv2020 standaloneCode`), Test-Oracle + Anti-Thrash + Red-First, SARIF 2.1.0, `G7 != G9 != G10`, clean-room handover ZIP.
